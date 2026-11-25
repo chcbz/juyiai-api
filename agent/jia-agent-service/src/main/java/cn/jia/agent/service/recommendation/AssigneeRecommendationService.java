@@ -19,6 +19,8 @@ public final class AssigneeRecommendationService {
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(AssigneeRecommendationService.class);
     private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+    @org.springframework.beans.factory.annotation.Autowired
+    private cn.jia.agent.service.TaskAssigneeAdmission admission = new cn.jia.agent.service.TaskAssigneeAdmission(false);
     private final AgentService agents;
     private final SkillManagementService skills;
     private final AgentAssigneeRecommendationModel model;
@@ -36,6 +38,7 @@ public final class AssigneeRecommendationService {
             AgentTaskDTO task = agents.getTaskRecommendationInput(taskId);
             if (!Objects.equals(task.getTaskVersion(), request.expectedTaskVersion()) || !"open".equalsIgnoreCase(task.getStatus()))
                 throw new Failure(409, "RECOMMENDATION_STALE");
+            admission.requireOpen();
             var observation = observe(actor, taskId);
             List<Candidate> candidates = observation.candidates();
             long observedAt = Instant.now().toEpochMilli();

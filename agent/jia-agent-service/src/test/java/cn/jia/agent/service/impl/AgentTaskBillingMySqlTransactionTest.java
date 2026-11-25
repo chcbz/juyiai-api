@@ -766,6 +766,19 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         assertEquals(50, wallet(independent)); assertEquals(2, count("economy_transaction"));
     }
 
+    @Test void pausedAssignmentRejectsNewIntentButPreservesReplayAndCancellation() throws Exception {
+        prepareCancellation(); startHttp();
+        var pause = new cn.jia.agent.service.TaskAssigneeAdmission(true);
+        ReflectionTestUtils.setField(assignment,"admission",pause);
+        httpPost("/point-and-deliberate",pointBody(),"assign-http",false,401);
+        pointHttp(503); assertAssignmentAbsent();
+        ReflectionTestUtils.setField(assignment,"admission",new cn.jia.agent.service.TaskAssigneeAdmission(false));
+        pointHttp(200);
+        ReflectionTestUtils.setField(assignment,"admission",pause); pointHttp(200);
+        assertEquals(1,count("economy_transaction")); assertEquals(1,count("agent_task_execution_grant"));
+        prepareRetry(); httpPost("/cancel","{\"expectedTaskVersion\":\"1\"}","cancel-http",true,200); assertCancelled();
+    }
+
     @Test void realHttpCancellationReleasesOnceAndRejectsUnauthenticatedMutation() throws Exception {
         prepareCancellation(); startHttp();
         httpPost("/point-and-deliberate", pointBody(), "assign-http", false, 401);

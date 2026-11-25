@@ -115,6 +115,15 @@ class AssigneeRecommendationServiceTest {
         assertThrows(Failure.class, () -> AssigneeRecommendationService.decode("task", "7", 1, List.of(candidate()),
                 "{\"requirementSummary\":\"写作\",\"workload\":{\"kind\":\"DOCUMENT\",\"inputTokens\":20000,\"outputTokens\":5000,\"deliverables\":1},\"recommendations\":{}}"));
     }
+    @Test void pausedVisibleRecommendationNeverStartsInferenceOrQuotation() {
+        var agents = mock(AgentService.class); var skills = mock(SkillManagementService.class);
+        var model = mock(AgentAssigneeRecommendationModel.class); var quotes = mock(AssigneeRecommendationQuotes.class);
+        var service = new AssigneeRecommendationService(agents, skills, model, mock(RecommendationMaterials.class), quotes);
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"admission",new cn.jia.agent.service.TaskAssigneeAdmission(true));
+        when(agents.getTaskRecommendationInput("task")).thenReturn(task("7"));
+        assertThrows(cn.jia.agent.service.TaskAssigneeAdmission.Paused.class, () -> service.recommend(ACTOR,"task",new Request("7")));
+        verify(agents).getTaskRecommendationInput("task"); verifyNoInteractions(skills,model,quotes);
+    }
     @Test void noCandidatesMakesNoModelOrSkillCallAndVersionMismatchDoesNotInvokeModel() {
         var agents = mock(AgentService.class); var skills = mock(SkillManagementService.class); var model = mock(AgentAssigneeRecommendationModel.class);
         var service = new AssigneeRecommendationService(agents, skills, model, mock(RecommendationMaterials.class), quotePassThrough());
