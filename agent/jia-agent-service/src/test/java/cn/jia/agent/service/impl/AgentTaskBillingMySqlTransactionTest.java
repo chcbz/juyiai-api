@@ -2393,7 +2393,7 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         var current=quoteAndRecommendationAuthority();
         jdbc.update("INSERT INTO agent_persona_binding(jiacn,persona_code,agent_id,bound_at,status,tenant_id,client_id) VALUES(?,?,?,1,1,?,?)",OWNER,"discussion-capture",AGENT,TENANT,CLIENT);
         long binding=jdbc.queryForObject("SELECT id FROM agent_persona_binding WHERE agent_id=?",Long.class,AGENT);
-        jdbc.update("INSERT INTO agent_identity_registry(canonical_agent_id,canonical_type,lifecycle_status,client_id,owner_jiacn,tenant_id,binding_id,provisioned_at,activated_at,audit_reason,create_time,update_time) VALUES (?,'OPAQUE','ACTIVE',?,?,?,?,1,1,'fixture',1,1)",AGENT,CLIENT,OWNER,TENANT,binding);
+        jdbc.update("INSERT INTO agent_identity_registry(canonical_agent_id,canonical_type,lifecycle_status,client_id,owner_jiacn,tenant_id,binding_id,provisioned_at,activated_at,audit_reason,create_time,update_time) VALUES (?,'LEGACY_CANONICAL','ACTIVE',?,?,?,?,1,1,'fixture',1,1)",AGENT,CLIENT,OWNER,TENANT,binding);
         var actualAuthority=new TaskAssigneeAuthorityServiceImpl(new AgentExternalServicePolicyDaoImpl(recommendationSql.getMapper(AgentExternalServicePolicyMapper.class)),current.identities(),new AgentTaskExecutionGrantDaoImpl(recommendationSql.getMapper(AgentTaskExecutionGrantMapper.class)));
         assignment.setAssigneeAuthority(actualAuthority);ReflectionTestUtils.setField(assignment,"identities",current.identities());
         assign();
