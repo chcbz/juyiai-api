@@ -145,11 +145,13 @@ class ChatReviewContextAdmissionTest {
         for (var route : List.of(InteractionRoute.CHAT, InteractionRoute.INSPECT)) {
             reset(dao, conversations, messages);
             String agent = route == InteractionRoute.CHAT ? BuiltinHallAgentSupport.SONGJIANG_AGENT_ID : "agent";
-            var privateScope = new JuyitingConversationScope("private", "agent:" + agent, null,
+            var taskScope = new JuyitingConversationScope("bounty", scope.scopeKey(), scope.taskId(),
                     agent, List.of(agent), List.of(agent));
+            when(authority.admission("0","owner","client",scope.taskId(),agent)).thenReturn(
+                    new cn.jia.agent.service.AgentTaskExecutionGrantService.Admission("grant",1,7,agent,null,false,List.of(),null,null,7L,2L,"a".repeat(64),null,null));
             var conversation = new ChatConversationEntity().setId(123L).setJiacn("owner")
-                    .setConversationType("juyiting").setConversationScopeType("private")
-                    .setConversationScopeKey(privateScope.scopeKey()).setLifecycleGeneration(1L)
+                    .setConversationType("juyiting").setConversationScopeType("bounty").setTaskId(scope.taskId())
+                    .setConversationScopeKey(taskScope.scopeKey()).setLifecycleGeneration(1L)
                     .setTargetAgentIds(cn.jia.core.util.JsonUtil.toJson(List.of(agent)));
             conversation.setTenantId("0");conversation.setClientId("client");
             when(conversations.lockScopedById("0","owner","client","123")).thenReturn(conversation);
@@ -163,7 +165,7 @@ class ChatReviewContextAdmissionTest {
             when(dao.insertRequest(any())).thenAnswer(call -> { ((ChatRequestEntity)call.getArgument(0)).setId(1L); return 1; });
             when(dao.insertSnapshot(any())).thenReturn(1);when(dao.insertTurn(any())).thenReturn(1);when(dao.insertOutbox(any())).thenReturn(1);
             input.setInputRefs(List.of(Map.of("type","conversation","id","123")));
-            service.admit("0",sender,"123",1,privateScope,route,input,null);
+            service.admit("0",sender,"123",1,taskScope,route,input,null);
             var snapshot = ArgumentCaptor.forClass(ChatContextSnapshotEntity.class);
             verify(dao).insertSnapshot(snapshot.capture());
             var saved = ChatDeliveryRevisionContractTest.JSON.readTree(snapshot.getValue().getFactsManifestJson());
@@ -173,6 +175,16 @@ class ChatReviewContextAdmissionTest {
             verify(messages,times(1)).findOwnedByConversationIdWithLimit("0","owner","client","123",200);
             verify(messages,never()).findOwnedMessageIdsWithLimit(anyString(),anyString(),anyString(),anyString(),anyInt());
         }
+    }
+
+    @Test void privateConversationsCannotEnterTaskAdmissionOrReadRequirements() {
+        for (var route : List.of(InteractionRoute.CHAT, InteractionRoute.INSPECT)) {
+            var privateScope = new JuyitingConversationScope("private", "agent:agent", null,
+                    "agent", List.of("agent"), List.of("agent"));
+            assertThrows(ChatDeliberationException.class,
+                    () -> service.admit("0",sender,"123",1,privateScope,route,input,null));
+        }
+        verifyNoInteractions(dao, conversations, messages, agents, authority, review);
     }
 
     @Test void invalidScopeReferenceDoesNotReadMessageBodiesOrTask() {
