@@ -932,6 +932,12 @@ class TaskBillingServiceMySqlTest {
         return new ScopedReview(c,sample,sha,fact,cn.jia.core.util.CanonicalValueEncoding.digest(measured));
     }
     private ConfirmedSampleEvidence.Decoder scopedDecoder(ScopedReview source,boolean mixed){
+        return scopedDecoder(source,mixed,source.measurement(),null);
+    }
+    private ConfirmedSampleEvidence.Decoder scopedDecoder(ScopedReview source,boolean mixed,String nativeSha,String discussionSha){
+        return scopedDecoder(source,mixed,nativeSha,discussionSha,false);
+    }
+    private ConfirmedSampleEvidence.Decoder scopedDecoder(ScopedReview source,boolean mixed,String nativeSha,String discussionSha,boolean discussionOnly){
         var decoder=org.mockito.Mockito.mock(ConfirmedSampleEvidence.Decoder.class);
         org.mockito.Mockito.when(decoder.openScoped(org.mockito.ArgumentMatchers.eq(TASK),org.mockito.ArgumentMatchers.any())).thenAnswer(call->{
             ConfirmedSampleEvidence.ScopedExecution e=call.getArgument(1);var fold=org.mockito.Mockito.mock(ConfirmedSampleEvidence.ScopedFold.class);
@@ -940,7 +946,8 @@ class TaskBillingServiceMySqlTest {
             var op=new ConfirmedSampleEvidence.ScopedOperation(ref,new ConfirmedSampleEvidence.Operation(e.memberRevision(),e.captureId(),e.captureRevision(),"d".repeat(64),"1",fact));
             var seen=new java.util.ArrayList<String>();
             org.mockito.Mockito.doAnswer(inv->{cn.jia.economy.usage.UsageCaptureProjection.Row row=inv.getArgument(0);seen.add(row.recordId());return null;}).when(fold).accept(org.mockito.ArgumentMatchers.any());
-            org.mockito.Mockito.when(fold.finish()).thenAnswer(inv->{assertEquals(65,seen.size());assertEquals(65,new java.util.HashSet<>(seen).size());assertEquals(String.format("%064x",65),seen.getLast());return new ConfirmedSampleEvidence.ScopedCapture(mixed&&e.memberRevision()==2?"0".repeat(64):source.measurement(),List.of(op));});return fold;
+            org.mockito.Mockito.when(fold.finish()).thenAnswer(inv->{assertEquals(65,seen.size());assertEquals(65,new java.util.HashSet<>(seen).size());assertEquals(String.format("%064x",65),seen.getLast());return new ConfirmedSampleEvidence.ScopedCapture(discussionSha!=null&&(discussionOnly||e.memberRevision()==1)?ConfirmedSampleEvidence.ScopedSource.DISCUSSION:ConfirmedSampleEvidence.ScopedSource.NATIVE,
+                    mixed&&e.memberRevision()==2?"0".repeat(64):discussionSha!=null&&(discussionOnly||e.memberRevision()==1)?discussionSha:nativeSha,List.of(op));});return fold;
         });return decoder;
     }
     private ConfirmedSampleEvidence.ScopedMeasured measureScoped(ScopedReview p,ConfirmedSampleEvidence.Decoder decoder){
@@ -998,6 +1005,29 @@ class TaskBillingServiceMySqlTest {
             tx.executeWithoutResult(st->{jdbc.update(sql);assertNull(measureScoped(p,decoder));org.mockito.Mockito.verifyNoInteractions(decoder);st.setRollbackOnly();});
         }
         assertNotNull(measureScoped(p,decoder));
+    }
+    @Test void scopedReviewedHeterogeneousSourcesRequireTheirOwnOriginalConfigurationAndEveryPhase() {
+        var nativeConfig=Map.<String,Object>of("fixture","native-original");
+        var discussion=Map.<String,Object>of("fixture","discussion-original");
+        var whole=new java.util.HashMap<String,Object>(nativeConfig);whole.put("discussion",discussion);
+        var p=scopedReviewedSource(Map.of("measurement",whole,"routes",List.of("fixture-only")),3);
+        String nativeSha=cn.jia.core.util.CanonicalValueEncoding.digest(nativeConfig);
+        String discussionSha=cn.jia.core.util.CanonicalValueEncoding.digest(discussion);
+        var measured=measureScoped(p,scopedDecoder(p,false,nativeSha,discussionSha));
+        assertEquals(ConfirmedSampleEvidence.Verdict.MATCHED,measured.assessment().verdict());assertEquals(2,measured.operations().size());
+        var wrong=measureScoped(p,scopedDecoder(p,false,nativeSha,nativeSha));
+        assertEquals(ConfirmedSampleEvidence.Verdict.MIXED_EXECUTION_CONFIG,wrong.assessment().verdict());assertTrue(wrong.operations().isEmpty());
+        var missing=measureScoped(p,scopedDecoder(p,false,nativeSha,null));
+        assertEquals(ConfirmedSampleEvidence.Verdict.USAGE_INCOMPLETE,missing.assessment().verdict());assertTrue(missing.operations().isEmpty());
+        var noNative=measureScoped(p,scopedDecoder(p,false,nativeSha,discussionSha,true));
+        assertEquals(ConfirmedSampleEvidence.Verdict.USAGE_INCOMPLETE,noNative.assessment().verdict());assertTrue(noNative.operations().isEmpty());
+        var copiedWhole=measureScoped(p,scopedDecoder(p,false));
+        assertEquals(ConfirmedSampleEvidence.Verdict.MIXED_EXECUTION_CONFIG,copiedWhole.assessment().verdict());assertTrue(copiedWhole.operations().isEmpty());
+    }
+    @Test void scopedReviewedUndeclaredDiscussionIsNotNativeOrZeroCost() {
+        var p=scopedReviewedSource();
+        var result=measureScoped(p,scopedDecoder(p,false,p.measurement(),p.measurement()));
+        assertEquals(ConfirmedSampleEvidence.Verdict.CONFIG_UNKNOWN,result.assessment().verdict());assertTrue(result.operations().isEmpty());
     }
     @Test void scopedReviewedMixedOrMissingMemberNeverReturnsPartialTaskCost(){
         var p=scopedReviewedSource();var mixed=measureScoped(p,scopedDecoder(p,true));

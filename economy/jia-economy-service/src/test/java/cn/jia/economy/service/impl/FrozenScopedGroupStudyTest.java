@@ -116,4 +116,25 @@ class FrozenScopedGroupStudyTest {
         String report=GroupBudgetStudyCommand.run("scoped-compare",dir.toString(),domain.tenantId(),domain.clientId(),"operator",f.plan(),forecast,result);
         assertEquals(study.compare(domain,"operator",f.plan(),forecast,result,objects::get).json(),Files.readString(dir.resolve(report)));
     }
+    @Test void wholeTaskTariffRequiresDiscussionRouteWithoutDoubleCountingSharedResource() {
+        var nativeRef=resource;
+        var discussionRef=new CostRouteReference("MODEL_RESPONSE","INFERENCE","provider","discussion-model","basis");
+        var rate=new CostPricingRoute.TokenRoute("channel","model","standard","basis");
+        var nativeRow=Map.of("reference",nativeRef.canonical(),"pricing",rate.canonical());
+        var discussionRow=Map.of("reference",discussionRef.canonical(),"pricing",rate.canonical());
+        var discussion=Map.<String,Object>of("capturePolicyVersion","TASK_DISCUSSION_TEXT_V1","routeRefs",List.of(discussionRef.canonical()));
+        var measurement=Map.<String,Object>of("routeRefs",List.of(nativeRef.canonical()),"discussion",discussion);
+        assertEquals(Set.of(nativeRef,discussionRef),GroupStudyPolicy.scopedRoutes(Map.of("measurement",measurement,"routes",List.of(nativeRow,discussionRow))).keySet());
+        assertThrows(ScopedGroupPolicies.Corrupt.class,()->GroupStudyPolicy.scopedRoutes(Map.of("measurement",measurement,"routes",List.of(nativeRow))));
+        var shared=Map.<String,Object>of("routeRefs",List.of(nativeRef.canonical()),"discussion",
+                Map.of("capturePolicyVersion","TASK_DISCUSSION_TEXT_V1","routeRefs",List.of(nativeRef.canonical())));
+        assertEquals(Map.of(nativeRef,rate),GroupStudyPolicy.scopedRoutes(Map.of("measurement",shared,"routes",List.of(nativeRow))));
+        assertThrows(ScopedGroupPolicies.Corrupt.class,()->GroupStudyPolicy.scopedRoutes(Map.of("measurement",shared,"routes",List.of(nativeRow,nativeRow))));
+        for(Object invalid:List.of("not-a-configuration",Map.of("capturePolicyVersion","CHAT_SOURCE_UNVERIFIED_V1","routeRefs",List.of(discussionRef.canonical())),
+                Map.of("capturePolicyVersion","TASK_DISCUSSION_TEXT_V1","routeRefs",List.of()),
+                Map.of("capturePolicyVersion","TASK_DISCUSSION_TEXT_V1","routeRefs",List.of(nativeRef.canonical(),discussionRef.canonical())))) {
+            var damaged=Map.<String,Object>of("routeRefs",List.of(nativeRef.canonical()),"discussion",invalid);
+            assertThrows(ScopedGroupPolicies.Corrupt.class,()->GroupStudyPolicy.scopedRoutes(Map.of("measurement",damaged,"routes",List.of(nativeRow,discussionRow))));
+        }
+    }
 }

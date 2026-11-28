@@ -57,6 +57,14 @@ final class GroupStudyPolicy {
                 if(routes.putIfAbsent(ref,rate)!=null||rate instanceof CostPricingRoute.TokenRoute token&&!ref.normalizationBasis().equals(token.normalizationBasis()))throw new IllegalArgumentException();
             }
             var actual=new HashSet<CostRouteReference>();for(var value:measured)if(!actual.add(CostRouteReference.fromCanonical((Map<String,Object>)value)))throw new IllegalArgumentException();
+            if(measurement.containsKey("discussion")) {
+                if(!(measurement.get("discussion") instanceof Map<?,?> discussion)
+                        ||!"TASK_DISCUSSION_TEXT_V1".equals(discussion.get("capturePolicyVersion"))
+                        ||!(discussion.get("routeRefs") instanceof List<?> discussionRefs)||discussionRefs.size()!=1)throw new IllegalArgumentException();
+                var ref=CostRouteReference.fromCanonical((Map<String,Object>)discussionRefs.getFirst());
+                if(!"MODEL_RESPONSE".equals(ref.kind())||!"INFERENCE".equals(ref.component()))throw new IllegalArgumentException();
+                actual.add(ref); // The same provider/model in both phases shares one tariff, not one usage observation.
+            }
             if(!actual.equals(routes.keySet()))throw new IllegalArgumentException();
         }catch(RuntimeException invalid){throw new ScopedGroupPolicies.Corrupt();}
         return Map.copyOf(routes);

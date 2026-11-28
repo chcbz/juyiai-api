@@ -27,8 +27,11 @@ public interface ConfirmedSampleEvidence {
             if(!resource.kind().equals(operation.fact().kind())||!resource.component().equals(operation.fact().component()))
                 throw new IllegalArgumentException("Measured resource/component mismatch"); }
     }
-    record ScopedCapture(String measurementSha,java.util.List<ScopedOperation> operations) {
-        public ScopedCapture {if(measurementSha==null||!measurementSha.matches("[a-f0-9]{64}"))throw new IllegalArgumentException("Missing actual configuration");operations=java.util.List.copyOf(operations);}
+    enum ScopedSource { NATIVE, DISCUSSION }
+    /** Source kind is established by the original admission adapter, never accepted from usage wire. */
+    record ScopedCapture(ScopedSource source,String measurementSha,java.util.List<ScopedOperation> operations) {
+        public ScopedCapture(String measurementSha,java.util.List<ScopedOperation> operations){this(ScopedSource.NATIVE,measurementSha,operations);}
+        public ScopedCapture {java.util.Objects.requireNonNull(source);if(measurementSha==null||!measurementSha.matches("[a-f0-9]{64}"))throw new IllegalArgumentException("Missing actual configuration");operations=java.util.List.copyOf(operations);}
     }
     record ScopedMeasured(Assessment assessment,java.util.List<ScopedOperation> operations) {
         public ScopedMeasured {operations=java.util.List.copyOf(operations);}

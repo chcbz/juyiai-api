@@ -8,9 +8,18 @@ import java.util.*;
 /** A measured configuration, not execution authority or a price. Installation/spec checks belong to Agent service. */
 public record MeasuredCostProfile(String profileId, long revision, int selectionPriority,
         List<Slot> scopePattern, String executionStrategyVersion, String contextPolicyId,
-        String contextPolicyVersion, String toolPolicyVersion, String capturePolicyVersion, List<CostRouteReference> routeRefs) {
+        String contextPolicyVersion, String toolPolicyVersion, String capturePolicyVersion, List<CostRouteReference> routeRefs,
+        CostConfigurationObservation discussion) {
     public static final String SCHEMA="COST_PROFILES_V1";
     public static final int MAX_PROFILES=32, MAX_SLOTS=128, MAX_ROUTES=128;
+
+    /** Native-only declarations do not claim discussion coverage. */
+    public MeasuredCostProfile(String profileId,long revision,int selectionPriority,List<Slot> scopePattern,
+            String executionStrategyVersion,String contextPolicyId,String contextPolicyVersion,String toolPolicyVersion,
+            String capturePolicyVersion,List<CostRouteReference> routeRefs) {
+        this(profileId,revision,selectionPriority,scopePattern,executionStrategyVersion,contextPolicyId,
+                contextPolicyVersion,toolPolicyVersion,capturePolicyVersion,routeRefs,null);
+    }
 
     public MeasuredCostProfile {
         id(profileId,128);require(revision>0 && selectionPriority>=0,"Invalid profile revision/priority");
@@ -19,6 +28,12 @@ public record MeasuredCostProfile(String profileId, long revision, int selection
         require(!scopePattern.isEmpty() && scopePattern.size()<=MAX_SLOTS,"Invalid profile scope size");
         for(int i=0;i<scopePattern.size();i++)require(scopePattern.get(i).slot()==i,"Scope slots must be ordered and contiguous");
         routeRefs=configuration.routeRefs();
+        if(discussion!=null) {
+            require("TASK_DISCUSSION_TEXT_V1".equals(discussion.capturePolicyVersion()),"Unsupported discussion capture policy");
+            require(java.util.stream.Stream.concat(routeRefs.stream(),discussion.routeRefs().stream()).distinct().count()<=MAX_ROUTES,"Too many whole-task resource routes");
+            require(discussion.routeRefs().size()==1 && "MODEL_RESPONSE".equals(discussion.routeRefs().getFirst().kind())
+                    && "INFERENCE".equals(discussion.routeRefs().getFirst().component()),"Discussion must declare its measured model route");
+        }
     }
 
     public record Slot(int slot,String capabilityId,String capabilityVersion,String specSha,List<Integer> dependsOn,
@@ -75,9 +90,17 @@ public record MeasuredCostProfile(String profileId, long revision, int selection
         // Include package content independently of install IDs. A producer cannot accidentally collapse changed bytes using a stale policy label.
         var packages=scopePattern.stream().map(s->Map.of("skillKey",s.skillKey(),"skillVersion",s.skillVersion(),"packageSha",s.packageSha()))
                 .distinct().sorted((a,b)->{for(String k:List.of("skillKey","skillVersion","packageSha")){int c=CanonicalValueEncoding.compareUtf8(a.get(k),b.get(k));if(c!=0)return c;}return 0;}).toList();
-        var result=new HashMap<>(configuration().canonical());result.put("skillPackages",packages);return Map.copyOf(result);
+        var result=new HashMap<>(configuration().canonical());result.put("skillPackages",packages);
+        if(discussion!=null)result.put("discussion",discussion.canonical());
+        return Map.copyOf(result);
     }
     public CostConfigurationObservation configuration(){return new CostConfigurationObservation(executionStrategyVersion,contextPolicyId,contextPolicyVersion,toolPolicyVersion,capturePolicyVersion,routeRefs);}
+    /** Shared tariff lookup includes every phase; equal resource identities need only one mapping. */
+    public List<CostRouteReference> allRouteRefs() {
+        if(discussion==null)return routeRefs;
+        return java.util.stream.Stream.concat(routeRefs.stream(),discussion.routeRefs().stream())
+                .distinct().sorted(Comparator.comparing(CostRouteReference::sha)).toList();
+    }
     public String measurementSemanticSha() {return CanonicalValueEncoding.digest(compatibleMeasurement());}
     public Map<String,Object> canonical() {
         var result=new HashMap<>(compatibleMeasurement());result.remove("skillPackages");

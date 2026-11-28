@@ -11,9 +11,9 @@ public record CostProfile(MeasuredCostProfile measurement,List<Route> routes) {
         Objects.requireNonNull(measurement);routes=List.copyOf(Objects.requireNonNull(routes));
         var byReference=new HashMap<CostRouteReference,Route>();
         for(var route:routes)if(byReference.put(route.reference(),route)!=null)throw new IllegalArgumentException("Duplicate resolved cost route");
-        if(!byReference.keySet().equals(Set.copyOf(measurement.routeRefs())))throw new IllegalArgumentException("Incomplete resolved cost configuration");
+        if(!byReference.keySet().equals(Set.copyOf(measurement.allRouteRefs())))throw new IllegalArgumentException("Incomplete resolved cost configuration");
         // Retain the measured reference order, not map iteration or the order returned by SQL.
-        routes=measurement.routeRefs().stream().map(byReference::get).toList();
+        routes=measurement.allRouteRefs().stream().map(byReference::get).toList();
     }
     public record Route(CostRouteReference reference,CostPricingRoute pricing) {
         public Route {

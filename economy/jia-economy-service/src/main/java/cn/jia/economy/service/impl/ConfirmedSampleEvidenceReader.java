@@ -87,8 +87,13 @@ public class ConfirmedSampleEvidenceReader implements ConfirmedSampleEvidence,cn
             throw new IllegalStateException("Scoped sample funding differs from original");
         Object configuration=manifest.compatibleConfig().get("measurement");
         if(!(configuration instanceof java.util.Map<?,?>))return scopedResult(sample,h,0,CONFIG_UNKNOWN,java.util.List.of());
-        String expected=cn.jia.core.util.CanonicalValueEncoding.digest(configuration);
-        var operations=new java.util.ArrayList<ScopedOperation>();long after=0,count=0;Verdict failure=null;
+        var nativeConfiguration=new java.util.HashMap<>((java.util.Map<?,?>)configuration);
+        Object discussionConfiguration=nativeConfiguration.remove("discussion");
+        if(discussionConfiguration!=null && !(discussionConfiguration instanceof java.util.Map<?,?>))
+            throw new IllegalStateException("Damaged discussion cost configuration");
+        String expected=cn.jia.core.util.CanonicalValueEncoding.digest(nativeConfiguration);
+        String expectedDiscussion=discussionConfiguration==null?null:cn.jia.core.util.CanonicalValueEncoding.digest(discussionConfiguration);
+        var operations=new java.util.ArrayList<ScopedOperation>();long after=0,count=0,discussions=0,natives=0;Verdict failure=null;
         while(true){var page=db.scopedMembers(task,sample,h.fact(),h.agent(),after);
             for(var member:page){after=member.revision();count++;
                 if(member.attached()==null){failure=EXECUTION_SET_CONFLICT;continue;}
@@ -99,13 +104,22 @@ public class ConfirmedSampleEvidenceReader implements ConfirmedSampleEvidence,cn
                 String record="";
                 while(true){var rows=db.scopedRecords(task,member.capturePk(),record);for(var row:rows){fold.accept(row);record=row.recordId();}if(rows.size()<TaskMembership.PAGE)break;}
                 var measured=fold.finish();if(measured==null||measured.operations().isEmpty()){if(failure==null)failure=USAGE_INCOMPLETE;continue;}
-                if(!expected.equals(measured.measurementSha())){if(failure==null)failure=MIXED_EXECUTION_CONFIG;continue;}
+                String expectedSource=switch(measured.source()) {
+                    case NATIVE -> expected;
+                    case DISCUSSION -> expectedDiscussion;
+                };
+                if(expectedSource==null){if(failure==null)failure=CONFIG_UNKNOWN;continue;}
+                if(!expectedSource.equals(measured.measurementSha())){if(failure==null)failure=MIXED_EXECUTION_CONFIG;continue;}
+                if(measured.source()==ScopedSource.DISCUSSION)discussions++;else natives++;
                 operations.addAll(measured.operations());
             }
             if(page.size()<TaskMembership.PAGE)break;
         }
         if(count!=h.memberCount())failure=EXECUTION_SET_CONFLICT;
-        if(count==0&&failure==null)failure=USAGE_INCOMPLETE;
+        if(natives==0&&failure==null)failure=USAGE_INCOMPLETE;
+        // A manifest that priced discussion must contain actual, independently associated discussion
+        // evidence. A native member with a copied hash cannot stand in for a missing phase.
+        if(expectedDiscussion!=null&&discussions==0&&failure==null)failure=USAGE_INCOMPLETE;
         return scopedResult(sample,h,count,failure==null?MATCHED:failure,operations);
     }
     private static ScopedMeasured scopedResult(String sample,ConfirmedSampleMapper.ReviewedScope h,long count,Verdict verdict,java.util.List<ScopedOperation> operations){

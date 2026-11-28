@@ -76,15 +76,15 @@ public final class ResolvedCostProfiles {
     public Prepared prepare(EconomyScope domain,Collection<MeasuredCostProfile> measurements){
         Objects.requireNonNull(domain);
         var unique=List.copyOf(new LinkedHashSet<>(measurements));
-        var references=unique.stream().flatMap(p->p.routeRefs().stream()).distinct().sorted(Comparator.comparing(CostRouteReference::sha)).toList();
+        var references=unique.stream().flatMap(p->p.allRouteRefs().stream()).distinct().sorted(Comparator.comparing(CostRouteReference::sha)).toList();
         var read=references.isEmpty()?Map.<CostRouteReference,CostRouteBindings.Binding>of():bindings.read(domain,references,false);
         // The Economy port owns stored identity/digest validation; corruption propagates, never becomes absence.
         var resolved=new HashMap<MeasuredCostProfile,CostProfile>();var adopted=new HashMap<CostRouteReference,CostRouteBindings.Binding>();
         for(var measurement:unique){
-            if(!read.keySet().containsAll(measurement.routeRefs()))continue;
-            var routes=measurement.routeRefs().stream().map(ref->new CostProfile.Route(ref,read.get(ref).route())).toList();
+            if(!read.keySet().containsAll(measurement.allRouteRefs()))continue;
+            var routes=measurement.allRouteRefs().stream().map(ref->new CostProfile.Route(ref,read.get(ref).route())).toList();
             resolved.put(measurement,new CostProfile(measurement,routes));
-            for(var ref:measurement.routeRefs())adopted.put(ref,read.get(ref));
+            for(var ref:measurement.allRouteRefs())adopted.put(ref,read.get(ref));
         }
         return new Prepared(domain,resolved,adopted);
     }

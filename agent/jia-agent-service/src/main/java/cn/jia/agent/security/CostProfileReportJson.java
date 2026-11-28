@@ -3,6 +3,7 @@ package cn.jia.agent.security;
 import cn.jia.agent.skill.quote.MeasuredCostProfile;
 import cn.jia.economy.pricing.CostRouteReference;
 import cn.jia.agent.skill.quote.CostProfileReport;
+import cn.jia.agent.skill.quote.CostConfigurationObservation;
 import cn.jia.core.util.CanonicalValueEncoding;
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.StreamReadConstraints;
@@ -43,8 +44,9 @@ public final class CostProfileReportJson {
         try{return read(JSON.writeValueAsString(wire));}catch(Exception failure){throw invalid();}
     }
     private static MeasuredCostProfile profile(JsonNode node) {
-        keys(node,"profileId","revision","selectionPriority","scopePattern","executionStrategyVersion","contextPolicyId",
+        var nativeFields=List.of("profileId","revision","selectionPriority","scopePattern","executionStrategyVersion","contextPolicyId",
                 "contextPolicyVersion","toolPolicyVersion","capturePolicyVersion","routeRefs","measurementSha");
+        var fields=new ArrayList<>(nativeFields);if(node.has("discussion"))fields.add("discussion");keys(node,fields.toArray(String[]::new));
         var slots=new ArrayList<MeasuredCostProfile.Slot>();
         for(var slot:array(node.get("scopePattern"),MeasuredCostProfile.MAX_SLOTS)) {
             keys(slot,"slot","capabilityId","capabilityVersion","specSha","dependsOn","skillKey","skillVersion","packageSha","installId");
@@ -59,8 +61,18 @@ public final class CostProfileReportJson {
             routes.add(new CostRouteReference(text(route,"kind"),text(route,"component"),text(route,"namespace"),text(route,"modelOrTool"),text(route,"normalizationBasis")));
         }
         var result=new MeasuredCostProfile(text(node,"profileId"),number(node,"revision"),integer(node.get("selectionPriority")),slots,
-                text(node,"executionStrategyVersion"),text(node,"contextPolicyId"),text(node,"contextPolicyVersion"),text(node,"toolPolicyVersion"),text(node,"capturePolicyVersion"),routes);
+                text(node,"executionStrategyVersion"),text(node,"contextPolicyId"),text(node,"contextPolicyVersion"),text(node,"toolPolicyVersion"),text(node,"capturePolicyVersion"),routes,node.has("discussion")?configuration(node.get("discussion")):null);
         if(!result.measurementSha().equals(text(node,"measurementSha")))throw invalid();return result;
+    }
+    private static CostConfigurationObservation configuration(JsonNode node) {
+        keys(node,"executionStrategyVersion","contextPolicyId","contextPolicyVersion","toolPolicyVersion","capturePolicyVersion","routeRefs");
+        var routes=new ArrayList<CostRouteReference>();
+        for(var route:array(node.get("routeRefs"),MeasuredCostProfile.MAX_ROUTES)) {
+            keys(route,"kind","component","namespace","modelOrTool","normalizationBasis");
+            routes.add(new CostRouteReference(text(route,"kind"),text(route,"component"),text(route,"namespace"),text(route,"modelOrTool"),text(route,"normalizationBasis")));
+        }
+        return new CostConfigurationObservation(text(node,"executionStrategyVersion"),text(node,"contextPolicyId"),text(node,"contextPolicyVersion"),
+                text(node,"toolPolicyVersion"),text(node,"capturePolicyVersion"),routes);
     }
     private static long number(JsonNode node,String key) {return decimal(text(node,key));}
     private static long decimal(String value) {if(!value.matches("0|[1-9][0-9]{0,18}"))throw invalid();return Long.parseLong(value);}

@@ -50,4 +50,22 @@ class CostProfileReportJsonTest {
                 raw.replace("\"installId\":\"install\"","\"installId\":\"\\ud800\"")," ".repeat(CostProfileReportJson.MAX_BYTES+1)))
             assertThrows(IllegalArgumentException.class,()->CostProfileReportJson.read(bad));
     }
+    @Test void discussionConfigurationHasItsOwnMeasuredIdentityAndStrictCodec() throws Exception {
+        var nativeOnly=report().profiles().getFirst();
+        var discussion=new CostConfigurationObservation("task-discussion-1","discussion-context-1",H,H,"TASK_DISCUSSION_TEXT_V1",
+                List.of(new cn.jia.economy.pricing.CostRouteReference("MODEL_RESPONSE","INFERENCE","chat-provider","chat-model","RESPONSES_TEXT_TOKENS_V1")));
+        var whole=new MeasuredCostProfile(nativeOnly.profileId(),1,0,nativeOnly.scopePattern(),nativeOnly.executionStrategyVersion(),
+                nativeOnly.contextPolicyId(),H,H,nativeOnly.capturePolicyVersion(),nativeOnly.routeRefs(),discussion);
+        var expected=new CostProfileReport(1,List.of(whole));
+        String raw=CostProfileReportJson.write(expected);
+        assertEquals(expected,CostProfileReportJson.read(raw));
+        assertEquals(nativeOnly.configuration(),whole.configuration());
+        assertNotEquals(nativeOnly.measurementSemanticSha(),whole.measurementSemanticSha());
+        assertEquals(2,whole.allRouteRefs().size());
+        assertThrows(IllegalArgumentException.class,()->CostProfileReportJson.read(raw.replace("chat-model","different-model")));
+        assertThrows(IllegalArgumentException.class,()->CostProfileReportJson.read(raw.replace("TASK_DISCUSSION_TEXT_V1","unsupported")));
+        try(var input=getClass().getResourceAsStream("/cost-profile-discussion-report.json")) {
+            assertNotNull(input);assertEquals(expected,CostProfileReportJson.read(new String(input.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8)));
+        }
+    }
 }

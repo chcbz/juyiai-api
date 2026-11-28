@@ -145,4 +145,24 @@ class ResolvedCostProfilesTest {
         service.recheckScoped(DOMAIN,prepared);verifyNoInteractions(bindings);
         assertThrows(IllegalArgumentException.class,()->service.recheckScoped(new EconomyScope("other","client"),prepared));
     }
+    @Test void wholeTaskRequiresDiscussionTariffAndLocksBothPhasesWithoutExtraQuery() {
+        var nativeRef=ref("native-provider");
+        var chatRef=new CostRouteReference("MODEL_RESPONSE","INFERENCE","chat-provider","same-model","TOKENS_V1");
+        var original=profile("installation",List.of(nativeRef));
+        var discussion=new cn.jia.agent.skill.quote.CostConfigurationObservation("task-discussion-1","discussion-context",H,H,
+                "TASK_DISCUSSION_TEXT_V1",List.of(chatRef));
+        var whole=new MeasuredCostProfile(original.profileId(),1,0,original.scopePattern(),original.executionStrategyVersion(),
+                original.contextPolicyId(),H,H,original.capturePolicyVersion(),original.routeRefs(),discussion);
+        var nativeBinding=binding(nativeRef,1,"native-channel");var chatBinding=binding(chatRef,2,"chat-channel");
+        when(bindings.read(DOMAIN,ordered(nativeRef,chatRef),false)).thenReturn(Map.of(nativeRef,nativeBinding));
+        assertTrue(service.prepare(DOMAIN,List.of(whole)).find(whole).isEmpty());
+        when(bindings.read(DOMAIN,ordered(nativeRef,chatRef),false)).thenReturn(Map.of(nativeRef,nativeBinding,chatRef,chatBinding));
+        var prepared=service.prepare(DOMAIN,List.of(whole,whole));assertEquals(2,prepared.find(whole).orElseThrow().routes().size());
+        when(bindings.read(DOMAIN,ordered(nativeRef,chatRef),true)).thenReturn(prepared.adopted());
+        service.recheck(DOMAIN,prepared);
+        when(bindings.read(DOMAIN,ordered(nativeRef,chatRef),true)).thenReturn(Map.of(nativeRef,nativeBinding));
+        assertThrows(TaskQuoteIntentService.Stale.class,()->service.recheck(DOMAIN,prepared));
+        verify(bindings,times(2)).read(DOMAIN,ordered(nativeRef,chatRef),false);
+        verify(bindings,times(2)).read(DOMAIN,ordered(nativeRef,chatRef),true);verifyNoMoreInteractions(bindings);
+    }
 }
