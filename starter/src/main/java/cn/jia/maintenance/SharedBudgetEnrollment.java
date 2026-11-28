@@ -152,7 +152,8 @@ public final class SharedBudgetEnrollment {
     @Import({ProcessTenantConfiguration.class,GroupPublicationEnrollment.class,DatabaseScopedGroupPolicies.class,BudgetOriginalImport.class,
         cn.jia.economy.service.impl.ConfirmedSampleEvidenceReader.class,cn.jia.economy.service.impl.ScopedBenchmarkReferenceExport.class,cn.jia.economy.service.impl.DatabaseTaskPricingService.class,cn.jia.economy.service.impl.UsageCostServiceImpl.class,
         cn.jia.agent.service.usage.NativeSampleResponseDecoder.class,cn.jia.agent.dao.impl.PersonalWorkspaceExecutionDaoImpl.class,
-        cn.jia.agent.dao.impl.SkillExecutionDaoImpl.class})
+        cn.jia.agent.dao.impl.SkillExecutionDaoImpl.class,cn.jia.agent.service.usage.TaskDiscussionMembershipService.class,
+        cn.jia.chat.service.usage.ChatDiscussionCaptureOrigins.class,cn.jia.chat.deliberation.ChatDeliberationDaoImpl.class})
     public static class Context {
         @Bean DataSourceTransactionManager enrollmentTx(DataSource source){return new DataSourceTransactionManager(source);}
         @Bean ObjectMapper enrollmentJson(){return new ObjectMapper();}
@@ -161,7 +162,8 @@ public final class SharedBudgetEnrollment {
             config.addMapper(GroupBaselineMaintenanceMapper.class);config.addMapper(ScopedGroupPolicyMapper.class);config.addMapper(BudgetOriginalImportMapper.class);
             for(var type:java.util.List.of(cn.jia.economy.mapper.EconomyPriceCatalogMapper.class,cn.jia.economy.mapper.ConfirmedSampleMapper.class,cn.jia.economy.mapper.EconomyUsageCostMapper.class,
                     cn.jia.agent.mapper.PersonalWorkspaceExecutionMapper.class,cn.jia.agent.mapper.PersonalWorkspaceExecutionInputMapper.class,
-                    cn.jia.agent.mapper.PersonalWorkspaceExecutionOutputMapper.class,cn.jia.agent.mapper.SkillExecutionMapper.class))config.addMapper(type);
+                    cn.jia.agent.mapper.PersonalWorkspaceExecutionOutputMapper.class,cn.jia.agent.mapper.SkillExecutionMapper.class,
+                    cn.jia.chat.deliberation.ChatDispatchAuthorityMapper.class,cn.jia.chat.deliberation.ChatDeliberationMapper.class))config.addMapper(type);
             var factory=new MybatisSqlSessionFactoryBean();factory.setDataSource(ds);factory.setConfiguration(config);
             return new SqlSessionTemplate(factory.getObject());
         }
@@ -172,6 +174,8 @@ public final class SharedBudgetEnrollment {
         @Bean cn.jia.agent.mapper.PersonalWorkspaceExecutionInputMapper inputsSql(SqlSessionTemplate s){return s.getMapper(cn.jia.agent.mapper.PersonalWorkspaceExecutionInputMapper.class);}
         @Bean cn.jia.agent.mapper.PersonalWorkspaceExecutionOutputMapper outputsSql(SqlSessionTemplate s){return s.getMapper(cn.jia.agent.mapper.PersonalWorkspaceExecutionOutputMapper.class);}
         @Bean cn.jia.agent.mapper.SkillExecutionMapper skillsSql(SqlSessionTemplate s){return s.getMapper(cn.jia.agent.mapper.SkillExecutionMapper.class);}
+        @Bean cn.jia.chat.deliberation.ChatDispatchAuthorityMapper chatDispatchSql(SqlSessionTemplate s){return s.getMapper(cn.jia.chat.deliberation.ChatDispatchAuthorityMapper.class);}
+        @Bean cn.jia.chat.deliberation.ChatDeliberationMapper chatOriginalSql(SqlSessionTemplate s){return s.getMapper(cn.jia.chat.deliberation.ChatDeliberationMapper.class);}
         @Bean GroupBaselineMaintenanceMapper enrollmentSql(SqlSessionTemplate session){return session.getMapper(GroupBaselineMaintenanceMapper.class);}
         @Bean BudgetOriginalImportMapper originalSql(SqlSessionTemplate session){return session.getMapper(BudgetOriginalImportMapper.class);}
         @Bean ScopedGroupPolicyMapper policySql(SqlSessionTemplate session){return session.getMapper(ScopedGroupPolicyMapper.class);}
