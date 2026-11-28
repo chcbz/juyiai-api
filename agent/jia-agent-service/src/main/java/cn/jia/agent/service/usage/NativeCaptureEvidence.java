@@ -94,12 +94,7 @@ public record NativeCaptureEvidence(String captureId,String recordId,String rece
         for(String k:List.of("executionConfigSha256","routeSha256","toolConfigSha256"))field(g,k,SHA);
     }
     static cn.jia.agent.skill.quote.CostConfigurationObservation costConfiguration(Object value){
-        var c=obj(value);keys(c,"executionStrategyVersion","contextPolicyId","contextPolicyVersion","toolPolicyVersion","capturePolicyVersion","routeRefs");
-        check(c.get("routeRefs") instanceof List<?> routes && !routes.isEmpty() && routes.size()<=128);
-        var routes=new ArrayList<cn.jia.economy.pricing.CostRouteReference>();
-        for(var item:(List<?>)c.get("routeRefs"))routes.add(costRouteReference(item));
-        return new cn.jia.agent.skill.quote.CostConfigurationObservation(text(c,"executionStrategyVersion"),text(c,"contextPolicyId"),
-                text(c,"contextPolicyVersion"),text(c,"toolPolicyVersion"),text(c,"capturePolicyVersion"),routes);
+        return cn.jia.agent.skill.quote.CostConfigurationObservation.fromCanonical(obj(value));
     }
     static cn.jia.economy.pricing.CostRouteReference costRouteReference(Object value){
         var r=obj(value);keys(r,"kind","component","namespace","modelOrTool","normalizationBasis");

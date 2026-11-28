@@ -34,7 +34,8 @@ class NativeScopedSampleCaptureTest {
     }
     private String tuples(List<UsageCaptureProjection.Row> members){return NativeCaptureEvidence.digest(members.stream().sorted(Comparator.comparing(UsageCaptureProjection.Row::recordId)).map(r->List.of(r.recordId(),r.sourceRevision(),r.evidenceSha256())).toList());}
     private void fixture(boolean image)throws Exception{fixture(image,true);}
-    private void fixture(boolean image,boolean withSkill)throws Exception{
+    private void fixture(boolean image,boolean withSkill)throws Exception{fixture(image,withSkill,false);}
+    private void fixture(boolean image,boolean withSkill,boolean discussion)throws Exception{
         var selected=new HashMap<String,Object>(Map.of("key","summary","version","1.0.0","installationId","installed","packageSha256",H));selected.put("manifestSha256",null);
         var scope=Map.of("kind","TASK","conversationId","conversation","conversationGeneration","1","taskId","task");
         var snapshot=Map.of("scope",scope,"executionProtocolVersion",6,"targetAgentId","agent","skills",withSkill?List.of(Map.of("skill",selected)):List.of());
@@ -53,7 +54,7 @@ class NativeScopedSampleCaptureTest {
                 when(costs.observation(original,"terminal")).thenReturn(Optional.of(new UsageCostService.Observation(original,"terminal",1,fixture.get("terminal").toString(),qty,null,5)));
             }
         }
-        String policy=image?"NATIVE_PINNED_IMAGE_V1":"NATIVE_LOCAL_ARTIFACT_TEXT_V1";
+        String policy=discussion?"TASK_DISCUSSION_TEXT_V1":image?"NATIVE_PINNED_IMAGE_V1":"NATIVE_LOCAL_ARTIFACT_TEXT_V1";
         configuration=Map.of("executionStrategyVersion","native","contextPolicyId","context","contextPolicyVersion",H,"toolPolicyVersion",C,"capturePolicyVersion",policy,"routeRefs",refs);
         var config=NativeCaptureEvidence.costConfiguration(configuration);
         admitted=new PersonalWorkspaceExecutionEntity().setTaskId("task").setRunId("run1").setTargetAgentId("agent").setBusinessScope("TASK").setExecutionProtocolVersion(6).setUsageMode("RESPONSE_V2").setCaptureProtocol("METERED_CAPTURE_V2").setGrantRevision(1L).setCaptureProfileSha256(NativeCaptureEvidence.configurationProfile(config));
@@ -107,5 +108,38 @@ class NativeScopedSampleCaptureTest {
     @Test void incompleteCaptureReturnsNoPartialCostsAndDamagedHashFails()throws Exception{
         fixture(false);var first=rows.firstEntry();rows.put(first.getKey(),new UsageCaptureProjection.Row(first.getKey(),2,"1",first.getValue().evidenceSha256(),first.getValue().evidenceJson()));assertNull(read());
         rows.put(first.getKey(),new UsageCaptureProjection.Row(first.getKey(),1,"1",H,first.getValue().evidenceJson()));assertThrows(IllegalStateException.class,this::read);
+    }
+    @Test void discussionRequiresIndependentOriginalAndProducesActualDiscussionIdentityNotNativePackages()throws Exception {
+        fixture(false,false,true);
+        // Even a native admission with the same configuration cannot authorize CHAT cost coverage.
+        assertNull(read());
+        when(admissions.find("t","c","owner","exec1")).thenReturn(null);
+        var origins=mock(cn.jia.agent.service.TaskDiscussionCaptureOrigin.class);decoder.setDiscussions(origins);
+        var original=new cn.jia.agent.service.TaskDiscussionCaptureOrigin.Original(skill.getSnapshotSha256(),NativeCaptureEvidence.costConfiguration(configuration));
+        when(origins.find(any(),eq("task"),eq("agent"),eq("exec1"),eq("run1"),eq(cap))).thenReturn(original);
+        var result=read();assertNotNull(result);assertEquals(ScopedSource.DISCUSSION,result.source());
+        assertEquals(original.configuration().sha256(),result.measurementSha());assertNotEquals(measurementSha,result.measurementSha());
+        assertEquals(2,result.operations().size());assertEquals(2,result.operations().stream().map(o->o.operation().fact().operation()).distinct().count());
+        verifyNoInteractions(costs);
+        when(origins.find(any(),anyString(),anyString(),anyString(),anyString(),anyString())).thenReturn(
+                new cn.jia.agent.service.TaskDiscussionCaptureOrigin.Original("f".repeat(64),original.configuration()));
+        assertNull(read());
+        when(origins.find(any(),anyString(),anyString(),anyString(),anyString(),anyString())).thenReturn(null);assertNull(read());
+    }
+    @Test void closedDiscussionProjectionReadsOnlyItsOriginalPolicyAndPreservesRevisionCas()throws Exception {
+        fixture(false,false,true);
+        var origins=mock(cn.jia.agent.service.TaskDiscussionCaptureOrigin.class);
+        var original=new cn.jia.agent.service.TaskDiscussionCaptureOrigin.Original(skill.getSnapshotSha256(),NativeCaptureEvidence.costConfiguration(configuration));
+        when(origins.find(any(),eq("task"),eq("agent"),eq("exec1"),eq("run1"),eq(cap))).thenReturn(original);
+        var store=mock(UsageCaptureProjection.class);var key=new UsageCaptureProjection.Key("t","c",7);
+        when(store.pending(key)).thenReturn(new UsageCaptureProjection.Snapshot(11,cap,"owner","task","agent","exec1","run1"));
+        when(store.hasAssociated(eq(key),anyString())).thenReturn(true);
+        when(store.page(key,"")).thenReturn(List.copyOf(rows.values()));when(store.page(key,rows.lastKey())).thenReturn(List.of());
+        var worker=new NativeCaptureProjection(store,null,new cn.jia.core.security.FixedTenantAdmissionPolicy("t","c"),admissions,costs);
+        worker.setDiscussions(origins);worker.executeScheduled(new cn.jia.task.scheduling.ScheduledInvocation("t",
+                new cn.jia.task.scheduling.ScheduleKey("c",worker.getName(),"7",""),1));
+        verify(store).publish(eq(key),eq(11L),eq(UsageCaptureProjection.Coverage.COMPLETE),any());
+        verify(origins).find(new cn.jia.agent.service.AgentTaskExecutionGrantService.Scope("t","c","owner"),"task","agent","exec1","run1",cap);
+        verifyNoInteractions(costs);
     }
 }

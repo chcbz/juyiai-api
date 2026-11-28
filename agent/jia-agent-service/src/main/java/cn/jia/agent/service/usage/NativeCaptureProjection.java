@@ -20,6 +20,9 @@ public final class NativeCaptureProjection implements ScheduledJobHandler {
     private final cn.jia.agent.dao.PersonalWorkspaceExecutionDao admissions;
     private final cn.jia.economy.usage.UsageCostService costs;
     public NativeCaptureProjection(UsageCaptureProjection store,ObjectProvider<ScheduleService> schedules,FixedTenantAdmissionPolicy scope,cn.jia.agent.dao.PersonalWorkspaceExecutionDao admissions,cn.jia.economy.usage.UsageCostService costs){this.costs=costs;this.admissions=admissions;this.store=store;this.schedules=schedules;this.scope=scope;}
+    private cn.jia.agent.service.TaskDiscussionCaptureOrigin discussions;
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setDiscussions(cn.jia.agent.service.TaskDiscussionCaptureOrigin value){discussions=java.util.Objects.requireNonNull(value);}
     public String getName(){return NAME;}
     @EventListener public void changed(UsageCaptureProjection.Key k){
         if(!TransactionSynchronizationManager.isActualTransactionActive())throw new IllegalStateException("Missing evidence transaction");
@@ -39,7 +42,10 @@ public final class NativeCaptureProjection implements ScheduledJobHandler {
         if(!store.hasAssociated(k,closeId)){store.publish(k,snap.inputRevision(),UsageCaptureProjection.Coverage.WAITING_EVIDENCE);return;}
         // Only the original TASK admission has authority over the approved profile, never a client PLAN or current rollout.
         String approved=snap.task()==null?null:admissions.admittedCaptureProfile(k.tenant(),k.client(),snap.owner(),snap.task(),snap.agent(),snap.execution(),snap.run());
-        var fold=NativeCaptureCoverage.forAdmission(snap.captureId(),approved);String after="";
+        var discussion=approved!=null || discussions==null || snap.task()==null?null:discussions.find(
+            new cn.jia.agent.service.AgentTaskExecutionGrantService.Scope(k.tenant(),k.client(),snap.owner()),
+            snap.task(),snap.agent(),snap.execution(),snap.run(),snap.captureId());
+        var fold=discussion==null?NativeCaptureCoverage.forAdmission(snap.captureId(),approved):NativeCaptureCoverage.forDiscussion(snap.captureId(),discussion);String after="";
         while(true){var page=store.page(k,after);if(page.isEmpty())break;for(var row:page)fold.accept(row);after=page.getLast().recordId();}
         // A newer input has its own transactional signal; never overwrite it or replay a provider call.
         var coverage=fold.finish(row->NativeImageSampleOperation.read(costs,new cn.jia.economy.task.TaskBillingService.Task(

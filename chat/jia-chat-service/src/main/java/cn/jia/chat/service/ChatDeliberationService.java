@@ -555,6 +555,10 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
         if (taskGrant != null && (taskGrant.requirementRevision()==null || taskGrant.requirementRevision()<1
                 || scope.targetAgentIds().size()!=1
                 || !scope.targetAgentId().equals(taskGrant.targetAgentId()))) throw unavailable();
+        // Registration locks follow the original task/grant lock, before conversation/turn locks.
+        // A replay has no new taskGrant and must retain its original frozen cost policy.
+        var discussionConfiguration=taskGrant==null || !captureTextBootstrap ? null : requireDispatchAuthority().discussionConfiguration(
+                tenantId,ownerJiacn,clientId,scope.taskId(),taskGrant);
         ChatConversationEntity conversation = requireLockedConversation(
                 tenantId, ownerJiacn, clientId, conversationId, expectedGeneration);
         requireConversationScope(conversation, scope);
@@ -705,7 +709,10 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
                 // The task root and Chat admission share this transaction. Persist once, before hashing the snapshot.
                 var captureId = taskMembers.admit(new cn.jia.agent.service.AgentTaskExecutionGrantService.Scope(tenantId,clientId,ownerJiacn),
                         scope.taskId(),turnId,dispatchId,requestDigest.substring("sha256:".length()),capture);
-                if (captureId != null) boundFacts.put("taskUsageCapture",Map.of("protocol","METERED_CAPTURE_V2","captureId",captureId));
+                if (captureId != null) {
+                    boundFacts.put("taskUsageCapture",Map.of("protocol","METERED_CAPTURE_V2","captureId",captureId));
+                    if(discussionConfiguration!=null)boundFacts.put("discussionCostConfiguration",discussionConfiguration.canonical());
+                }
                 boundFacts.put("taskAuthority", Map.of("grantId", taskGrant.grantId(),
                         "grantVersion", Long.toString(taskGrant.grantVersion()),
                         "assignmentRevision", Long.toString(taskGrant.assignmentRevision()),

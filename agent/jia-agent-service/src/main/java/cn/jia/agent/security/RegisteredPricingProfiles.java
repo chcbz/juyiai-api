@@ -73,6 +73,20 @@ public class RegisteredPricingProfiles implements NativePricingProfiles {
     public Observed atAssignment(cn.jia.agent.service.TaskAssigneeAuthorityService.Target target){
         return readSubjects(target.tenantId(),target.clientId(),List.of(new Subject(target.agentId(),target.ownerJiacn(),target.bindingId())),true).get(target.agentId());
     }
+    @Override @Transactional(propagation=Propagation.MANDATORY)
+    public cn.jia.agent.skill.quote.CostConfigurationObservation discussionAtAssignment(cn.jia.agent.service.TaskAssigneeAuthorityService.Target target) {
+        Observed observed;
+        try { observed=atAssignment(target); } catch(PreparedRuntimeEpochFence.Busy busy) { return null; }
+        if(observed==null)return null;
+        cn.jia.agent.skill.quote.CostConfigurationObservation selected=null;
+        for(var profile:CostProfileReportJson.read(observed.canonical()).profiles()) {
+            // Discussion is shared by the execution subject, not selected by a cheaper native plan.
+            if(profile.discussion()==null)return null;
+            if(selected!=null&&!selected.equals(profile.discussion()))return null;
+            selected=profile.discussion();
+        }
+        return selected;
+    }
     public Observed atDispatch(cn.jia.agent.service.TaskAssigneeAuthorityService.Target target,SessionFence fence){
         var row=readSubjects(target.tenantId(),target.clientId(),List.of(new Subject(target.agentId(),target.ownerJiacn(),target.bindingId())),true).get(target.agentId());
         return row!=null && row.installation().equals(fence.runtimeInstallationId()) && row.host().equals(fence.hostId()) && row.instance().equals(fence.runtimeInstanceId()) && row.generation()==fence.sessionGeneration()?row:null;

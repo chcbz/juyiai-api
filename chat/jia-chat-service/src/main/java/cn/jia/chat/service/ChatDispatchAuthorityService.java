@@ -33,6 +33,19 @@ public class ChatDispatchAuthorityService {
         requirements=Objects.requireNonNull(value);
     }
 
+    private cn.jia.agent.service.NativePricingProfiles pricingProfiles;
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setPricingProfiles(cn.jia.agent.service.NativePricingProfiles value) {pricingProfiles=Objects.requireNonNull(value);}
+
+    /** Freeze cost semantics only after original grant authorization; no Runtime request and no quote lookup. */
+    public cn.jia.agent.skill.quote.CostConfigurationObservation discussionConfiguration(String tenant,String owner,String client,
+            String taskId,AgentTaskExecutionGrantService.Admission grant) {
+        if(grant==null || pricingProfiles==null)return null;
+        var target=authority.requireGrantTarget(tenant,client,owner,taskId,grant.grantId(),grant.grantVersion());
+        if(target==null || !Objects.equals(target.agentId(),grant.targetAgentId()))throw denied();
+        return pricingProfiles.discussionAtAssignment(target);
+    }
+
     /** The original grant selects an immutable requirement, not the mutable task plan.
      * This is private execution context, never a user confirmation or new execution authority. */
     public cn.jia.agent.requirement.ConfirmedScope confirmedScope(String tenant,String owner,String client,

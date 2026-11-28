@@ -33,10 +33,18 @@ final class NativeCaptureCoverage {
     private final Map<Source,Group> groups=new HashMap<>();private final Tuples finals=new Tuples();
     static final String LOCAL_POLICY="NATIVE_LOCAL_ARTIFACT_TEXT_V1", BASIS="RESPONSES_TEXT_TOKENS_V1", ENGINE="codex-cli-0.167.0";
     private final String capture,approved;private final Policy trusted;
+    private boolean discussion;private String expectedSnapshot;
     private Row closeRow;private JsonNode plan,close;private String planSha,last="";private boolean waiting,incomplete;
     NativeCaptureCoverage(String capture,Policy trusted){this(capture,trusted,null);}
     private NativeCaptureCoverage(String capture,Policy trusted,String approved){this.capture=capture;this.trusted=trusted;this.approved=approved;}
     static NativeCaptureCoverage forAdmission(String capture,String approved){return new NativeCaptureCoverage(capture,null,approved);}
+    static NativeCaptureCoverage forDiscussion(String capture,cn.jia.agent.service.TaskDiscussionCaptureOrigin.Original original) {
+        var fold=new NativeCaptureCoverage(capture,null,discussionProfile(original.configuration()));
+        fold.discussion=true;fold.expectedSnapshot=original.snapshotSha256();return fold;
+    }
+    private static String discussionProfile(cn.jia.agent.skill.quote.CostConfigurationObservation configuration) {
+        return cn.jia.core.util.CanonicalValueEncoding.digest(List.of("ADMITTED_DISCUSSION_COST_CONFIG_V1",configuration.canonical()));
+    }
     // Freeze independently of the run-specific config SHA, which cannot be known before the layout exists.
     static String profileSha(String config,String route,String tools,String channel){return NativeCaptureEvidence.digest(List.of(LOCAL_POLICY,ENGINE,BASIS,config,route,tools,channel));}
     private boolean matchesAdmittedGroup(Group g){
@@ -44,10 +52,12 @@ final class NativeCaptureCoverage {
             ||g!=groups.get(new Source(plan.path("rootSourceId").asText(),"0"))||g.requests==0||!BASIS.equals(g.source.path("adapterVersion").asText()))return false;
         String channel=g.source.path("channelNamespace").asText();
         var configuration=costConfiguration();
-        if(configuration!=null && approved.equals(NativeCaptureEvidence.configurationProfile(configuration))){
+        if(configuration!=null && approved.equals(discussion?discussionProfile(configuration):NativeCaptureEvidence.configurationProfile(configuration))){
             // A generic commitment is not generic resource coverage. Each supported adapter must
             // independently cover exactly its declared resources, in addition to the closed parent set.
             if(!d.capturePolicyVersion().equals(configuration.capturePolicyVersion()) || !matchesObservedRootConfiguration() || close==null)return false;
+            if(discussion)return "TASK_DISCUSSION_TEXT_V1".equals(d.capturePolicyVersion()) && configuration.routeRefs().size()==1
+                    && !plan.has("imageRoute") && !close.has("imageInvocation") && expectedSnapshot.equals(plan.path("snapshotSha256").asText());
             if(LOCAL_POLICY.equals(d.capturePolicyVersion()))return configuration.routeRefs().size()==1 && !plan.has("imageRoute") && !close.has("imageInvocation");
             if(!"NATIVE_PINNED_IMAGE_V1".equals(d.capturePolicyVersion()) || configuration.routeRefs().size()!=2 || !matchesImageRoute(d,channel))return false;
             var invocation=close.path("imageInvocation");if(!invocation.has("costRouteReference"))return false;
@@ -55,6 +65,7 @@ final class NativeCaptureCoverage {
             return "NATIVE_PROVIDER_CALL".equals(actual.kind()) && actual.component().equals(invocation.path("operation").asText())
                 && "openai-images-modalities-v1".equals(actual.normalizationBasis()) && configuration.routeRefs().contains(actual);
         }
+        if(discussion)return false;
         if(LOCAL_POLICY.equals(d.capturePolicyVersion()))return approved.equals(profileSha(d.executionConfigSha256(),d.routeSha256(),d.toolConfigSha256(),channel));
         return matchesImageRoute(d,channel) && approved.equals(NativeCaptureEvidence.imageProfile(d.version(),d.executionConfigSha256(),d.routeSha256(),d.toolConfigSha256()));
     }

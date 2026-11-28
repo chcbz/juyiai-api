@@ -221,4 +221,19 @@ class ChatDispatchAuthorityServiceTest {
         when(requirements.read(any(),eq("task-A"),eq(2L))).thenReturn(new cn.jia.agent.service.AgentTaskRequirementSnapshotService.Snapshot("0","client","A","task-A",2,"Title",null,"a".repeat(64),"TEXT"));
         assertNull(service.confirmedScope("0","A","client","task-A",grant));
     }
+    @Test void discussionPolicyUsesTheOriginalGrantTargetBeforeAnyRuntimeOrQuoteOperation() {
+        var profiles=mock(cn.jia.agent.service.NativePricingProfiles.class);service.setPricingProfiles(profiles);
+        var grant=new AgentTaskExecutionGrantService.Admission("grant-original",3,7,"agent-B",null,false,List.of());
+        var target=new TaskAssigneeAuthorityService.Target("0","client","B","agent-B",19L,4L);
+        var policy=new cn.jia.agent.skill.quote.CostConfigurationObservation("discussion","context","a".repeat(64),"b".repeat(64),"TASK_DISCUSSION_TEXT_V1",
+            List.of(new cn.jia.economy.pricing.CostRouteReference("MODEL_RESPONSE","INFERENCE","provider","model","RESPONSES_TEXT_TOKENS_V1")));
+        when(profiles.discussionAtAssignment(target)).thenReturn(policy);
+        assertEquals(policy,service.discussionConfiguration("0","A","client","task-A",grant));
+        var order=inOrder(targets,profiles);order.verify(targets).requireGrantTarget("0","client","A","task-A","grant-original",3);
+        order.verify(profiles).discussionAtAssignment(target);verifyNoInteractions(grants);
+        when(targets.requireGrantTarget("0","client","A","task-A","grant-original",3))
+            .thenReturn(new TaskAssigneeAuthorityService.Target("0","client","B","other-agent",19L,4L));
+        assertThrows(ChatDeliberationException.class,()->service.discussionConfiguration("0","A","client","task-A",grant));
+        verifyNoMoreInteractions(profiles);
+    }
 }

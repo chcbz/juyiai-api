@@ -18,8 +18,16 @@ public final class NativeSampleResponseDecoder implements ConfirmedSampleEvidenc
     public NativeSampleResponseDecoder(cn.jia.economy.usage.UsageCostService costs,cn.jia.agent.dao.PersonalWorkspaceExecutionDao admissions,cn.jia.agent.dao.SkillExecutionDao skills){
         this.costs=java.util.Objects.requireNonNull(costs);this.admissions=java.util.Objects.requireNonNull(admissions);this.skills=java.util.Objects.requireNonNull(skills);
     }
+    private cn.jia.agent.service.TaskDiscussionCaptureOrigin discussions;
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setDiscussions(cn.jia.agent.service.TaskDiscussionCaptureOrigin value){discussions=java.util.Objects.requireNonNull(value);}
     @Override public ConfirmedSampleEvidence.ScopedFold openScoped(cn.jia.economy.task.TaskBillingService.Task task,ConfirmedSampleEvidence.ScopedExecution execution){
-        return NativeScopedSampleCapture.open(task,execution,costs,admissions,skills,this);
+        var nativeSource=NativeScopedSampleCapture.open(task,execution,costs,admissions,skills,this);
+        if(nativeSource!=null || discussions==null)return nativeSource;
+        if(!NativeCaptureEvidence.captureIdentity(execution.execution(),execution.run()).equals(execution.captureId()))return null;
+        var original=discussions.find(new cn.jia.agent.service.AgentTaskExecutionGrantService.Scope(task.scope().tenantId(),task.scope().clientId(),task.ownerJiacn()),
+                task.taskId(),execution.agent(),execution.execution(),execution.run(),execution.captureId());
+        return original==null?null:new DiscussionScopedSampleCapture(execution,original,this);
     }
     @Override public MeasuredTaskRepricing.Fact decodeChild(cn.jia.economy.task.TaskBillingService.Task task,ConfirmedSampleEvidence.Response close){return NativeImageSampleOperation.read(costs,task,close);}
     // Never infer zero tools merely because every MODEL response had measured tokens.

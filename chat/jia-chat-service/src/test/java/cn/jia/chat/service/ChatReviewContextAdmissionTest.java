@@ -216,4 +216,31 @@ class ChatReviewContextAdmissionTest {
         assertThrows(IllegalStateException.class,this::admit);
         verify(messages,never()).insertScoped(any(),any(),any());verify(dao,never()).insertRequest(any());verify(dao,never()).insertOutbox(any());
     }
+    @Test void admittedTextCaptureFreezesDiscussionPolicyOnceAndNeverAddsItToUserText() {
+        var history=mock(ChatContextHistoryMapper.class);service.setContextHistory(history);
+        var members=mock(cn.jia.agent.service.TaskDiscussionMembership.class);service.setTaskMembers(members);
+        when(members.admit(any(),eq(scope.taskId()),anyString(),anyString(),anyString(),eq(true))).thenReturn("c".repeat(64));
+        var policy=new cn.jia.agent.skill.quote.CostConfigurationObservation("discussion","context","a".repeat(64),"b".repeat(64),"TASK_DISCUSSION_TEXT_V1",
+            List.of(new cn.jia.economy.pricing.CostRouteReference("MODEL_RESPONSE","INFERENCE","provider","model","RESPONSES_TEXT_TOKENS_V1")));
+        when(authority.discussionConfiguration(eq("0"),eq("owner"),eq("client"),eq(scope.taskId()),any())).thenReturn(policy);
+        service.admitTextBootstrap("0",sender,"123",1,scope,input,facts,Map.of("intent","DISCUSSION"));
+        var snapshot=ArgumentCaptor.forClass(ChatContextSnapshotEntity.class);verify(dao).insertSnapshot(snapshot.capture());
+        var saved=ChatDeliveryRevisionContractTest.JSON.readTree(snapshot.getValue().getFactsManifestJson());
+        assertEquals(policy.canonical(),ChatDeliveryRevisionContractTest.JSON.convertValue(saved.get("discussionCostConfiguration"),Map.class));
+        assertEquals("c".repeat(64),saved.get("taskUsageCapture").get("captureId").asText());
+        var order=inOrder(authority,conversations);order.verify(authority).admission("0","owner","client",scope.taskId(),"agent");
+        order.verify(authority).discussionConfiguration(eq("0"),eq("owner"),eq("client"),eq(scope.taskId()),any());
+        order.verify(conversations).lockScopedById("0","owner","client","123");
+        var user=ArgumentCaptor.forClass(ChatMessageEntity.class);verify(messages).insertScoped(eq("0"),eq("client"),user.capture());
+        assertEquals(input.getContent(),user.getValue().getContent());assertFalse(user.getValue().getMetadata().contains("discussionCostConfiguration"));
+        var request=ArgumentCaptor.forClass(ChatRequestEntity.class);var turn=ArgumentCaptor.forClass(ChatTurnEntity.class);
+        verify(dao).insertRequest(request.capture());verify(dao).insertTurn(turn.capture());
+        when(dao.findRequest("0","owner","client",input.getRequestId())).thenReturn(request.getValue());
+        when(dao.lockRequest("0","owner","client",input.getRequestId(),1)).thenReturn(request.getValue());
+        when(dao.findTurnsByRequest("0","owner","client",input.getRequestId())).thenReturn(List.of(turn.getValue()));
+        when(dao.findSnapshot("0","owner","client",snapshot.getValue().getSnapshotId())).thenReturn(snapshot.getValue());
+        doThrow(new AssertionError("replay queried current policy")).when(authority).discussionConfiguration(anyString(),anyString(),anyString(),anyString(),any());
+        assertTrue(service.admitTextBootstrap("0",sender,"123",1,scope,input,facts,Map.of("intent","DISCUSSION")).replay());
+        verify(dao,times(1)).insertSnapshot(any());verify(members,times(1)).admit(any(),anyString(),anyString(),anyString(),anyString(),eq(true));
+    }
 }
