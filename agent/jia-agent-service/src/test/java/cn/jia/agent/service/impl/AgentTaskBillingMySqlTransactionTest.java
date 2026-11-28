@@ -2381,6 +2381,27 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
     private record BoundBountyChat(ChatBountyConversationService.Discussion discussion,
                                   WorkspaceConversationAccessService access,QuotedAction action) {}
 
+    @Test void measuredDiscussionBootstrapUsesOriginalGrantAndPolicyWithoutQuoteEstimator() throws Exception {
+        verifyIndependentDiscussionBootstrap();
+    }
+    @Test void unavailableDiscussionRouteRetainsUnmeteredOriginalMemberWithoutQuoteEstimator() throws Exception {
+        conflictOnDiscussionRetry=true;verifyIndependentDiscussionBootstrap();
+    }
+    private void verifyIndependentDiscussionBootstrap() throws Exception {
+        // This tests capture admission, not the retired history-vector estimator.
+        // Use the original fixed wallet fixture and real identity/grant/Chat rows.
+        var current=quoteAndRecommendationAuthority();
+        jdbc.update("INSERT INTO agent_persona_binding(jiacn,persona_code,agent_id,bound_at,status,tenant_id,client_id) VALUES(?,?,?,1,1,?,?)",OWNER,"discussion-capture",AGENT,TENANT,CLIENT);
+        long binding=jdbc.queryForObject("SELECT id FROM agent_persona_binding WHERE agent_id=?",Long.class,AGENT);
+        jdbc.update("INSERT INTO agent_identity_registry(canonical_agent_id,canonical_type,lifecycle_status,client_id,owner_jiacn,tenant_id,binding_id,provisioned_at,activated_at,audit_reason,create_time,update_time) VALUES (?,'OPAQUE','ACTIVE',?,?,?,?,1,1,'fixture',1,1)",AGENT,CLIENT,OWNER,TENANT,binding);
+        var actualAuthority=new TaskAssigneeAuthorityServiceImpl(new AgentExternalServicePolicyDaoImpl(recommendationSql.getMapper(AgentExternalServicePolicyMapper.class)),current.identities(),new AgentTaskExecutionGrantDaoImpl(recommendationSql.getMapper(AgentTaskExecutionGrantMapper.class)));
+        assignment.setAssigneeAuthority(actualAuthority);ReflectionTestUtils.setField(assignment,"identities",current.identities());
+        assign();
+        var intent=bootstrap.claimNext(SCOPE,"discussion-capture",System.currentTimeMillis());assertNotNull(intent);
+        var requirements=(AgentTaskRequirementSnapshotService)ReflectionTestUtils.getField(assignment,"requirementSnapshots");
+        bindQuotedDiscussion(intent,requirements,actualAuthority,current.identities());
+    }
+
     /** Real Chat binding and ACL against the same committed assignment. No synthetic conversation ID. */
     private BoundBountyChat bindQuotedDiscussion(AgentTaskBountyBootstrapClaimDTO intent, AgentTaskRequirementSnapshotService requirements,TaskAssigneeAuthorityService actualAuthority,AgentIdentityService identities) throws Exception {
         Path chat = Path.of("../../chat/jia-chat-mapper/src/test/resources/db/schema.sql");
