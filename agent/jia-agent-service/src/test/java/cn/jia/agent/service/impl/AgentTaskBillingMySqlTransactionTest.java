@@ -2450,7 +2450,11 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         // Exercise explicit enrollment in a rollback-only copy of this new admission. Baseline flow stays unmetered.
         new ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource("db/chat-task-dispatch-origin-v1.sql")).execute(jdbc.getDataSource());
         var enrolledWire = new java.util.concurrent.atomic.AtomicReference<byte[]>();
-        ReflectionTestUtils.setField(typed,"textBootstrapCaptureEnabled",true);
+        var measuredDiscussion=mock(cn.jia.agent.service.NativePricingProfiles.class);
+        dispatch.setPricingProfiles(measuredDiscussion);
+        var discussionPolicy=new cn.jia.agent.skill.quote.CostConfigurationObservation("discussion","context","a".repeat(64),"b".repeat(64),"TASK_DISCUSSION_TEXT_V1",
+                List.of(new cn.jia.economy.pricing.CostRouteReference("MODEL_RESPONSE","INFERENCE","provider","model","RESPONSES_TEXT_TOKENS_V1")));
+        when(measuredDiscussion.discussionAtAssignment(any())).thenReturn(discussionPolicy);
         tx.executeWithoutResult(status -> {
             var admitted=entry.admit(intent);assertFalse(admitted.replay());
             var data=new ObjectMapper().readTree(jdbc.queryForObject("SELECT payload_json FROM chat_dispatch_outbox WHERE event_type='DISPATCH'",String.class));
@@ -2507,7 +2511,7 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
                 assertFalse(history.hasEarlierRequest(request));request.setId(request.getId()+1);assertTrue(history.hasEarlierRequest(request));
 
             }
-            ReflectionTestUtils.setField(typed,"textBootstrapCaptureEnabled",false);
+            when(measuredDiscussion.discussionAtAssignment(any())).thenReturn(null);
             assertTrue(entry.admit(intent).replay());assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM agent_task_execution_member WHERE task_id=?",Integer.class,intent.taskId()));
             status.setRollbackOnly();
         });

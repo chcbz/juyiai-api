@@ -27,8 +27,6 @@ import java.util.Objects;
 /** Task-root-first admission for natural typed discussion and durable clarification replies. */
 @Service
 public class ChatTypedDiscussionAdmissionService {
-    @org.springframework.beans.factory.annotation.Value("${jia.chat.discussion.text-bootstrap-capture-enabled:false}")
-    private boolean textBootstrapCaptureEnabled;
     private cn.jia.chat.service.ChatDispatchAuthorityService dispatchAuthority;
     @org.springframework.beans.factory.annotation.Autowired
     public void setDispatchAuthority(cn.jia.chat.service.ChatDispatchAuthorityService value) { dispatchAuthority=value; }
@@ -174,7 +172,7 @@ public class ChatTypedDiscussionAdmissionService {
             var admissionFacts = nativeAdmissionFacts(command,context,deliveryBasis,deliveryTargets);
             // Only the prepared initial bounty turn. Device support is from the selected current registration,
             // not discussion input. No package, retained output or attached source is covered by this route.
-            boolean capture = !preparePackages && textBootstrapCaptureEnabled && context.selectors().isEmpty()
+            boolean capture = !preparePackages && context.selectors().isEmpty()
                     && deliveryTargets.isEmpty() && ChatTypedDeliberationContextService.parseCatalog(context.sourceCatalogJson()).isEmpty()
                     && cn.jia.chat.handler.TypedDeliberationDeclaration.TEXT_BOOTSTRAP_CAPTURE.equals(context.frozenDeclaration().get("discussionCaptureRoute"));
             var admitted = capture ? deliberation.admitTextBootstrap(tenantId,sender,conversationId,generation,scope,input,context.facts(),admissionFacts)

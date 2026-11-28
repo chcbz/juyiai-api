@@ -216,6 +216,16 @@ class ChatReviewContextAdmissionTest {
         assertThrows(IllegalStateException.class,this::admit);
         verify(messages,never()).insertScoped(any(),any(),any());verify(dao,never()).insertRequest(any());verify(dao,never()).insertOutbox(any());
     }
+    @Test void declaredRouteWithoutActualRegisteredDiscussionPolicyDoesNotInventCaptureCoverage() {
+        service.setContextHistory(mock(ChatContextHistoryMapper.class));
+        var members=mock(cn.jia.agent.service.TaskDiscussionMembership.class);service.setTaskMembers(members);
+        when(authority.discussionConfiguration(anyString(),anyString(),anyString(),anyString(),any())).thenReturn(null);
+        service.admitTextBootstrap("0",sender,"123",1,scope,input,facts,Map.of("intent","DISCUSSION"));
+        verify(members).admit(any(),eq(scope.taskId()),anyString(),anyString(),anyString(),eq(false));
+        var snapshot=ArgumentCaptor.forClass(ChatContextSnapshotEntity.class);verify(dao).insertSnapshot(snapshot.capture());
+        var saved=ChatDeliveryRevisionContractTest.JSON.readTree(snapshot.getValue().getFactsManifestJson());
+        assertFalse(saved.has("taskUsageCapture"));assertFalse(saved.has("discussionCostConfiguration"));
+    }
     @Test void admittedTextCaptureFreezesDiscussionPolicyOnceAndNeverAddsItToUserText() {
         var history=mock(ChatContextHistoryMapper.class);service.setContextHistory(history);
         var members=mock(cn.jia.agent.service.TaskDiscussionMembership.class);service.setTaskMembers(members);
