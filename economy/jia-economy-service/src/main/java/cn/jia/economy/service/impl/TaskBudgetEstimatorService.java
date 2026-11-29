@@ -9,7 +9,6 @@ import cn.jia.economy.task.TaskBudgetEstimator;
 import cn.jia.economy.task.TaskCalibrationCatalog;
 import cn.jia.economy.task.TaskHistoryCatalog;
 import java.util.*;
-import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import static cn.jia.economy.task.TaskQuoteBatches.Reason.BILLING_ROUTE_MISSING;
@@ -18,7 +17,7 @@ import static cn.jia.economy.task.TaskQuoteBatches.Reason.OUT_OF_DISTRIBUTION;
 import static cn.jia.economy.task.TaskQuoteBatches.Reason.PRICE_MISSING;
 import static cn.jia.economy.task.TaskQuoteBatches.Reason.USAGE_INCOMPLETE;
 
-@Service
+/** Offline comparison helper only; not registered as an online pricing bean. */
 public class TaskBudgetEstimatorService implements TaskBudgetEstimator {
     private final TaskCalibrationCatalog calibration;private final TaskHistoryCatalog history;private final MeasuredHistoryEstimateEngine engine;
     public TaskBudgetEstimatorService(TaskCalibrationCatalog calibration,TaskHistoryCatalog history,MeasuredHistoryEstimateEngine engine){

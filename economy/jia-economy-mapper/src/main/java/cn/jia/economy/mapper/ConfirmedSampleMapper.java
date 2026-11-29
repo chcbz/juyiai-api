@@ -2,8 +2,6 @@ package cn.jia.economy.mapper;
 
 import cn.jia.economy.task.TaskBillingService.Task;
 import java.util.List;
-import org.apache.ibatis.annotations.Arg;
-import org.apache.ibatis.annotations.ConstructorArgs;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Update;
@@ -50,59 +48,6 @@ public interface ConfirmedSampleMapper {
         AND q.owner_jiacn=s.owner_jiacn AND q.task_id=s.task_id AND q.quote_id=s.quote_id WHERE
         """+HISTORY+" AND s.sample_id>#{after} ORDER BY s.sample_id LIMIT #{limit}")
     List<HistoryRow> history(@Param("t") Task query,@Param("group") String group,@Param("after") String after,@Param("limit") int limit);
-    record FeatureSource(String quoteId,String rawSha,String resolvedSha,String recommendation,String preparation,String featureSha,String features){
-        @Override public String toString(){return "FeatureSource[private]";}
-    }
-    // One consistent source read before the short projection transaction; no raw vector from clients or another task.
-    @Select("""
-        SELECT q.quote_id,SHA2(q.snapshot_json,256),SHA2(r.snapshot_json,256),q.snapshot_json->>'$.binding.recommendationId',
-          IF(JSON_TYPE(JSON_EXTRACT(q.snapshot_json,'$.preparation'))='STRING',q.snapshot_json->>'$.preparation',NULL),
-          s.initial_feature_sha256,JSON_EXTRACT(r.snapshot_json,'$.preparation.features')
-        FROM economy_task_cost_sample s JOIN economy_task_quote q ON q.tenant_id=s.tenant_id AND q.client_id=s.client_id
-          AND q.owner_jiacn=s.owner_jiacn AND q.task_id=s.task_id AND q.quote_id=s.quote_id
-        JOIN economy_task_quote_resolved r ON r.id=q.id WHERE s.tenant_id=#{t.scope.tenantId} AND s.client_id=#{t.scope.clientId}
-          AND s.owner_jiacn=#{t.ownerJiacn} AND s.task_id=#{t.taskId} AND s.sample_id=#{id} AND s.evidence_revision=#{rev}
-          AND s.lifecycle_state='ACCEPTED' AND s.sample_definition_version='TASK_LIFECYCLE_V1' AND s.benchmark_case_id IS NULL
-        """) FeatureSource featureSource(@Param("t") Task task,@Param("id") String id,@Param("rev") long revision);
-    // These mutations run only after project() won the scoped revision CAS and holds the sample row lock.
-    @org.apache.ibatis.annotations.Delete("DELETE FROM economy_history_feature_projection WHERE sample_id=#{id}")
-    void forgetFeature(@Param("id") String id);
-    @Insert("""
-        INSERT INTO economy_history_feature_projection(sample_id,sample_revision,quote_id,envelope_sha,resolved_sha,
-          recommendation_id,preparation_sha,feature_meta,vector_bytes) VALUES(#{id},#{rev},#{source.quoteId},#{source.rawSha},
-          #{source.resolvedSha},#{source.recommendation},#{source.preparation},#{meta},#{vector})
-        """) void saveFeature(@Param("id") String id,@Param("rev") long revision,@Param("source") FeatureSource source,
-                    @Param("meta") String meta,@Param("vector") byte[] vector);
-    record CompactRow(String id,long revision,String taskId,String featureSha,String metadata,byte[] vector,Integer sourceValid,String inlineSha){
-        @Override public String toString(){return "CompactRow[private]";}
-    }
-    // This small, fixed binary vector is consumed as bytes. Do not materialize a JDBC Blob
-    // just to copy it to a byte array; keep this mapping local to the derived read model.
-    @ConstructorArgs({
-        @Arg(column="sample_id",javaType=String.class), @Arg(column="projection_revision",javaType=long.class),
-        @Arg(column="task_id",javaType=String.class), @Arg(column="initial_feature_sha256",javaType=String.class),
-        @Arg(column="feature_meta",javaType=String.class),
-        @Arg(column="vector_bytes",javaType=byte[].class,typeHandler=org.apache.ibatis.type.ByteArrayTypeHandler.class),
-        @Arg(column="source_valid",javaType=Integer.class), @Arg(column="inline_sha",javaType=String.class)
-    })
-    // Start at eligible samples, not projection rows. A missing or stale projection must not shorten a keyset page.
-    @Select("""
-        SELECT s.sample_id,s.projection_revision,s.task_id,s.initial_feature_sha256,x.feature_meta,x.vector_bytes,
-          SHA2(q.snapshot_json,256)=x.envelope_sha AND ((x.preparation_sha IS NULL AND x.resolved_sha=x.envelope_sha
-          AND CASE WHEN FIND_IN_SET(BINARY x.envelope_sha,#{knownInline})>0 THEN TRUE
-                   ELSE JSON_CONTAINS_PATH(q.snapshot_json,'one','$.preparation.features') END)
-          OR (x.preparation_sha IS NOT NULL AND q.snapshot_json->>'$.preparation'=x.preparation_sha
-          AND q.snapshot_json->>'$.binding.recommendationId'=x.recommendation_id AND p.preparation_sha=SHA2(p.preparation_json,256))) AS source_valid,
-          IF(x.preparation_sha IS NULL,x.envelope_sha,NULL) AS inline_sha
-        FROM economy_task_cost_sample s LEFT JOIN economy_history_feature_projection x ON x.sample_id=s.sample_id
-          AND x.sample_revision=s.projection_revision AND x.quote_id=s.quote_id
-        LEFT JOIN economy_task_quote q ON q.tenant_id=s.tenant_id AND q.client_id=s.client_id AND q.owner_jiacn=s.owner_jiacn
-          AND q.task_id=s.task_id AND q.quote_id=x.quote_id
-        LEFT JOIN economy_task_quote_preparation p ON p.tenant_id=q.tenant_id AND p.client_id=q.client_id AND p.owner_jiacn=q.owner_jiacn
-          AND p.task_id=q.task_id AND p.payer_user_id=q.payer_user_id AND p.recommendation_id=x.recommendation_id
-          AND p.preparation_sha=x.preparation_sha WHERE
-        """+HISTORY+" AND s.sample_id>#{after} ORDER BY s.sample_id LIMIT #{limit}")
-    List<CompactRow> compactHistory(@Param("t") Task query,@Param("group") String group,@Param("after") String after,@Param("limit") int limit,@Param("knownInline") String knownInline);
     @Select("""
         SELECT r.operation_refs FROM economy_task_cost_sample s JOIN economy_task_cost_sample_revision r
         ON r.sample_id=s.sample_id AND r.sample_revision=s.projection_revision AND r.sample_state='READY' WHERE
@@ -110,28 +55,6 @@ public interface ConfirmedSampleMapper {
     String historyQuantities(@Param("t") Task query,@Param("group") String group,@Param("id") String id,@Param("revision") long revision);
     @Select("SELECT s.projection_revision FROM economy_task_cost_sample s WHERE "+HISTORY+" AND s.sample_id=#{id} AND s.projection_revision=#{revision} FOR SHARE")
     Long lockHistory(@Param("t") Task query,@Param("group") String group,@Param("id") String id,@Param("revision") long revision);
-    String GRANT_SCOPE="g.tenant_id=#{t.scope.tenantId} AND g.client_id=#{t.scope.clientId} AND g.owner_jiacn=#{t.ownerJiacn} AND g.group_sha=#{p.group} AND g.generation=#{p.generation} AND g.receipt_sha=#{p.receiptSha256} ";
-    String BENCHMARK_USE="""
-        FROM economy_task_benchmark_use_grant g JOIN economy_task_benchmark_use_projection p
-          USING(tenant_id,client_id,owner_jiacn,group_sha,generation,sample_id)
-        JOIN economy_task_cost_sample s ON s.sample_id=g.sample_id AND s.tenant_id=g.tenant_id AND s.client_id=g.client_id AND s.owner_jiacn=g.owner_jiacn
-          AND s.history_group_sha256=g.group_sha AND s.evidence_revision=p.evidence_revision AND s.lifecycle_state='ACCEPTED' AND s.quote_id IS NULL
-        JOIN economy_task_benchmark_case b ON b.tenant_id=s.tenant_id AND b.client_id=s.client_id AND b.owner_jiacn=s.owner_jiacn AND b.task_id=s.task_id
-          AND b.manifest_sha=s.sample_id AND b.benchmark_case_id=s.benchmark_case_id AND NOT b.retired
-        JOIN economy_task_benchmark_review v ON v.sample_id=s.sample_id AND v.review_sha=p.review_sha AND NOT v.withdrawn
-        JOIN economy_task_benchmark_closure x ON x.sample_id=s.sample_id AND x.terminal_fact_id=p.terminal_fact AND x.completed
-        LEFT JOIN economy_task_benchmark_use_stop z ON z.tenant_id=g.tenant_id AND z.client_id=g.client_id AND z.owner_jiacn=g.owner_jiacn
-          AND z.group_sha=g.group_sha AND z.generation=g.generation AND z.sample_id=g.sample_id
-        WHERE z.sample_id IS NULL AND s.task_id<>#{t.taskId} AND NOT EXISTS(SELECT 1 FROM economy_task_charge ch WHERE ch.tenant_id=s.tenant_id
-          AND ch.client_id=s.client_id AND ch.owner_jiacn=s.owner_jiacn AND ch.task_id=s.task_id) AND
-        """+GRANT_SCOPE;
-    @Select("SELECT g.sample_id,p.evidence_revision,s.task_id,s.initial_feature_sha256,JSON_EXTRACT(b.manifest_json,'$.features') "+BENCHMARK_USE+" AND g.sample_id>#{after} ORDER BY g.sample_id LIMIT #{limit}")
-    List<HistoryRow> benchmarkPage(@Param("t") Task t,@Param("p") cn.jia.economy.task.TaskCalibrationCatalog.Pin pin,@Param("after") String after,@Param("limit") int limit);
-    String EXACT=BENCHMARK_USE+" AND g.sample_id=#{id} AND p.evidence_revision=#{revision} ";
-    @Select("SELECT p.operations "+EXACT) String benchmarkQuantities(@Param("t") Task t,@Param("p") cn.jia.economy.task.TaskCalibrationCatalog.Pin pin,@Param("id") String id,@Param("revision") long revision);
-    @Select("SELECT g.generation FROM economy_task_benchmark_use_grant g WHERE "+GRANT_SCOPE+" AND g.sample_id=#{id} FOR SHARE")
-    Long lockGrant(@Param("t") Task t,@Param("p") cn.jia.economy.task.TaskCalibrationCatalog.Pin pin,@Param("id") String id);
-    @Select("SELECT p.evidence_revision "+EXACT+" FOR SHARE") Long lockBenchmark(@Param("t") Task t,@Param("p") cn.jia.economy.task.TaskCalibrationCatalog.Pin pin,@Param("id") String id,@Param("revision") long revision);
     @Select("""
         SELECT sample_id FROM economy_task_cost_sample WHERE tenant_id=#{t.scope.tenantId} AND client_id=#{t.scope.clientId}
           AND owner_jiacn=#{t.ownerJiacn} AND task_id=#{t.taskId} AND quote_id=#{quote} AND initial_feature_sha256=#{feature}

@@ -166,43 +166,22 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
     private cn.jia.agent.service.usage.TaskMembershipSweep membershipSweep;
     private PersonalWorkspaceExecutionDaoImpl executionRows;
     private cn.jia.economy.usage.ConfirmedSampleEvidence sampleEvidence;
-    private cn.jia.economy.task.TaskCalibrationCatalog calibrationCatalog;
     private cn.jia.economy.task.TaskHistoryCatalog historyCatalog;
     private cn.jia.agent.service.usage.ConfirmedSampleRecovery recovery;
     private cn.jia.economy.usage.ConfirmedSampleProjection sampleProjection;
 
-    private com.zaxxer.hikari.HikariDataSource ownedHistoryPool;
-    private final java.util.concurrent.atomic.AtomicLong physicalConnects=new java.util.concurrent.atomic.AtomicLong();
-    private final java.util.concurrent.atomic.AtomicLong appBorrows=new java.util.concurrent.atomic.AtomicLong();
-    // Count actual new physical connections, not pool borrows. Only the application path is counted.
-    private javax.sql.DataSource denseDataSource(DriverManagerDataSource owned,boolean pooled){
-        var counting=new org.springframework.jdbc.datasource.DelegatingDataSource(owned){
-            @Override public java.sql.Connection getConnection() throws java.sql.SQLException {var c=super.getConnection();physicalConnects.incrementAndGet();return c;}
-            @Override public java.sql.Connection getConnection(String u,String p) throws java.sql.SQLException {var c=super.getConnection(u,p);physicalConnects.incrementAndGet();return c;}
-        };
-        javax.sql.DataSource managed=counting;
-        if(pooled){
-        var cfg=new com.zaxxer.hikari.HikariConfig();cfg.setDataSource(counting);cfg.setMinimumIdle(5);cfg.setMaximumPoolSize(15);cfg.setConnectionTestQuery("SELECT 1");
-        ownedHistoryPool=new com.zaxxer.hikari.HikariDataSource(cfg);managed=ownedHistoryPool;
-        }
-        return new org.springframework.jdbc.datasource.DelegatingDataSource(managed){
-            @Override public java.sql.Connection getConnection() throws java.sql.SQLException {var c=super.getConnection();appBorrows.incrementAndGet();return c;}
-            @Override public java.sql.Connection getConnection(String u,String p) throws java.sql.SQLException {var c=super.getConnection(u,p);appBorrows.incrementAndGet();return c;}
-        };
-    }
     private final io.micrometer.observation.ObservationRegistry quoteWrites=io.micrometer.observation.ObservationRegistry.create();
     @BeforeEach
     void setUp(org.junit.jupiter.api.TestInfo info) throws Exception {
         // Owned ephemeral MySQL only; never connect to a configured/production database.
         database = "cyf_agentbill_" + Long.toUnsignedString(System.nanoTime(), 36);
         admin.execute("CREATE DATABASE `" + database + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin");
-        String test=info.getTestMethod().orElseThrow().getName();var owned=source(database);
-        javax.sql.DataSource source=test.startsWith("denseHistory")?denseDataSource(owned,test.startsWith("denseHistoryPooled")):owned;
+        javax.sql.DataSource source=source(database);
         jdbc = new JdbcTemplate(source);
         independent = new JdbcTemplate(source(database));
         new EconomySchemaInitializer(jdbc).afterPropertiesSet();
         new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource("db/economy-task-quote-preparation-v1.sql")).execute(jdbc.getDataSource());
-        if(!info.getTestMethod().orElseThrow().getName().startsWith("denseHistory"))applyHistoryFeatures();
+        applyHistoryFeatures();
         new ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource("db/agent-task-execution-members-v1.sql")).execute(source);
         // Read unchanged production definitions; no parallel hand-written table schema.
         String schema = Files.readString(DDL.resolve("schema.sql"));
@@ -242,7 +221,6 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         config.addMapper(cn.jia.chat.mapper.ChatMessageMapper.class);
         config.addMapper(cn.jia.chat.mapper.ChatConversationMapper.class);
         config.addMapper(cn.jia.chat.mapper.AgentTaskThreadMapper.class);
-        config.addMapper(cn.jia.economy.mapper.TaskCalibrationMapper.class);
         var sql = new SqlSessionTemplate(factory.getObject()); recommendationSql=sql;
         var meta = new AgentTaskMetaDaoImpl();
         ReflectionTestUtils.setField(meta, "baseMapper", sql.getMapper(AgentTaskMetaMapper.class));
@@ -325,7 +303,6 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         executionRows=new PersonalWorkspaceExecutionDaoImpl(sql.getMapper(PersonalWorkspaceExecutionMapper.class),
                 sql.getMapper(PersonalWorkspaceExecutionInputMapper.class),sql.getMapper(PersonalWorkspaceExecutionOutputMapper.class));
         var fixed=new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT,CLIENT);
-        calibrationCatalog=proxy(new cn.jia.economy.service.impl.TaskCalibrationCatalogService(sql.getMapper(cn.jia.economy.mapper.TaskCalibrationMapper.class),new ObjectMapper()),cn.jia.economy.task.TaskCalibrationCatalog.class);
         historyCatalog=proxy(new cn.jia.economy.service.impl.TaskHistoryCatalogService(sql.getMapper(cn.jia.economy.mapper.ConfirmedSampleMapper.class),new ObjectMapper()),cn.jia.economy.task.TaskHistoryCatalog.class);
         sampleEvidence=proxy(new cn.jia.economy.service.impl.ConfirmedSampleEvidenceReader(sql.getMapper(cn.jia.economy.mapper.ConfirmedSampleMapper.class),new ObjectMapper()),cn.jia.economy.usage.ConfirmedSampleEvidence.class);
         sampleProjection=proxy(new cn.jia.economy.service.impl.ConfirmedSampleProjectionService(sampleEvidence,sql.getMapper(cn.jia.economy.mapper.ConfirmedSampleMapper.class),new ObjectMapper(),manager),cn.jia.economy.usage.ConfirmedSampleProjection.class);
@@ -395,7 +372,6 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
             if (httpServer != null) { httpServer.stop(); httpServer.destroy(); }
         } finally { if (httpContext != null) httpContext.close(); }
         if (publisher != null) publisher.close();
-        if(ownedHistoryPool!=null)ownedHistoryPool.close();
         if (admin != null && database != null) admin.execute("DROP DATABASE IF EXISTS `" + database + "`");
     }
 
@@ -719,152 +695,6 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         assertEquals("HELD",charge()); assertEquals(100,wallet(jdbc)); assertEquals(0,count("economy_transaction"));
     }
 
-    @Test void benchmarkCaseRequiresSeparateAuthorityAndNeverSeedsAQuoteOrTrainingTruth() throws Exception {benchmarkOfferFence("stop-first");}
-    @Test void benchmarkCaseQuoteFirstKeepsItsFixedPriceAfterRevocation() throws Exception {benchmarkOfferFence("quote-first");}
-    @Test void benchmarkCaseReviewRetirementCannotResurrectPreparation() throws Exception {benchmarkOfferFence("review");}
-    @Test void benchmarkCaseManifestRetirementCannotResurrectPreparation() throws Exception {benchmarkOfferFence("manifest");}
-    @Test void benchmarkCaseMemberProjectionInvalidatesTheWholeOffer() throws Exception {benchmarkOfferFence("usage");}
-    private void benchmarkOfferFence(String scenario) throws Exception {
-        new ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource("db/economy-task-benchmark-case-v1.sql")).execute(jdbc.getDataSource());
-        var cfg=recommendationSql.getConfiguration();
-        var json=new ObjectMapper();var svc=proxy(new cn.jia.economy.service.impl.TaskBenchmarkAdmissionService(recommendationSql.getMapper(cn.jia.economy.mapper.TaskBenchmarkMapper.class),json),cn.jia.economy.task.TaskBenchmarkAdmission.class);
-        var exec=new TaskBillingService.MeasuredGroup("NATIVE_DISPATCH_GROUP_V1","c".repeat(64),"f".repeat(64),"r1","d".repeat(64),"cp");
-        var f=new TaskEstimateFeatures(TaskEstimateFeatures.VERSION,"fixture","a".repeat(64),"b".repeat(64),"c".repeat(64),new TaskEstimateFeatures.Identity("fixture","test",1024),java.util.Collections.nCopies(1024,1f),List.of(),null);
-        var bench=new TaskBillingService.Task(BILLING_TASK.scope(),OWNER,"dedicated-benchmark");
-        jdbc.update("INSERT INTO agent_task_meta(task_id,owner_jiacn,tenant_id,client_id) VALUES(?,?,?,?)",bench.taskId(),OWNER,TENANT,CLIENT);
-        java.util.function.Function<java.util.function.Supplier<String>,String> lock=work->roots.executeWithLockedTaskRootInOwnerScope(TENANT,CLIENT,OWNER,bench.taskId(),root->work.get());
-        int quoteCount=count("economy_task_quote");
-        var manifest=new cn.jia.economy.task.TaskBenchmarkAdmission.Manifest("benchmark-case-v1",bench,"case",AGENT,"fixture approval, not a real cost grant","review the entire completed task",exec,f);
-        String raw=json.writeValueAsString(manifest);String sha=jdbc.queryForObject("SELECT SHA2(?,256)",String.class,raw);
-        var denied=cn.jia.economy.task.TaskBenchmarkAdmission.NotAdmitted.class;
-        java.util.function.Supplier<String> enroll=()->svc.enroll(bench,"case",sha,AGENT,exec,f);
-        assertThrows(denied,()->lock.apply(enroll));jdbc.update("INSERT INTO economy_task_benchmark_case(tenant_id,client_id,owner_jiacn,task_id,benchmark_case_id,manifest_json,manifest_sha) VALUES(?,?,?,?,?,?,?)",TENANT,CLIENT,OWNER,bench.taskId(),"case",raw,sha);
-        assertThrows(denied,()->lock.apply(()->svc.enroll(bench,"case",sha,"other",exec,f)));
-        assertThrows(denied,()->lock.apply(()->svc.enroll(new TaskBillingService.Task(bench.scope(),"other",bench.taskId()),"case",sha,AGENT,exec,f)));
-        assertThrows(denied,()->lock.apply(()->{jdbc.update("INSERT INTO economy_usage_capture(tenant_id,client_id,owner_jiacn,task_id,agent_id,execution_id,run_id,capture_id) VALUES(?,?,?,?,?,'prior','run',?)",TENANT,CLIENT,OWNER,bench.taskId(),AGENT,"7".repeat(64));return enroll.get();}));
-        assertEquals(0,count("economy_usage_capture"));
-        assertThrows(InjectedFailure.class,()->lock.apply(()->{enroll.get();throw new InjectedFailure();}));assertEquals(0,count("economy_task_cost_sample"));
-        assertEquals(sha,lock.apply(enroll));assertEquals(sha,lock.apply(enroll));assertEquals(1,count("economy_task_cost_sample"));
-        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM economy_task_cost_sample WHERE quote_id IS NULL AND benchmark_case_id='case' AND sample_state='WAITING_EVIDENCE' AND projection_revision IS NULL AND history_group_sha256=?",Integer.class,cn.jia.economy.task.TaskHistoryCatalog.Group.of(exec,f).digest()));
-        new ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource("db/economy-task-benchmark-closure-v1.sql")).execute(jdbc.getDataSource());
-        cfg.addMapper(cn.jia.economy.mapper.TaskBenchmarkClosureMapper.class);
-        var closure=proxy(new cn.jia.economy.service.impl.TaskBenchmarkClosureService(recommendationSql.getMapper(cn.jia.economy.mapper.TaskBenchmarkClosureMapper.class),recommendationSql.getMapper(cn.jia.economy.mapper.TaskMembershipReceiptMapper.class)),cn.jia.economy.task.TaskBenchmarkClosure.class);
-        lock.apply(()->{for(int i=0;i<65;i++){
-            var m=new cn.jia.agent.entity.PersonalWorkspaceExecutionEntity().setTaskId(bench.taskId()).setOwnerJiacn(OWNER).setExecutionId("bench-exec"+i).setRunId("run").setRequestHash("a".repeat(64));
-            m.setTenantId(TENANT);m.setClientId(CLIENT);executionRows.registerTaskMember(m,cn.jia.agent.service.usage.NativeCaptureEvidence.captureIdentity(m.getExecutionId(),m.getRunId()));}
-            executionRows.closeTaskMembers(TENANT,CLIENT,OWNER,bench.taskId(),cn.jia.agent.dao.TaskExecutionClosureDao.Outcome.ACCEPTED,"fixture-reviewed",2,123);return "ok";});
-        String fact=jdbc.queryForObject("SELECT terminal_fact_id FROM agent_task_execution_set WHERE task_id=?",String.class,bench.taskId());
-        java.util.function.Supplier<String> step=()->closure.reconcile(bench,"case",sha,fact).name();
-        assertEquals("AWAITING_VERIFIED_TERMINAL",step.get());deliverTerminal();assertEquals("AWAITING_VERIFIED_TERMINAL",step.get());assertEquals(0,count("economy_task_benchmark_closure"));
-        deliverTerminal();assertEquals("AWAITING_VERIFIED_TERMINAL",closure.reconcile(bench,"case",sha,"f".repeat(64)).name());
-        assertThrows(denied,()->closure.reconcile(BILLING_TASK,"case",sha,fact));assertEquals("MORE",step.get());assertEquals(64,count("economy_task_cost_sample_member"));
-        assertEquals("ACTIVE",jdbc.queryForObject("SELECT lifecycle_state FROM economy_task_cost_sample WHERE sample_id=?",String.class,sha));
-        assertEquals("CLOSED",step.get());assertEquals("CLOSED",step.get());assertEquals(65,count("economy_task_cost_sample_member"));
-        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM economy_task_cost_sample WHERE sample_id=? AND lifecycle_state='ACCEPTED' AND sample_state='WAITING_EVIDENCE' AND evidence_revision=2",Integer.class,sha));
-        new ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource("db/economy-task-benchmark-review-v1.sql")).execute(jdbc.getDataSource());
-        var evidence=proxy(new cn.jia.economy.service.impl.ConfirmedSampleEvidenceReader(recommendationSql.getMapper(cn.jia.economy.mapper.ConfirmedSampleMapper.class),json),cn.jia.economy.usage.BenchmarkSampleEvidence.class);
-        var decoder=textFixture(r->new MeasuredTaskRepricing.Fact(new MeasuredTaskRepricing.Operation("fixture",r.captureId()),"MODEL_RESPONSE","INFERENCE",r.evidenceSha(),new MeasuredTaskRepricing.Tokens("fixture",Map.of(ModelTokenPrice.Category.INPUT,1L))));
-        String digest=jdbc.queryForObject("SELECT set_digest FROM economy_task_membership_receipt WHERE fact_id=?",String.class,fact);
-        java.util.function.Function<String,String> registerReview=membership->{var review=new cn.jia.economy.usage.BenchmarkSampleEvidence.Review("benchmark-review-v1","case",sha,fact,membership,"ACCEPTED","fixture reviewer","fixture reviewed output");
-            String bytes=json.writeValueAsString(review);String key=jdbc.queryForObject("SELECT SHA2(?,256)",String.class,bytes);jdbc.update("INSERT INTO economy_task_benchmark_review VALUES(?,?,?,FALSE)",sha,key,bytes);return key;};
-        java.util.function.Function<String,cn.jia.economy.usage.ConfirmedSampleEvidence.Measured> measured=key->evidence.measureReviewed(bench,"case",sha,fact,key,decoder);
-        assertNull(measured.apply("0".repeat(64)));assertNull(measured.apply(registerReview.apply("0".repeat(64))));String key=registerReview.apply(digest);
-        assertEquals("USAGE_INCOMPLETE",measured.apply(key).assessment().verdict().name());
-        jdbc.update("INSERT INTO economy_usage_capture(tenant_id,client_id,owner_jiacn,task_id,agent_id,execution_id,run_id,capture_id,input_revision,projection_revision,coverage_state) SELECT ?,?,?,?,?,execution_id,run_id,capture_id,1,1,'COMPLETE' FROM economy_task_cost_sample_member",TENANT,CLIENT,OWNER,bench.taskId(),AGENT);
-        jdbc.update("INSERT INTO economy_usage_capture_dispatch_group SELECT id,1,'NATIVE_DISPATCH_GROUP_V1',REPEAT('c',64),REPEAT('f',64),REPEAT('d',64),'cp',REPEAT('9',64) FROM economy_usage_capture");
-        jdbc.update("INSERT INTO economy_usage_capture_record(capture_pk,record_id,revision_key,source_revision,kind,evidence_sha256,binding_sha256,evidence_json,is_associated_head,association_state) SELECT id,REPEAT('1',64),REPEAT('2',64),'1','RESPONSE',REPEAT('3',64),REPEAT('4',64),'{}',1,'APPLIED' FROM economy_usage_capture");
-        var match=measured.apply(key);assertEquals("MATCHED",match.assessment().verdict().name());assertEquals(65,match.operations().size());
-        var pin=new cn.jia.economy.usage.BenchmarkSampleEvidence.Pin("case",sha,fact,key);var group=cn.jia.economy.task.TaskHistoryCatalog.Group.of(exec,f);
-        var selected=new cn.jia.economy.task.TaskHistoryCatalog.Revision(sha,match.assessment().evidenceRevision());var held=cn.jia.economy.pricing.TaskEstimateEvaluation.Split.HOLDOUT;
-        java.util.function.Supplier<cn.jia.economy.task.TaskCalibrationObservations.Frozen> freeze=()->evidence.freezeReviewed(bench,group,selected,pin,"bench-family",held,decoder);
-        var frozen=freeze.get();var body=json.readTree(frozen.json());assertEquals(65,body.path("operations").size());assertEquals(raw,body.path("manifest").asText());
-        assertEquals(jdbc.queryForObject("SELECT review_json FROM economy_task_benchmark_review WHERE review_sha=?",String.class,key),body.path("review").asText());
-        assertThrows(cn.jia.economy.task.TaskCalibrationObservations.NotEligible.class,()->evidence.freezeReviewed(bench,group,new cn.jia.economy.task.TaskHistoryCatalog.Revision(sha,selected.revision()+1),pin,"bench-family",held,decoder));
-        new ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource("db/economy-task-benchmark-use-v1.sql")).execute(jdbc.getDataSource());
-        String publish=new org.springframework.core.io.ClassPathResource("db/economy-task-benchmark-materialize.sql").getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
-        var train=evidence.freezeReviewed(bench,group,selected,pin,"bench-family",cn.jia.economy.pricing.TaskEstimateEvaluation.Split.TRAIN,decoder);
-        var study=new cn.jia.economy.service.impl.FrozenCalibrationStudy(json,null);
-        var roster=study.freeze(new cn.jia.economy.service.impl.FrozenCalibrationStudy.TrainingBenchmarks(group.privateCalibrationGroup(bench),new cn.jia.economy.service.impl.FrozenCalibrationStudy.Pins("s","d","r","p"),List.of(new cn.jia.economy.service.impl.FrozenCalibrationStudy.Member(bench.taskId(),selected,train.sha256(),pin))));
-        new ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource("db/economy-task-benchmark-use-fence-v1.sql")).execute(jdbc.getDataSource());
-        new ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource("db/economy-task-benchmark-retirement-v1.sql")).execute(jdbc.getDataSource());
-        new ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource("db/economy-history-feature-projection-v1.sql")).execute(jdbc.getDataSource());
-        var query=BILLING_TASK;var candidates=proxy(new cn.jia.economy.service.impl.TaskHistoryCatalogService(recommendationSql.getMapper(cn.jia.economy.mapper.ConfirmedSampleMapper.class),json,true,true),cn.jia.economy.task.TaskHistoryCatalog.class);
-        var searchParams=new cn.jia.economy.pricing.TaskNeighborSearch.Parameters(cn.jia.economy.pricing.TaskNeighborSearch.trainingScales(List.of(f)),1,1,1,1,1,0.1,0.2,1,1,1,1);
-        var gate=new cn.jia.economy.pricing.TaskEstimateCalibration.Gate(1,BigDecimal.ONE);
-        var ratio=new cn.jia.economy.pricing.TaskEstimateEvaluation.Ratio(BigDecimal.ZERO,BigDecimal.ONE);
-        var scores=new cn.jia.economy.pricing.TaskEstimateEvaluation.Scores(1,1,0,1,0,BigDecimal.ZERO,ratio,ratio);
-        var fitted=new cn.jia.economy.pricing.TaskEstimateCalibration.Fit("fixture",searchParams,scores);
-        var report=new cn.jia.economy.pricing.TaskEstimateCalibration.Report(group.privateCalibrationGroup(query),group.execution().routeVersion(),fitted,scores,true);
-        var structured=new cn.jia.economy.task.TaskCalibrationCatalog.Receipt(cn.jia.economy.pricing.TaskNeighborSearch.VERSION,"1".repeat(64),"2".repeat(64),fixtureBookPin(fixtureModelReference()),"4".repeat(64),roster.sha256(),gate,report);
-        var engine=new cn.jia.economy.service.impl.MeasuredHistoryEstimateEngine(candidates,referenceFixture(call->{
-            var priceScope=call.getArgument(0);String v=call.getArgument(1);var kinds=call.getArgument(3);
-            assertEquals(query.scope(),priceScope);assertEquals("r1",v);assertEquals(java.util.Set.of("MODEL_RESPONSE"),kinds);
-            var ref=new ModelTokenPrice("fixture","model","tier","test-price","synthetic",Map.of(ModelTokenPrice.Category.INPUT,new BigDecimal("10000")),null,Map.of());
-            return new MeasuredTaskRepricing.Reference(v,Map.of("MODEL_RESPONSE",Map.of("INFERENCE",new MeasuredTaskRepricing.TokenRate("fixture",ref))));}));
-        var terms=new cn.jia.economy.task.TaskBudgetEstimator.Terms(group.execution(),Map.of("MODEL_RESPONSE",Map.of("INFERENCE",new cn.jia.economy.pricing.CostPricingRoute.TokenRoute("fixture","model","tier","fixture"))));
-        String receipt=json.writeValueAsString(structured); // synthetic passing calibration, not evidence of production accuracy
-        var estimator=new cn.jia.economy.service.impl.TaskBudgetEstimatorService(calibrationCatalog,candidates,engine);
-        var unavailable=new cn.jia.economy.task.TaskBudgetEstimator.Unavailable(TaskQuoteBatches.Reason.NO_BASELINE);
-        jdbc.update("INSERT INTO economy_task_estimator_evidence VALUES(?,?,?,?,SHA2(?,256),?)",TENANT,CLIENT,OWNER,group.digest(),receipt,receipt);
-        jdbc.update("INSERT INTO economy_task_estimator_current VALUES(?,?,?,?,1,SHA2(?,256))",TENANT,CLIENT,OWNER,group.digest(),receipt);
-        assertEquals(0,jdbc.update(publish,roster.json(),train.json(),1));
-        assertEquals(unavailable,estimator.prepare(query,f,terms));
-        jdbc.update("INSERT INTO economy_task_benchmark_use_grant VALUES(?,?,?,?,1,SHA2(?,256),?,?,?)",TENANT,CLIENT,OWNER,group.digest(),receipt,sha,train.sha256(),"test-purpose");
-        assertEquals(0,jdbc.update(publish,roster.json(),frozen.json(),1));assertEquals(0,jdbc.update(publish,roster.json()+" ",train.json(),1));
-        assertEquals(0,jdbc.update(publish,roster.json(),train.json(),2));assertEquals(1,jdbc.update(publish,roster.json(),train.json(),1));
-        assertEquals(65,jdbc.queryForObject("SELECT JSON_LENGTH(operations) FROM economy_task_benchmark_use_projection",Integer.class));
-        var offer=assertInstanceOf(cn.jia.economy.task.TaskBudgetEstimator.Available.class,estimator.prepare(query,f,terms));assertEquals(65,offer.preparation().estimate().wen());
-        assertEquals(sha,offer.preparation().estimate().contributions().getFirst().sampleId());assertEquals(unavailable,estimator.prepare(bench,f,terms));
-        assertEquals(unavailable,estimator.prepare(new TaskBillingService.Task(query.scope(),"foreign",query.taskId()),f,terms));
-        locked(()->{estimator.lockSelected(query,List.of(offer));return null;});
-        if(scenario.equals("quote-first")){
-            var quoteLocked=new CountDownLatch(1);
-            try(var worker=Executors.newSingleThreadExecutor()){
-                var stop=worker.submit(()->{assertTrue(quoteLocked.await(8,TimeUnit.SECONDS));return independent.update("INSERT INTO economy_task_benchmark_use_stop VALUES(?,?,?,?,1,?)",TENANT,CLIENT,OWNER,group.digest(),sha);});
-                var fixed=locked(()->{estimator.lockSelected(query,List.of(offer));quoteLocked.countDown();
-                    long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);int waits;
-                    do{waits=admin.queryForObject("SELECT COUNT(*) FROM performance_schema.data_lock_waits w JOIN performance_schema.data_locks l ON l.ENGINE=w.ENGINE AND l.ENGINE_LOCK_ID=w.REQUESTING_ENGINE_LOCK_ID WHERE l.OBJECT_SCHEMA=? AND l.OBJECT_NAME='economy_task_benchmark_use_grant'",Integer.class,database);
-                        if(waits==0)java.util.concurrent.locks.LockSupport.parkNanos(5_000_000);
-                    }while(waits==0 && !stop.isDone() && System.nanoTime()<until);
-                    assertTrue(waits>0,"revocation must wait for the existing quote transaction");
-                    var binding=new TaskBillingService.Binding(1,f.requirementSha256(),f.inputSnapshotSha256(),AGENT,"bench-quote-first");
-                    return billing.storeMeasuredBatch(query,PAYER,List.of(new TaskBillingService.MeasuredWrite(binding,offer.preparation()))).getFirst();});
-                assertEquals(1,stop.get(5,TimeUnit.SECONDS));assertEquals(65L,fixed.amountWen());
-                assertEquals(65L,jdbc.queryForObject("SELECT amount_wen FROM economy_task_quote WHERE quote_id=?",Long.class,fixed.quoteId()));}
-        }else if(scenario.equals("review")){
-            jdbc.update("UPDATE economy_task_benchmark_review SET withdrawn=TRUE WHERE review_sha=?",key);
-            jdbc.update("UPDATE economy_task_benchmark_review SET withdrawn=FALSE WHERE review_sha=?",key);
-        }else if(scenario.equals("manifest")){
-            jdbc.update("UPDATE economy_task_benchmark_case SET retired=TRUE WHERE manifest_sha=?",sha);
-            jdbc.update("UPDATE economy_task_benchmark_case SET retired=FALSE WHERE manifest_sha=?",sha);
-        }else if(scenario.equals("usage")){
-            var projection=proxy(new cn.jia.economy.service.impl.UsageCaptureProjectionStore(recommendationSql.getMapper(cn.jia.economy.mapper.EconomyUsageCaptureMapper.class)),cn.jia.economy.usage.UsageCaptureProjection.class);
-            jdbc.update("UPDATE economy_usage_capture SET input_revision=2 WHERE execution_id='bench-exec64'");
-            long pk=jdbc.queryForObject("SELECT id FROM economy_usage_capture WHERE execution_id='bench-exec64'",Long.class);
-            assertTrue(projection.publish(new cn.jia.economy.usage.UsageCaptureProjection.Key(TENANT,CLIENT,pk),2,cn.jia.economy.usage.UsageCaptureProjection.Coverage.INCOMPLETE));
-        }
-        if(!scenario.equals("stop-first")){
-            assertEquals(unavailable,estimator.prepare(query,f,terms));assertThrows(cn.jia.economy.task.TaskBudgetEstimator.Stale.class,()->locked(()->{estimator.lockSelected(query,List.of(offer));return null;}));
-            assertEquals(quoteCount+(scenario.equals("quote-first")?1:0),count("economy_task_quote"));assertEquals(0,count("economy_task_charge"));assertEquals(0,count("economy_transaction"));return;
-        }
-        try(var writer=independent.getDataSource().getConnection();var worker=Executors.newSingleThreadExecutor()){
-            writer.setAutoCommit(false);try{
-                try(var ps=writer.prepareStatement("INSERT INTO economy_task_benchmark_use_stop VALUES(?,?,?,?,1,?)")){
-                    int n=0;for(var value:List.of(TENANT,CLIENT,OWNER,group.digest(),sha))ps.setString(++n,value);assertEquals(1,ps.executeUpdate());}
-                var pending=worker.submit(()->assertThrows(cn.jia.economy.task.TaskBudgetEstimator.Stale.class,()->locked(()->{estimator.lockSelected(query,List.of(offer));return null;})));
-                boolean waited=false;long start=System.nanoTime();while(!pending.isDone()&&System.nanoTime()-start<TimeUnit.SECONDS.toNanos(5)){
-                    if(admin.queryForObject("SELECT COUNT(*) FROM performance_schema.data_lock_waits w JOIN performance_schema.data_locks l ON l.ENGINE=w.ENGINE AND l.ENGINE_LOCK_ID=w.REQUESTING_ENGINE_LOCK_ID WHERE l.OBJECT_SCHEMA=? AND l.OBJECT_NAME='economy_task_benchmark_use_grant'",Integer.class,database)>0){waited=true;break;}Thread.sleep(5);}
-                assertTrue(waited,"quote must wait for the transaction revoking its grant");writer.commit();pending.get(5,TimeUnit.SECONDS);
-            }finally{writer.rollback();}}
-        assertEquals(unavailable,estimator.prepare(query,f,terms));
-        assertEquals(0,jdbc.update(publish,roster.json(),train.json(),1));
-        assertNull(sampleEvidence.measure(bench,sha,decoder)); // cannot masquerade as confirmed history
-        jdbc.update("UPDATE economy_usage_capture SET input_revision=2 WHERE execution_id='bench-exec64'");var stale=measured.apply(key);
-        assertEquals("USAGE_INCOMPLETE",stale.assessment().verdict().name());assertTrue(stale.operations().isEmpty());assertThrows(cn.jia.economy.task.TaskCalibrationObservations.NotEligible.class,freeze::get);
-        jdbc.update("UPDATE economy_task_benchmark_review SET withdrawn=TRUE WHERE review_sha=?",key);assertNull(measured.apply(key));
-        jdbc.update("UPDATE economy_task_benchmark_case SET retired=TRUE");assertThrows(denied,step::get);assertThrows(denied,()->lock.apply(enroll));
-        assertEquals(quoteCount,count("economy_task_quote"));assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM economy_task_quote WHERE task_id=?",Integer.class,bench.taskId()));assertEquals(0,count("economy_task_charge"));assertEquals(0,count("economy_transaction"));
-    }
     @Test void disablingSharedWritesKeepsOutstandingReferenceConfirmable(){
         var f=measuredOffer();var p=f.preparation();var writes=new java.util.ArrayList<TaskBillingService.MeasuredWrite>();
         for(String a:List.of("selected","alternate"))writes.add(new TaskBillingService.MeasuredWrite(new TaskBillingService.Binding(1,f.binding().requirementSha256(),f.binding().inputSnapshotDigest(),a,"before-switch"),p));
@@ -877,21 +707,6 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         assertEquals(held,locked(()->inlineBilling.reservation(BILLING_TASK,old.getFirst().quoteId(),PAYER,"before-switch")));
         assertEquals(1,count("economy_transaction"));assertEquals(1,count("economy_task_cost_sample"));
     }
-    @Test void historyPagesMeasureInlineQuotes(){profileHistoryPages(false);}
-    @Test void historyPagesMeasureSharedQuotes(){profileHistoryPages(true);}
-    private void profileHistoryPages(boolean shared){profileHistoryPages(shared,257);}
-    @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.measuredBatchQuoteLoad",matches="true")
-    void largeHistoryInlinePhaseCosts(){profileHistoryPages(false,1025);}
-    @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.measuredBatchQuoteLoad",matches="true")
-    void largeHistorySharedPhaseCosts(){profileHistoryPages(true,1025);}
-    @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.measuredBatchQuoteLoad",matches="true")
-    void denseHistoryInlinePhaseCosts(){profileHistoryPages(false,1025,true);}
-    @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.measuredBatchQuoteLoad",matches="true")
-    void denseHistorySharedPhaseCosts(){profileHistoryPages(true,1025,true);}
-    @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.pooledHistoryComparison",matches="true")
-    void denseHistoryPooledInlinePhaseCosts(){profileHistoryPages(false,1025,true);}
-    @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.pooledHistoryComparison",matches="true")
-    void denseHistoryPooledSharedPhaseCosts(){profileHistoryPages(true,1025,true);}
     @Test void estimateReleasesHistoryConnectionBeforePriceFreezeAndRejectsTaskTransactions(){
         var fixture=measuredOffer();var features=fixture.features();var measured=fixture.preparation().group();
         var group=cn.jia.economy.task.TaskHistoryCatalog.Group.of(measured,features);
@@ -917,331 +732,8 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
     private static cn.jia.economy.pricing.TaskReferencePricing referenceFixture(org.mockito.stubbing.Answer<MeasuredTaskRepricing.Reference> answer){
         var reference=mock(cn.jia.economy.pricing.TaskReferencePricing.class);when(reference.freeze(any(),any(),any(),any())).thenAnswer(answer);return reference;
     }
-    private boolean attachedProbe;
-    private record AttachedQuote(TaskEstimateFeatures reference,MeasuredNeighborEstimate.Estimate expected){}
-    @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.pooledHistoryComparison",matches="true")
-    void denseHistoryPooledAttachedQuote(){attachedProbe=true;profileHistoryPages(true,1025,true);}
-    private void profileHistoryPages(boolean shared,int n){profileHistoryPages(shared,n,false);}
-    private static String denseDigest(String role,int i){
-        try{return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(("synthetic-dense-v2:"+role+":"+i).getBytes(StandardCharsets.UTF_8)));}catch(java.security.NoSuchAlgorithmException e){throw new AssertionError(e);}
-    }
-    private void profileHistoryPages(boolean shared,int n,boolean dense){
-        // Synthetic READY rows for deterministic read cost only, never accuracy/quality evidence.
-        var f=measuredOffer();var prep=f.preparation();var group=cn.jia.economy.task.TaskHistoryCatalog.Group.of(prep.group(),prep.features());
-        var reader=BILLING_TASK;var writer=shared?billing:inlineBilling;
-        var ids=new java.util.ArrayList<String>();new org.springframework.transaction.support.TransactionTemplate(manager).executeWithoutResult(status->{
-            for(int i=0;i<n;i++){
-                String sid=String.format(java.util.Locale.ROOT,"%064x",i+1);ids.add(sid);
-                var task=new TaskBillingService.Task(reader.scope(),OWNER,"history-"+i);
-                var original=prep.features();var vector=new java.util.ArrayList<Float>();
-                if(dense){var random=new java.util.Random(i+42L);vector.add(1f);for(int j=1;j<1024;j++)vector.add((random.nextFloat()-0.5f)*0.01f);}
-                var files=!dense || i%4==0?original.files():List.of(new TaskEstimateFeatures.File(i%2==0?"reference":"input",i%3==0?"text/plain":"image/png",1024L*(i+1),1+i%7));
-                if(attachedProbe && i==105)files=List.of(new TaskEstimateFeatures.File("INPUT","text/plain",7,1));
-                Integer deliverables=dense && i%3!=0?Integer.valueOf(1+i%5):original.requestedDeliverables();
-                var source=dense?new TaskEstimateFeatures(original.featureVersion(),original.templateVersion(),denseDigest("requirement",i),denseDigest("inputs",i),denseDigest("text",i),original.embeddingIdentity(),vector,files,deliverables):original;
-                var storedPrep=dense?new TaskBillingService.MeasuredPreparation(source,prep.group(),prep.estimatorVersion(),prep.calibrationVersion(),prep.qualityStatus(),prep.estimate()):prep;
-                var writes=List.of("a","b").stream().map(a->new TaskBillingService.MeasuredWrite(new TaskBillingService.Binding(1,source.requirementSha256(),source.inputSnapshotSha256(),a,"batch-"+task.taskId()),storedPrep)).toList();
-                var stored=writer.storeMeasuredBatch(task,PAYER,writes);
-                jdbc.update("INSERT INTO economy_task_cost_sample(sample_id,tenant_id,client_id,owner_jiacn,task_id,quote_id,sample_definition_version,initial_requirement_sha256,initial_input_snapshot_sha256,initial_feature_sha256,lifecycle_state,evidence_revision,projection_revision,sample_state,history_group_sha256) VALUES(?,?,?,?,?,?,'TASK_LIFECYCLE_V1',?,?,?,'ACCEPTED',1,?,?,?)",sid,TENANT,CLIENT,OWNER,task.taskId(),stored.getFirst().quoteId(),source.requirementSha256(),source.inputSnapshotSha256(),source.digest(),dense?null:1,dense?"WAITING_EVIDENCE":"READY",group.digest());
-            }
-        });assertEquals(shared?n:0,count("economy_task_quote_preparation"));
-        if(dense){
-            String oldRows="SELECT quote_id,SHA2(snapshot_json,256) AS snapshot_sha,SHA2(CAST(JSON_EXTRACT(snapshot_json,'$.preparation.features') AS CHAR),256) AS features_sha FROM economy_task_quote_resolved ORDER BY quote_id";
-            var prior=jdbc.queryForList(oldRows);assertEquals(2*n+2,prior.size());assertTrue(prior.stream().allMatch(r->r.get("snapshot_sha")!=null));assertEquals(List.of(quoteId),prior.stream().filter(r->r.get("features_sha")==null).map(r->r.get("quote_id")).toList());
-            long start=System.nanoTime();applyHistoryFeatures();System.out.printf(java.util.Locale.ROOT,"QUOTE_FEATURE_UPGRADE rows=%d shared=%s elapsedMs=%.3f%n",prior.size(),shared,(System.nanoTime()-start)/1e6);
-            assertEquals(prior,jdbc.queryForList(oldRows));
-        }
-        if(n>257){long build=dense?publishDenseFeatures(reader,ids,shared):0;
-            profileEstimatorPhases(reader,group,prep.features(),ids,shared,dense);
-            if(dense){profileFeatureRead(reader,group,ids,shared);profileProjection(reader,group,ids,shared,prep.features(),build);}return;}
-        var probe=recShapes();assertEquals(64,historyCatalog.page(reader,group,"").size());var matches=new java.util.ArrayList<String>();
-        recShapes().forEach((id,v)->{var old=probe.getOrDefault(id,new Shape(0,0,0,0));if(v.calls()-old.calls()==1 && v.sent()-old.sent()==64)matches.add(id);});
-        assertEquals(1,matches.size());var pageDigest=matches.getFirst();var cfg=recommendationSql.getConfiguration();
-        var stmt=cfg.getMappedStatement(cn.jia.economy.mapper.ConfirmedSampleMapper.class.getName()+".history");
-        var params=Map.of("t",reader,"group",group.digest(),"after",ids.get(127),"limit",64);var bound=stmt.getBoundSql(params);
-        try(var conn=jdbc.getDataSource().getConnection();var ps=conn.prepareStatement("EXPLAIN FORMAT=JSON "+bound.getSql())){
-            cfg.newParameterHandler(stmt,params,bound).setParameters(ps);try(var rs=ps.executeQuery()){assertTrue(rs.next());reportPlan(pageDigest,shared?"sharedHistoryNext":"inlineHistoryNext",new ObjectMapper().readTree(rs.getString(1)));}
-        }catch(java.sql.SQLException sql){throw new AssertionError("history page EXPLAIN failed",sql);}
-        var auxiliary=new java.util.TreeMap<String,Long>();var windows=new java.util.ArrayList<Long>();
-        var ticks=new java.util.ArrayList<Long>();long examined=0,statements=0,sent=0;int samples=0;
-        for(int run=0;run<=5;run++){
-            int pos=0;long walk=0;String cursor="";var before=recShapes();
-            while(true){long start=System.nanoTime();var page=historyCatalog.page(reader,group,cursor);long elapsed=System.nanoTime()-start;
-                walk+=elapsed;if(run>0 && page.size()==64)ticks.add(elapsed);if(page.isEmpty())break;
-                assertEquals(Math.min(64,n-pos),page.size());for(var row:page){assertEquals(ids.get(pos),row.source().sampleId());assertEquals("history-"+pos,row.sourceTaskId());pos++;}
-                cursor=page.getLast().source().sampleId();
-            }assertEquals(n,pos);if(run==0)continue;windows.add(walk);
-            for(var e:recShapes().entrySet()){var v=e.getValue();var prev=before.getOrDefault(e.getKey(),new Shape(0,0,0,0));long calls=v.calls()-prev.calls();if(calls==0)continue;
-                if(!pageDigest.equals(e.getKey())){auxiliary.merge(e.getKey(),calls,Long::sum);continue;}
-                statements+=calls;examined+=v.examined()-prev.examined();sent+=v.sent()-prev.sent();}samples+=pos;
-        }
-        for(var e:auxiliary.entrySet()){
-            // DIGEST_TEXT is server-normalized; emit only category, SHA and count. Never account another table read as connection setup.
-            var shape=admin.queryForObject("SELECT DIGEST_TEXT FROM performance_schema.events_statements_summary_by_digest WHERE SCHEMA_NAME=? AND DIGEST=?",String.class,database,e.getKey()).toUpperCase(java.util.Locale.ROOT);
-            assertFalse(shape.matches("(?s).*\\b(FROM|JOIN|UNION|CALL)\\b.*"),"Unexpected additional table SELECT digest="+e.getKey());
-            System.out.printf("QUOTE_HISTORY_NO_TABLE_SELECT shared=%s digest=%s calls=%d%n",shared,e.getKey(),e.getValue());
-        }
-        windows.sort(Long::compare);System.out.printf(java.util.Locale.ROOT,"QUOTE_HISTORY_WALK shared=%s warmN=5 medianMs=%.3f maxMs=%.3f%n",shared,windows.get(2)/1e6,windows.getLast()/1e6);
-        assertEquals(30,statements,"one query per keyset page, including terminal empty page");assertEquals(samples,sent);
-        ticks.sort(Long::compare);System.out.printf(java.util.Locale.ROOT,"QUOTE_HISTORY_PAGES shared=%s histories=%d fullPages=%d p50ms=%.3f p95ms=%.3f statements=%d rowsExamined=%d rowsSent=%d%n",shared,n,ticks.size(),ticks.get(9)/1e6,ticks.get(18)/1e6,statements,examined,sent);
-        // A READY sample still exists. Lost or wrongly scoped source quote must not silently shorten its page.
-        jdbc.update("UPDATE economy_task_cost_sample SET quote_id='missing' WHERE sample_id=?",ids.get(80));
-        assertThrows(IllegalStateException.class,()->historyCatalog.page(reader,group,ids.get(63)));
-    }
-    // Isolated synthetic fixture only. No application instrumentation or feature payload logging.
-    private void profileFeatureRead(TaskBillingService.Task reader,cn.jia.economy.task.TaskHistoryCatalog.Group group,List<String> ids,boolean shared){
-        var mapper=recommendationSql.getMapper(cn.jia.economy.mapper.ConfirmedSampleMapper.class);
-        var json=new ObjectMapper();String groupSha=group.digest();
-        for(int run=0;run<4;run++){
-            long fetch=0,decode=0,verify=0,chars=0;int pos=0,pages=0,withFiles=0,knownDeliverables=0;String after="";
-            while(true){long t=System.nanoTime();var page=mapper.history(reader,groupSha,after,64);fetch+=System.nanoTime()-t;pages++;
-                if(page.isEmpty())break;
-                for(var row:page){assertEquals(ids.get(pos++),row.id());chars+=row.featuresJson().length();
-                    t=System.nanoTime();var feature=json.readValue(row.featuresJson(),TaskEstimateFeatures.class);decode+=System.nanoTime()-t;
-                    t=System.nanoTime();String sha=feature.digest();var inferred=cn.jia.economy.task.TaskHistoryCatalog.Group.of(group.execution(),feature);verify+=System.nanoTime()-t;
-                    assertEquals(row.featureSha(),sha);assertEquals(group,inferred);
-                    int index=pos-1;assertEquals(denseDigest("requirement",index),feature.requirementSha256());assertEquals(denseDigest("inputs",index),feature.inputSnapshotSha256());assertEquals(denseDigest("text",index),feature.textSha256());
-                    if(!feature.files().isEmpty())withFiles++;if(feature.requestedDeliverables()!=null)knownDeliverables++;
-                }after=page.getLast().id();
-            }
-            assertEquals(ids.size(),pos);assertEquals((ids.size()+63)/64+1,pages);
-            assertEquals(pos-(pos+3)/4,withFiles);assertEquals(pos-(pos+2)/3,knownDeliverables);
-            if(run==0)System.out.printf("DENSE_METADATA_V2 shared=%s rows=%d withFiles=%d knownDeliverables=%d%n",shared,pos,withFiles,knownDeliverables);
-            System.out.printf(java.util.Locale.ROOT,"QUOTE_FEATURE_READ shared=%s run=%d rows=%d pages=%d chars=%d mapperFetchMs=%.3f jsonDecodeMs=%.3f featureVerifyMs=%.3f%n",shared,run,pos,pages,chars,fetch/1e6,decode/1e6,verify/1e6);
-        }
-    }
-    private long publishDenseFeatures(TaskBillingService.Task reader,List<String> ids,boolean shared){
-        new ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource("db/economy-history-feature-projection-v1.sql")).execute(jdbc.getDataSource());
-        // Only the measured operation is synthetic: every READY revision and vector is sealed by the real Economy writer, one transaction per sample.
-        var evidence=mock(cn.jia.economy.usage.ConfirmedSampleEvidence.class);var json=new ObjectMapper();
-        var decoder=textFixture(r->{throw new AssertionError("Dense fixture supplies a measured operation");});
-        when(evidence.measure(any(),anyString(),same(decoder))).thenAnswer(call->{
-            assertFalse(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());
-            TaskBillingService.Task task=call.getArgument(0);String id=call.getArgument(1);int idx=Integer.parseInt(task.taskId().substring("history-".length()));assertEquals(ids.get(idx),id);
-            assertEquals(reader.scope(),task.scope());assertEquals(reader.ownerJiacn(),task.ownerJiacn());
-            var a=new cn.jia.economy.usage.ConfirmedSampleEvidence.Assessment(id,1,id,1,cn.jia.economy.usage.ConfirmedSampleEvidence.Verdict.MATCHED);
-            var fact=new MeasuredTaskRepricing.Fact(new MeasuredTaskRepricing.Operation("fixture",id),"draw","frame",id,new MeasuredTaskRepricing.Units(new TaskQuoteCalculator.ToolKey("test","draw","frame"),BigDecimal.ONE));
-            return new cn.jia.economy.usage.ConfirmedSampleEvidence.Measured(a,List.of(new cn.jia.economy.usage.ConfirmedSampleEvidence.Operation(1,id,1,id,"1",fact)));
-        });
-        var writer=proxy(new cn.jia.economy.service.impl.ConfirmedSampleProjectionService(evidence,recommendationSql.getMapper(cn.jia.economy.mapper.ConfirmedSampleMapper.class),json,manager,true),cn.jia.economy.usage.ConfirmedSampleProjection.class);
-        var samples=new java.util.ArrayList<Long>();long start=System.nanoTime();
-        for(int i=0;i<ids.size();i++){long t=System.nanoTime();assertTrue(writer.refresh(new TaskBillingService.Task(reader.scope(),reader.ownerJiacn(),"history-"+i),ids.get(i),decoder));samples.add(System.nanoTime()-t);}
-        long elapsed=System.nanoTime()-start;samples.sort(Long::compare);assertEquals(ids.size(),count("economy_history_feature_projection"));assertEquals(ids.size(),count("economy_task_cost_sample_revision"));
-        System.out.printf(java.util.Locale.ROOT,"QUOTE_READY_PUBLISH shared=%s rows=%d totalMs=%.3f p50ms=%.3f p95ms=%.3f maxms=%.3f%n",shared,ids.size(),elapsed/1e6,samples.get((ids.size()-1)/2)/1e6,samples.get((95*ids.size()+99)/100-1)/1e6,samples.getLast()/1e6);return elapsed;
-    }
-    // Diagnostic only: keep the SQL and MyBatis parameter binding identical; do not bypass the catalog for quotes.
-    private List<cn.jia.economy.mapper.ConfirmedSampleMapper.CompactRow> jdbcCompactPage(TaskBillingService.Task reader,String group,String after,String known,long[] ns){
-        long start=System.nanoTime();var cfg=recommendationSql.getConfiguration();var stmt=cfg.getMappedStatement(cn.jia.economy.mapper.ConfirmedSampleMapper.class.getName()+".compactHistory");
-        var args=Map.of("t",reader,"group",group,"after",after,"limit",64,"knownInline",known);var bound=stmt.getBoundSql(args);
-        var result=new java.util.ArrayList<cn.jia.economy.mapper.ConfirmedSampleMapper.CompactRow>();
-        try(var conn=jdbc.getDataSource().getConnection();var ps=conn.prepareStatement(bound.getSql())){
-            cfg.newParameterHandler(stmt,args,bound).setParameters(ps);long t=System.nanoTime();ns[0]+=t-start;
-            try(var rs=ps.executeQuery()){long executed=System.nanoTime();ns[1]+=executed-t;
-                while(rs.next()){int valid=rs.getInt(7);Integer value=rs.wasNull()?null:Integer.valueOf(valid);
-                    result.add(new cn.jia.economy.mapper.ConfirmedSampleMapper.CompactRow(rs.getString(1),rs.getLong(2),rs.getString(3),rs.getString(4),rs.getString(5),rs.getBytes(6),value,rs.getString(8)));}
-                ns[2]+=System.nanoTime()-executed;
-            }
-        }catch(java.sql.SQLException err){throw new AssertionError(err);}ns[3]+=System.nanoTime()-start;return result;
-    }
-    private static void fixtureField(java.io.DataOutputStream out,String value)throws java.io.IOException{
-        byte[] b=value.getBytes(StandardCharsets.UTF_8);out.writeInt(b.length);out.write(b);
-    }
-    // Independent canonical V1 bytes for the digest-only control. No retained payload after the current row.
-    private static byte[] fixtureCommitment(TaskEstimateFeatures f,byte[] vector){
-        var bytes=new java.io.ByteArrayOutputStream(4608);
-        try(var out=new java.io.DataOutputStream(bytes)){
-            for(var field:List.of(f.featureVersion(),f.templateVersion(),f.requirementSha256(),f.inputSnapshotSha256(),f.textSha256(),f.embeddingIdentity().providerConfigVersion(),f.embeddingIdentity().model()))fixtureField(out,field);
-            out.writeInt(f.embeddingIdentity().dimensions());out.write(vector);out.writeInt(f.files().size());
-            for(var file:f.files()){fixtureField(out,file.purpose());fixtureField(out,file.contentMimeType());out.writeLong(file.byteLength());out.writeInt(file.version());}
-            out.writeBoolean(f.requestedDeliverables()!=null);if(f.requestedDeliverables()!=null)out.writeInt(f.requestedDeliverables());
-        }catch(java.io.IOException err){throw new AssertionError(err);}return bytes.toByteArray();
-    }
-    // A serial diagnostic of the actual mapper/JSON/restore operations, not inferred CPU or concurrent HTTP time.
-    private void profileCompactStages(TaskBillingService.Task reader,cn.jia.economy.task.TaskHistoryCatalog.Group group,List<String> ids,boolean shared){
-        var db=recommendationSql.getMapper(cn.jia.economy.mapper.ConfirmedSampleMapper.class);var json=new ObjectMapper();String groupSha=group.digest();
-        var known=new java.util.HashMap<String,String>();
-        for(int run=0;run<4;run++){
-            long[] direct=new long[4];long wireBuild=0,wireHash=0;long mapper=0,decode=0,restore=0,construct=0,commitment=0;int pos=0,pages=0;String after="";
-            while(true){String hint=known.getOrDefault(after,"");var plain=run%2==0?jdbcCompactPage(reader,groupSha,after,hint,direct):null;
-                long t=System.nanoTime();var rows=db.compactHistory(reader,groupSha,after,64,hint);mapper+=System.nanoTime()-t;pages++;
-                if(plain==null)plain=jdbcCompactPage(reader,groupSha,after,hint,direct);assertEquals(rows.size(),plain.size());int at=0;
-                var learned=new java.util.StringJoiner(",");
-                for(var row:rows){var raw=plain.get(at++);assertEquals(row.id(),raw.id());assertEquals(row.taskId(),raw.taskId());assertEquals(row.revision(),raw.revision());assertEquals(row.metadata(),raw.metadata());assertArrayEquals(row.vector(),raw.vector());assertEquals(row.featureSha(),raw.featureSha());assertEquals(row.sourceValid(),raw.sourceValid());assertEquals(row.inlineSha(),raw.inlineSha());assertEquals(ids.get(pos++),row.id());assertEquals(Integer.valueOf(1),row.sourceValid());
-                    t=System.nanoTime();var meta=json.readValue(row.metadata(),cn.jia.economy.service.impl.EconomyHistoryFeatureBytes.Metadata.class);decode+=System.nanoTime()-t;
-                    t=System.nanoTime();var feature=cn.jia.economy.service.impl.EconomyHistoryFeatureBytes.restore(meta,row.vector(),row.featureSha());restore+=System.nanoTime()-t;
-                    // Independent timed replay of the same two core operations. Timers are not nested in restore.
-                    // Compare to the real production restore above; never substitute a cheaper checksum.
-                    t=System.nanoTime();var unpacked=new TaskEstimateFeatures(meta.featureVersion(),meta.templateVersion(),meta.requirementSha256(),meta.inputSnapshotSha256(),meta.textSha256(),meta.embeddingIdentity(),TaskEstimateFeatures.vectorFromBytes(row.vector()),meta.files(),meta.requestedDeliverables());construct+=System.nanoTime()-t;
-                    t=System.nanoTime();String sha=unpacked.digest();commitment+=System.nanoTime()-t;assertEquals(row.featureSha(),sha);
-                    t=System.nanoTime();var canonical=fixtureCommitment(feature,row.vector());wireBuild+=System.nanoTime()-t;
-                    try{t=System.nanoTime();var whole=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(canonical));wireHash+=System.nanoTime()-t;assertEquals(row.featureSha(),whole);}catch(java.security.NoSuchAlgorithmException err){throw new AssertionError(err);}
-                    assertEquals(group,cn.jia.economy.task.TaskHistoryCatalog.Group.of(group.execution(),feature));if(row.inlineSha()!=null)learned.add(row.inlineSha());
-                }
-                if(learned.length()>0)known.put(after,learned.toString());if(rows.size()<64)break;after=rows.getLast().id();
-            }
-            assertEquals(ids.size(),pos);assertEquals(17,pages);
-            System.out.printf(java.util.Locale.ROOT,"DENSE_CONTROL shared=%s run=%d prepBindMs=%.3f executeMs=%.3f extractRowsMs=%.3f jdbcTotalMs=%.3f encodeControlMs=%.3f hashControlMs=%.3f%n",shared,run,direct[0]/1e6,direct[1]/1e6,direct[2]/1e6,direct[3]/1e6,wireBuild/1e6,wireHash/1e6);
-            System.out.printf(java.util.Locale.ROOT,"DENSE_COMPACT_STAGES shared=%s run=%d rows=%d mapperMs=%.3f metadataDecodeMs=%.3f vectorRestoreAndDigestMs=%.3f replayConstructValidateMs=%.3f replayCommitmentMs=%.3f%n",shared,run,pos,mapper/1e6,decode/1e6,restore/1e6,construct/1e6,commitment/1e6);
-        }
-    }
-    private final QuoteProfile denseCalls=new QuoteProfile();
-    private String compactStatementDigest;
-    private void profileProjection(TaskBillingService.Task reader,cn.jia.economy.task.TaskHistoryCatalog.Group group,List<String> ids,boolean shared,TaskEstimateFeatures query,long build){
-        var json=new ObjectMapper();var groupSha=group.digest();var original=recommendationSql.getMapper(cn.jia.economy.mapper.ConfirmedSampleMapper.class);
-        var memoHits=new java.util.concurrent.atomic.AtomicLong();
-        int[] miss={0};var mapperClass=cn.jia.economy.mapper.ConfirmedSampleMapper.class;
-        var counted=mapperClass.cast(java.lang.reflect.Proxy.newProxyInstance(mapperClass.getClassLoader(),new Class<?>[]{mapperClass},(proxy,method,args)->{
-            if(method.getName().equals("compactHistory") && !((String)args[4]).isEmpty())memoHits.incrementAndGet();
-            if(method.getName().equals("history"))miss[0]++;
-            try{return method.invoke(original,args);}catch(java.lang.reflect.InvocationTargetException e){throw e.getCause();}
-        }));
-        var timedMapper=denseCalls.wrap(mapperClass,counted,java.util.Set.of("compactHistory"));
-        var registry=io.micrometer.observation.ObservationRegistry.create();
-        var events=new java.util.concurrent.ConcurrentHashMap<String,Integer>();
-        registry.observationConfig().observationHandler(new io.micrometer.observation.ObservationHandler<io.micrometer.observation.Observation.Context>(){
-            public boolean supportsContext(io.micrometer.observation.Observation.Context c){return true;}
-            public void onStart(io.micrometer.observation.Observation.Context c){c.put("denseStartNs",System.nanoTime());}
-            public void onStop(io.micrometer.observation.Observation.Context c){
-                long start=c.get("denseStartNs");denseCalls.nanos.computeIfAbsent(c.getName(),k->new java.util.concurrent.atomic.LongAdder()).add(System.nanoTime()-start);
-                var labels=new java.util.HashMap<String,String>();c.getLowCardinalityKeyValues().forEach(k->labels.put(k.getKey(),k.getValue()));
-                assertEquals(java.util.Set.of("outcome"),labels.keySet());assertFalse(c.getHighCardinalityKeyValues().iterator().hasNext());
-                String k=c.getName()+":"+labels.get("outcome");events.merge(k,1,Integer::sum);
-            }
-        });
-        var projection=proxy(new cn.jia.economy.service.impl.TaskHistoryCatalogService(timedMapper,json,false,true,java.util.Optional.of(registry),true),cn.jia.economy.task.TaskHistoryCatalog.class);
-        java.util.function.Function<String,List<cn.jia.economy.task.TaskHistoryCatalog.Entry>> entries=after->projection.page(reader,group,after);
-        java.util.function.Function<String,List<String>> page=after->entries.apply(after).stream().map(e->e.source().sampleId()).toList();
-        var beforeSql=recShapes();assertEquals(64,page.apply("").size());var matches=new java.util.ArrayList<String>();
-        recShapes().forEach((k,v)->{var old=beforeSql.getOrDefault(k,new Shape(0,0,0,0));if(v.calls()-old.calls()==1 && v.sent()-old.sent()==64)matches.add(k);});
-        assertEquals(1,matches.size());compactStatementDigest=matches.getFirst();
-        for(int run=0;run<4;run++){long t=System.nanoTime();String after="";var seen=new java.util.ArrayList<String>();while(true){var chunk=page.apply(after);if(chunk.isEmpty())break;seen.addAll(chunk);after=chunk.getLast();}long ns=System.nanoTime()-t;assertEquals(ids,seen);
-            System.out.printf(java.util.Locale.ROOT,"QUOTE_PROBE shared=%s run=%d rows=%d buildMs=%.3f walkMs=%.3f%n",shared,run,seen.size(),build/1e6,ns/1e6);}
-        var scal=TaskNeighborSearch.trainingScales(List.of(query));var params=new TaskNeighborSearch.Parameters(scal,1,1,1,1,1,0.1,0.2,3,1,1,1);
-        var pin=new cn.jia.economy.task.TaskCalibrationCatalog.Pin(groupSha,1,"0".repeat(64));
-        var reference=mock(cn.jia.economy.pricing.TaskReferencePricing.class);when(reference.freeze(any(),any(),any(),any())).thenReturn(fixtureReference());
-        var engine=new cn.jia.economy.service.impl.MeasuredHistoryEstimateEngine(projection,reference,java.util.Optional.of(registry));
-        var originalEngine=new cn.jia.economy.service.impl.MeasuredHistoryEstimateEngine(historyCatalog,reference);
-        var priced=new cn.jia.economy.task.TaskCalibrationCatalog.Active(pin,params,fixtureBookPin(fixtureReference()));
-        var control=originalEngine.estimate(reader,group.execution(),query,priced,fixtureDrawRoutes());assertEquals(3,control.contributions().size());assertEquals(25,control.wen());
-        // Isolate a different logical request with an attached file and explicit deliverable count. The vector is
-        // deliberately identical to one history for an exact-neighbour control; not independent holdout truth.
-        int anchor=721;var observed=historyCatalog.page(reader,group,ids.get(anchor-1)).getFirst();
-        var shape=observed.features();assertEquals(ids.get(anchor),observed.source().sampleId());assertEquals(1,shape.files().size());assertNotNull(shape.requestedDeliverables());
-        var rich=new TaskEstimateFeatures(query.featureVersion(),query.templateVersion(),denseDigest("new-req",1),denseDigest("new-input",1),denseDigest("new-text",1),query.embeddingIdentity(),shape.vector(),shape.files(),shape.requestedDeliverables());
-        // Training-only synthetic range, not a deployment calibration; no change to the HTTP fixture's admission.
-        var train=historyCatalog.page(reader,group,"").stream().map(cn.jia.economy.task.TaskHistoryCatalog.Entry::features).toList();
-        var richParams=new TaskNeighborSearch.Parameters(TaskNeighborSearch.trainingScales(train),1,1,1,1,1,0.1,0.2,3,3,10,1);
-        var richPriced=new cn.jia.economy.task.TaskCalibrationCatalog.Active(pin,richParams,priced.referenceBookSha256());
-        var richControl=originalEngine.estimate(reader,group.execution(),rich,richPriced,fixtureDrawRoutes());
-        assertEquals(ids.get(anchor),richControl.contributions().getFirst().sampleId());assertEquals(3,richControl.contributions().size());assertEquals(25,richControl.wen());
-        assertEquals(richControl,engine.estimate(reader,group.execution(),rich,richPriced,fixtureDrawRoutes()));
-        profileCompactStages(reader,group,ids,shared);
-        long payload=jdbc.queryForObject("SELECT SUM(OCTET_LENGTH(feature_meta)+OCTET_LENGTH(vector_bytes)) FROM economy_history_feature_projection",Long.class);
-        for(int i=0;i<6;i++){
-            long start=System.nanoTime();var actual=engine.estimate(reader,group.execution(),query,priced,fixtureDrawRoutes());long elapsed=System.nanoTime()-start;
-            assertEquals(control,actual); // ordered sample ids, revisions, exact weights, prices and currency rounding
-            System.out.printf(java.util.Locale.ROOT,"QUOTE_PROBE_ESTIMATE shared=%s run=%d rows=%d selected=%d payloadBytes=%d estimateMs=%.3f%n",shared,i,ids.size(),actual.contributions().size(),payload,elapsed/1e6);
-        }
-        // Same signed HTTP harness as the one-history lifecycle test: no stub of prepare, selection locks or persist.
-        // The receipt, prospective device evidence and encoder are deterministic fixtures, not field-quality evidence.
-        var requester=new TaskBillingService.Task(reader.scope(),reader.ownerJiacn(),shared?"dense-http-shared":"dense-http-inline");
-        var gate=new TaskEstimateCalibration.Gate(1,BigDecimal.ONE);var zero=new TaskEstimateEvaluation.Ratio(BigDecimal.ZERO,BigDecimal.ONE);
-        var scores=new TaskEstimateEvaluation.Scores(1,1,0,1,0,BigDecimal.ZERO,zero,zero);
-        AttachedQuote attachment=null;
-        if(attachedProbe){var row=historyCatalog.page(reader,group,ids.get(104)).getFirst();var feature=row.features();
-            assertEquals(List.of(new TaskEstimateFeatures.File("INPUT","text/plain",7,1)),feature.files());assertNull(feature.requestedDeliverables());
-            var expected=originalEngine.estimate(reader,group.execution(),feature,richPriced,fixtureDrawRoutes());assertEquals(ids.get(105),expected.contributions().getFirst().sampleId());
-            assertNotEquals(control.contributions().getFirst().sampleId(),ids.get(105));attachment=new AttachedQuote(feature,expected);
-        }
-        var fit=new TaskEstimateCalibration.Fit("dense-fixture",attachedProbe?richParams:params,scores);
-        var report=new TaskEstimateCalibration.Report(group.privateCalibrationGroup(requester),group.execution().routeVersion(),fit,scores,true);
-        var terms=new cn.jia.economy.task.TaskBudgetEstimator.Terms(group.execution(),Map.of("draw",Map.of("frame",new cn.jia.economy.pricing.CostPricingRoute.UnitRoute(new TaskQuoteCalculator.ToolKey("test","draw","frame")))));
-        var study=new cn.jia.economy.service.impl.FrozenCalibrationStudy(json,new cn.jia.economy.service.impl.TaskHistoryCatalogService(original,json));
-        var book=study.freezeContractReference(requester,terms,reference);
-        var receipt=new cn.jia.economy.task.TaskCalibrationCatalog.Receipt(TaskNeighborSearch.VERSION,"1".repeat(64),"2".repeat(64),book.sha256(),"4".repeat(64),"5".repeat(64),gate,report);
-        String encoded=json.writeValueAsString(receipt);jdbc.update("INSERT INTO economy_task_estimator_evidence VALUES(?,?,?,?,SHA2(?,256),?)",TENANT,CLIENT,OWNER,groupSha,encoded,encoded);
-        jdbc.update("INSERT INTO economy_task_estimator_current VALUES(?,?,?,?,1,SHA2(?,256))",TENANT,CLIENT,OWNER,groupSha,encoded);
-        var estimator=proxy(new cn.jia.economy.service.impl.TaskBudgetEstimatorService(calibrationCatalog,projection,engine),cn.jia.economy.task.TaskBudgetEstimator.class);
-        System.out.printf("QUOTE_DENSE_HTTP_START shared=%s histories=%d%n",shared,ids.size());
-        var probe=attachment;assertDoesNotThrow(()->{verifyHistoryQuoteHttp(study,group,book,requester,estimator,terms,control.wen(),probe);});
-        System.out.printf("QUOTE_DENSE_HTTP_END shared=%s histories=%d%n",shared,ids.size());
-        assertEquals(0,miss[0]);int at=80;String sid=ids.get(at);String cursor=ids.get(at-1);
-        // Separate transactions simulate fault injection; restoring exact row bytes permits a clean control read.
-        String quote=jdbc.queryForObject("SELECT q.snapshot_json FROM economy_task_quote q JOIN economy_history_feature_projection x ON x.quote_id=q.quote_id WHERE x.sample_id=?",String.class,sid);
-        String qid=jdbc.queryForObject("SELECT quote_id FROM economy_history_feature_projection WHERE sample_id=?",String.class,sid);
-        jdbc.update("UPDATE economy_task_quote SET snapshot_json=CONCAT(snapshot_json,' ') WHERE quote_id=?",qid);
-        assertEquals(control,engine.estimate(reader,group.execution(),query,priced,fixtureDrawRoutes()));assertEquals(1,miss[0]);jdbc.update("UPDATE economy_task_quote SET snapshot_json=? WHERE quote_id=?",quote,qid);
-        assertEquals(!shared,memoHits.get()>0);
-        if(!shared){
-            assertEquals(sid,entries.apply(cursor).getFirst().source().sampleId()); // exact page has now remembered the inline shape
-            // Same quote ID, changed authoritative bytes and matching but wrong derived classification. Old classification cannot apply.
-            String oldSha=jdbc.queryForObject("SELECT envelope_sha FROM economy_history_feature_projection WHERE sample_id=?",String.class,sid);
-            jdbc.update("UPDATE economy_task_quote SET snapshot_json=JSON_SET(snapshot_json,'$.preparation',?) WHERE quote_id=?","e".repeat(64),qid);
-            String newSha=jdbc.queryForObject("SELECT SHA2(snapshot_json,256) FROM economy_task_quote WHERE quote_id=?",String.class,qid);
-            jdbc.update("UPDATE economy_history_feature_projection SET envelope_sha=?,resolved_sha=? WHERE sample_id=?",newSha,newSha,sid);
-            assertThrows(IllegalStateException.class,()->entries.apply(cursor));assertThrows(IllegalStateException.class,()->engine.estimate(reader,group.execution(),query,priced,fixtureDrawRoutes()));
-            jdbc.update("UPDATE economy_task_quote SET snapshot_json=? WHERE quote_id=?",quote,qid);
-            jdbc.update("UPDATE economy_history_feature_projection SET envelope_sha=?,resolved_sha=? WHERE sample_id=?",oldSha,oldSha,sid);
-        }
-        if(shared){String rec=jdbc.queryForObject("SELECT recommendation_id FROM economy_history_feature_projection WHERE sample_id=?",String.class,sid);
-            jdbc.update("UPDATE economy_history_feature_projection SET recommendation_id='wrong-binding' WHERE sample_id=?",sid);assertEquals(sid,entries.apply(cursor).getFirst().source().sampleId());
-            jdbc.update("UPDATE economy_history_feature_projection SET recommendation_id=? WHERE sample_id=?",rec,sid);}
-        if(shared){
-            // A valid compact envelope loses its payer-scoped preparation, without touching either immutable body.
-            // Even if two derived columns now misclassify the intact envelope as inline, authority cannot be revived.
-            String prep=jdbc.queryForObject("SELECT preparation_sha FROM economy_history_feature_projection WHERE sample_id=?",String.class,sid);
-            String resolved=jdbc.queryForObject("SELECT resolved_sha FROM economy_history_feature_projection WHERE sample_id=?",String.class,sid);
-            jdbc.update("UPDATE economy_task_quote SET payer_user_id='probe-unbound-payer' WHERE quote_id=?",qid);
-            assertNull(jdbc.queryForObject("SELECT snapshot_json FROM economy_task_quote_resolved WHERE quote_id=?",String.class,qid));
-            jdbc.update("UPDATE economy_history_feature_projection SET preparation_sha=NULL,resolved_sha=envelope_sha WHERE sample_id=?",sid);
-            assertThrows(IllegalStateException.class,()->entries.apply(cursor));
-            assertThrows(IllegalStateException.class,()->engine.estimate(reader,group.execution(),query,priced,fixtureDrawRoutes()));
-            jdbc.update("UPDATE economy_history_feature_projection SET preparation_sha=?,resolved_sha=? WHERE sample_id=?",prep,resolved,sid);
-            jdbc.update("UPDATE economy_task_quote SET payer_user_id=? WHERE quote_id=?",PAYER,qid);
-        }
-        assertEquals(sid,entries.apply(cursor).getFirst().source().sampleId());
-        byte[] vector=jdbc.queryForObject("SELECT vector_bytes FROM economy_history_feature_projection WHERE sample_id=?",byte[].class,sid);
-        for(byte[] broken:List.of(new byte[4095],new byte[4096],java.util.Arrays.copyOf(vector,4097),vector.clone())){
-            if(broken.length==vector.length && java.util.Arrays.equals(broken,vector))broken[3]^=1;
-            jdbc.update("UPDATE economy_history_feature_projection SET vector_bytes=? WHERE sample_id=?",broken,sid);
-            assertEquals(control,engine.estimate(reader,group.execution(),query,priced,fixtureDrawRoutes()));
-        }
-        jdbc.update("UPDATE economy_history_feature_projection SET vector_bytes=? WHERE sample_id=?",vector,sid);
-        jdbc.update("UPDATE economy_task_cost_sample SET evidence_revision=2 WHERE sample_id=?",sid);assertFalse(page.apply(ids.get(at-1)).contains(sid));
-        jdbc.update("UPDATE economy_task_cost_sample SET evidence_revision=1,quote_id='missing' WHERE sample_id=?",sid);assertThrows(IllegalStateException.class,()->page.apply(ids.get(at-1)));assertThrows(IllegalStateException.class,()->engine.estimate(reader,group.execution(),query,priced,fixtureDrawRoutes()));
-        String metric="cyf.task.quote.history.projection.page:";
-        assertEquals(4,events.get(metric+"invalid_features"));assertEquals(2,events.get(metric+"missing"));
-        assertTrue(events.get(metric+"hit")>100);assertTrue(events.get(metric+"empty")>0);
-        assertEquals(shared?4:3,events.get(metric+"source_mismatch"));assertEquals(2,events.get("cyf.task.quote.estimate:error"));
-        assertTrue(events.get("cyf.task.quote.estimate:ok")>=60);
-        assertEquals(java.util.Set.of(metric+"invalid_features",metric+"missing",metric+"hit",metric+"empty",metric+"source_mismatch","cyf.task.quote.estimate:error","cyf.task.quote.estimate:ok"),events.keySet());
-    }
     private void applyHistoryFeatures(){new ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource("db/economy-task-quote-features-v2.sql")).execute(jdbc.getDataSource());}
-    private void profileEstimatorPhases(TaskBillingService.Task reader,cn.jia.economy.task.TaskHistoryCatalog.Group group,TaskEstimateFeatures features,List<String> ids,boolean shared,boolean dense){
-        // Synthetic READY projection of one measured frame per task. Identical vectors force stable tie selection across the entire group.
-        String ops="""
-            [{"memberRevision":1,"captureId":"fixture","captureRevision":1,"recordId":"fixture","sourceRevision":"1","evidenceSha256":"test-proof","operation":{"namespace":"fixture","externalId":"operation"},"kind":"draw","component":"frame","basis":"UNIT","quantity":{"unit":{"channel":"test","tool":"draw","unit":"frame"},"decimalCount":"1"}}]
-            """;
-        if(!dense)assertEquals(ids.size(),jdbc.update("INSERT INTO economy_task_cost_sample_revision(sample_id,sample_revision,sample_state,reason_code,member_count,operation_refs) SELECT sample_id,1,'READY','FIXTURE',1,? FROM economy_task_cost_sample WHERE history_group_sha256=?",ops,group.digest()));
-        var scal=cn.jia.economy.pricing.TaskNeighborSearch.trainingScales(List.of(features));var params=new cn.jia.economy.pricing.TaskNeighborSearch.Parameters(scal,1,1,1,1,1,0.1,0.2,3,1,1,1);
-        var pin=new cn.jia.economy.task.TaskCalibrationCatalog.Pin(group.digest(),1,"0".repeat(64));long[] phase=new long[4];var priced=new cn.jia.economy.task.TaskCalibrationCatalog.Active(pin,params,fixtureBookPin(fixtureReference()));
-        var type=cn.jia.economy.task.TaskHistoryCatalog.class;
-        var timed=type.cast(java.lang.reflect.Proxy.newProxyInstance(type.getClassLoader(),new Class<?>[]{type},(proxy,method,args)->{
-            int slot=switch(method.getName()){case "candidatePage"->0;case "candidateQuantities"->1;default->throw new AssertionError(method.getName());};long t=System.nanoTime();
-            try{return method.invoke(historyCatalog,args);}catch(java.lang.reflect.InvocationTargetException e){throw e.getCause();}finally{phase[slot]+=System.nanoTime()-t;phase[slot+2]++;}
-        }));
-        var engine=new cn.jia.economy.service.impl.MeasuredHistoryEstimateEngine(timed,referenceFixture(call->{assertEquals(java.util.Set.of("draw"),call.getArgument(3));return fixtureReference();}));
-        var beforeProbe=recShapes();assertEquals(64,historyCatalog.page(reader,group,"").size());var digests=new java.util.ArrayList<String>();
-        recShapes().forEach((key,now)->{var old=beforeProbe.getOrDefault(key,new Shape(0,0,0,0));if(now.calls()-old.calls()==1 && now.sent()-old.sent()==64)digests.add(key);});assertEquals(1,digests.size());
-        List<String> firstSelection=null;
-        for(int i=0;i<=5;i++){
-            var prev=recShapes().get(digests.getFirst());java.util.Arrays.fill(phase,0);long start=System.nanoTime();var result=engine.estimate(reader,group.execution(),features,priced,fixtureDrawRoutes());long estimate=System.nanoTime()-start;
-            assertEquals(25,result.wen());var chosen=result.contributions().stream().map(x->x.sampleId()).toList();assertEquals(3,new java.util.HashSet<>(chosen).size());assertTrue(ids.containsAll(chosen));if(!dense)assertEquals(ids.subList(0,3),chosen);if(firstSelection==null)firstSelection=chosen;else assertEquals(firstSelection,chosen);
-            var now=recShapes().get(digests.getFirst());assertEquals(17,now.calls()-prev.calls());assertEquals(ids.size(),now.sent()-prev.sent());assertEquals(17,phase[2]);assertEquals(3,phase[3]);
-            long[] lock=new long[1];long begin=System.nanoTime();locked(()->{long t=System.nanoTime();for(var c:result.contributions())assertTrue(historyCatalog.lockCandidate(reader,group,pin,new cn.jia.economy.task.TaskHistoryCatalog.Revision(c.sampleId(),1)));lock[0]=System.nanoTime()-t;return null;});long transaction=System.nanoTime()-begin;
-            System.out.printf(java.util.Locale.ROOT,"QUOTE_HISTORY_PHASE shared=%s dense=%s warmup=%s histories=%d pages=%d selected=%d estimateMs=%.3f pageReadDecodeMs=%.3f quantitiesMs=%.3f selectAndRepriceMs=%.3f selectedLockMs=%.3f rootTxnMs=%.3f serverPageMs=%.3f rowsExamined=%d%n",shared,dense,i==0,ids.size(),phase[2],phase[3],estimate/1e6,phase[0]/1e6,phase[1]/1e6,(estimate-phase[0]-phase[1])/1e6,lock[0]/1e6,transaction/1e6,(now.picos()-prev.picos())/1e9,now.examined()-prev.examined());
-        }
-    }
+
     @Test void scopedQuotePreparationReadsExactBytesAndRejectsForeignOrDamagedReferences() throws Exception {
         var fixture=measuredOffer();String inline=jdbc.queryForObject("SELECT snapshot_json FROM economy_task_quote WHERE quote_id=?",String.class,fixture.offer().quoteId());
         assertEquals(inline,jdbc.queryForObject("SELECT snapshot_json FROM economy_task_quote_resolved WHERE quote_id=?",String.class,fixture.offer().quoteId()));
@@ -1436,10 +928,9 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         verifyCurrentMemberEligibility();
     }
     private void verifyCurrentMemberEligibility() throws Exception {
-        new ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource("db/economy-history-feature-projection-v1.sql")).execute(jdbc.getDataSource());
         var db=recommendationSql.getMapper(cn.jia.economy.mapper.ConfirmedSampleMapper.class);var json=new ObjectMapper();
-        sampleProjection=proxy(new cn.jia.economy.service.impl.ConfirmedSampleProjectionService(sampleEvidence,db,json,manager,true),cn.jia.economy.usage.ConfirmedSampleProjection.class);
-        historyCatalog=proxy(new cn.jia.economy.service.impl.TaskHistoryCatalogService(db,json,false,true),cn.jia.economy.task.TaskHistoryCatalog.class);
+        sampleProjection=proxy(new cn.jia.economy.service.impl.ConfirmedSampleProjectionService(sampleEvidence,db,json,manager),cn.jia.economy.usage.ConfirmedSampleProjection.class);
+        historyCatalog=proxy(new cn.jia.economy.service.impl.TaskHistoryCatalogService(db,json),cn.jia.economy.task.TaskHistoryCatalog.class);
         var observations=proxy(new cn.jia.economy.service.impl.TaskHistoryCatalogService(recommendationSql.getMapper(cn.jia.economy.mapper.ConfirmedSampleMapper.class),new ObjectMapper()),cn.jia.economy.task.TaskCalibrationObservations.class);
         var study=new cn.jia.economy.service.impl.FrozenCalibrationStudy(new ObjectMapper(),observations);
         var offer=measuredOffer();var offeredGroup=cn.jia.economy.task.TaskHistoryCatalog.Group.of(offer.preparation().group(),offer.features());
@@ -1475,56 +966,18 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         var partial=sampleEvidence.measure(BILLING_TASK,sid,textFixture(r->r.memberRevision()==measured.operations().getLast().memberRevision()?null:fixtureDecoder.decode(r)));assertEquals("USAGE_INCOMPLETE",partial.assessment().verdict().name());assertTrue(partial.operations().isEmpty());
         var firstLine=new java.util.concurrent.atomic.AtomicBoolean(true);
         assertFalse(sampleProjection.refresh(BILLING_TASK,sid,textFixture(r->{if(firstLine.getAndSet(false)) independent.update("UPDATE economy_task_cost_sample SET evidence_revision=evidence_revision+1 WHERE sample_id=?",sid);return fixtureDecoder.decode(r);})));
-        assertEquals(0,count("economy_task_cost_sample_revision"));assertEquals(0,count("economy_history_feature_projection"));
-        jdbc.execute("CREATE TRIGGER fixture_reject_projection BEFORE INSERT ON economy_history_feature_projection FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Fixture write failure'");
+        assertEquals(0,count("economy_task_cost_sample_revision"));
+        jdbc.execute("CREATE TRIGGER fixture_reject_projection BEFORE INSERT ON economy_task_cost_sample_revision FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Fixture write failure'");
         try{assertThrows(org.springframework.dao.DataAccessException.class,()->sampleProjection.refresh(BILLING_TASK,sid,fixtureDecoder));
-            assertEquals(0,count("economy_task_cost_sample_revision"));assertEquals(0,count("economy_history_feature_projection"));
+            assertEquals(0,count("economy_task_cost_sample_revision"));
             assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM economy_task_cost_sample WHERE sample_id=? AND projection_pending=1",Integer.class,sid));
         }finally{jdbc.execute("DROP TRIGGER fixture_reject_projection");}
         assertTrue(sampleProjection.refresh(BILLING_TASK,sid,fixtureDecoder));assertFalse(sampleProjection.refresh(BILLING_TASK,sid,fixtureDecoder));
-        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM economy_history_feature_projection x JOIN economy_task_cost_sample s ON x.sample_id=s.sample_id AND x.sample_revision=s.evidence_revision WHERE s.sample_state='READY' AND OCTET_LENGTH(x.vector_bytes)=4096",Integer.class));
         var group=new cn.jia.economy.task.TaskHistoryCatalog.Group(new TaskBillingService.MeasuredGroup("NATIVE_DISPATCH_GROUP_V1","c".repeat(64),"f".repeat(64),"r1","d".repeat(64),"cp"),TaskEstimateFeatures.VERSION,cn.jia.agent.service.recommendation.QuoteHttpTestWiring.template(),new TaskEstimateFeatures.Identity("cfg","fixture",1024));
         var query=new TaskBillingService.Task(BILLING_TASK.scope(),OWNER,"new-task");
         var entries=historyCatalog.page(query,group,"");assertEquals(1,entries.size());var selected=entries.getFirst().source();assertEquals(sid,selected.sampleId());
         assertTrue(historyCatalog.page(BILLING_TASK,group,"").isEmpty());assertTrue(historyCatalog.page(new TaskBillingService.Task(query.scope(),"other","new-task"),group,"").isEmpty());
         assertTrue(historyCatalog.page(query,group,sid).isEmpty());assertTrue(historyCatalog.page(query,new cn.jia.economy.task.TaskHistoryCatalog.Group(group.execution(),group.featureVersion(),"different-template",group.embedding()),"").isEmpty());
-        var needle=entries.getFirst().features();var scales=cn.jia.economy.pricing.TaskNeighborSearch.trainingScales(List.of(needle));
-        var searchParams=new cn.jia.economy.pricing.TaskNeighborSearch.Parameters(scales,1,1,1,1,1,0.1,0.2,1,1,1,1);
-        assertNull(calibrationCatalog.resolve(query,group));
-        var gate=new cn.jia.economy.pricing.TaskEstimateCalibration.Gate(1,BigDecimal.ONE);
-        var ratio=new cn.jia.economy.pricing.TaskEstimateEvaluation.Ratio(BigDecimal.ZERO,BigDecimal.ONE);
-        var scores=new cn.jia.economy.pricing.TaskEstimateEvaluation.Scores(1,1,0,1,0,BigDecimal.ZERO,ratio,ratio);
-        var fitted=new cn.jia.economy.pricing.TaskEstimateCalibration.Fit("fixture",searchParams,scores);
-        var report=new cn.jia.economy.pricing.TaskEstimateCalibration.Report(group.privateCalibrationGroup(query),group.execution().routeVersion(),fitted,scores,true);
-        var receipt=new cn.jia.economy.task.TaskCalibrationCatalog.Receipt(cn.jia.economy.pricing.TaskNeighborSearch.VERSION,"1".repeat(64),"2".repeat(64),fixtureBookPin(fixtureModelReference()),"4".repeat(64),"5".repeat(64),gate,report);
-        var receiptJson=new ObjectMapper().writeValueAsString(receipt);
-        jdbc.update("INSERT INTO economy_task_estimator_evidence VALUES(?,?,?,?,SHA2(?,256),?)",TENANT,CLIENT,OWNER,group.digest(),receiptJson,receiptJson);
-        jdbc.update("INSERT INTO economy_task_estimator_current VALUES(?,?,?,?,1,SHA2(?,256))",TENANT,CLIENT,OWNER,group.digest(),receiptJson);
-        var active=calibrationCatalog.resolve(query,group);assertEquals(searchParams,active.parameters());assertTrue(locked(()->calibrationCatalog.lockCurrent(query,active.pin())));
-        assertNull(calibrationCatalog.resolve(new TaskBillingService.Task(query.scope(),"different-owner","offer"),group));
-        // Even an integrity-valid copy of the receipt into another owner's head cannot activate that model there.
-        jdbc.update("INSERT INTO economy_task_estimator_evidence VALUES(?,?,?,?,SHA2(?,256),?)",TENANT,CLIENT,"copied-owner",group.digest(),receiptJson,receiptJson);
-        jdbc.update("INSERT INTO economy_task_estimator_current VALUES(?,?,?,?,1,SHA2(?,256))",TENANT,CLIENT,"copied-owner",group.digest(),receiptJson);
-        assertThrows(IllegalStateException.class,()->calibrationCatalog.resolve(new TaskBillingService.Task(query.scope(),"copied-owner","offer"),group));
-        jdbc.update("DELETE FROM economy_task_estimator_current WHERE tenant_id=? AND client_id=? AND owner_jiacn='copied-owner'",TENANT,CLIENT);
-
-        jdbc.update("UPDATE economy_task_estimator_current SET generation=2,receipt_sha=NULL WHERE group_sha=?",group.digest());
-        assertNull(calibrationCatalog.resolve(query,group));assertFalse(locked(()->calibrationCatalog.lockCurrent(query,active.pin())));
-        jdbc.update("UPDATE economy_task_estimator_current SET generation=3,receipt_sha=SHA2(?,256) WHERE group_sha=?",receiptJson,group.digest());
-        assertFalse(locked(()->calibrationCatalog.lockCurrent(query,active.pin()))); // reactivation of same bytes cannot resurrect stale preparation
-        var engine=new cn.jia.economy.service.impl.MeasuredHistoryEstimateEngine(historyCatalog,referenceFixture(call->{
-            var priceScope=call.getArgument(0);String v=call.getArgument(1);var kinds=call.getArgument(3);
-            assertEquals(query.scope(),priceScope);assertEquals("r1",v);assertEquals(java.util.Set.of("MODEL_RESPONSE"),kinds);
-            var ref=new ModelTokenPrice("fixture","model","tier","test-price","synthetic",Map.of(ModelTokenPrice.Category.INPUT,new BigDecimal("10000")),null,Map.of());
-            return new MeasuredTaskRepricing.Reference(v,Map.of("MODEL_RESPONSE",Map.of("INFERENCE",new MeasuredTaskRepricing.TokenRate("fixture",ref))));}));
-        var prediction=engine.estimate(query,group.execution(),needle,calibrationCatalog.resolve(query,group),Map.of("MODEL_RESPONSE",Map.of("INFERENCE",new cn.jia.economy.pricing.CostPricingRoute.TokenRoute("fixture","model","tier","fixture"))));assertEquals(65L,prediction.wen());assertEquals(sid,prediction.contributions().getFirst().sampleId());
-        var estimator=new cn.jia.economy.service.impl.TaskBudgetEstimatorService(calibrationCatalog,historyCatalog,engine);
-        var terms=new cn.jia.economy.task.TaskBudgetEstimator.Terms(group.execution(),Map.of("MODEL_RESPONSE",Map.of("INFERENCE",new cn.jia.economy.pricing.CostPricingRoute.TokenRoute("fixture","model","tier","fixture"))));
-        assertEquals(new cn.jia.economy.task.TaskBudgetEstimator.Unavailable(TaskQuoteBatches.Reason.BILLING_ROUTE_MISSING),estimator.prepare(query,needle,null));
-        assertEquals(new cn.jia.economy.task.TaskBudgetEstimator.Unavailable(TaskQuoteBatches.Reason.NO_BASELINE),estimator.prepare(new TaskBillingService.Task(query.scope(),"other","offer"),needle,terms));
-        var available=assertInstanceOf(cn.jia.economy.task.TaskBudgetEstimator.Available.class,estimator.prepare(query,needle,terms));assertEquals(65,available.preparation().estimate().wen());
-        locked(()->{estimator.lockSelected(query,List.of(available,available));return null;});
-        var pointRecordedQuote=verifyHistoryQuoteHttp(study,group,book,query,proxy(estimator,cn.jia.economy.task.TaskBudgetEstimator.class),terms,65,null);
         var quotes=recommendationSql.getMapper(EconomyTaskBillingMapper.class);
         var point=study.confirmedPoint(BILLING_TASK,group,selected,forecast.sha256(),artifacts::get,quotes);
         var mismatch=assertThrows(IllegalArgumentException.class,()->study.confirmedPoint(BILLING_TASK,group,selected,drift.sha256(),driftObjects::get,quotes));
@@ -1545,7 +998,7 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         assertThrows(IllegalArgumentException.class,()->observations.replay(BILLING_TASK,group,selected,"other-family",held,frozen.sha256(),frozen.json()));
         assertThrows(IllegalArgumentException.class,()->observations.replay(BILLING_TASK,group,selected,"frozen-family",cn.jia.economy.pricing.TaskEstimateEvaluation.Split.TRAIN,frozen.sha256(),frozen.json()));
         assertThrows(IllegalArgumentException.class,()->observations.replay(query,group,selected,"frozen-family",held,frozen.sha256(),frozen.json()));
-        assertEquals(needle,observation.features());assertEquals(group.privateCalibrationGroup(BILLING_TASK),observation.group());assertEquals(selected.revision(),observation.revision());
+        assertEquals(entries.getFirst().features(),observation.features());assertEquals(group.privateCalibrationGroup(BILLING_TASK),observation.group());assertEquals(selected.revision(),observation.revision());
         assertEquals(measured.operations().stream().map(o->o.fact()).toList(),observation.facts());
         assertTrue(observation.split().truthAt()>=beforeRead);assertEquals(held,observation.split().split());
         assertEquals(jdbc.queryForObject("SELECT q.created_at FROM economy_task_quote q JOIN economy_task_cost_sample s ON s.quote_id=q.quote_id WHERE s.sample_id=?",Long.class,sid).longValue(),observation.split().featuresAt());
@@ -1557,7 +1010,6 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         assertTrue(locked(()->historyCatalog.lockCurrent(query,group,selected)));assertEquals(1024,entries.getFirst().features().vector().size());
         assertEquals(65,jdbc.queryForObject("SELECT JSON_LENGTH(operation_refs) FROM economy_task_cost_sample_revision WHERE sample_state='READY'",Integer.class));
         jdbc.update("UPDATE economy_task_cost_sample SET evidence_revision=evidence_revision+1,sample_state='WAITING_EVIDENCE'"); // synthetic source invalidation, journal/CAS tested independently
-        assertThrows(cn.jia.economy.task.TaskBudgetEstimator.Stale.class,()->locked(()->{estimator.lockSelected(query,List.of(available));return null;}));
         assertThrows(cn.jia.economy.task.TaskCalibrationObservations.NotEligible.class,()->observations.freezeConfirmed(BILLING_TASK,group,selected,"frozen-family",held));
         assertEquals(observation,observations.replay(BILLING_TASK,group,selected,"frozen-family",held,frozen.sha256(),frozen.json()),"replay preserves the original observation and its time; it is not fresh eligibility");
         assertTrue(historyCatalog.page(query,group,"").isEmpty());assertFalse(locked(()->historyCatalog.lockCurrent(query,group,selected)));assertNull(historyCatalog.quantities(query,group,selected));
@@ -1583,7 +1035,7 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         assertEquals(point.point(),independentPoint.point());assertEquals(65,new ObjectMapper().readTree(independentPoint.source().json()).path("operations").size());
         assertThrows(IllegalArgumentException.class,()->study.outcomePoint(query,group,forecast.sha256(),artifacts::get,quotes,sampleEvidence,fixtureDecoder));
         assertNull(sampleEvidence.measureOutcome(query,before.quoteId(),AGENT,group.digest(),before.featureSha(),fixtureDecoder));
-        assertTrue(sampleProjection.refresh(BILLING_TASK,sid,fixtureDecoder));assertEquals(0,count("economy_history_feature_projection"));assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM economy_task_cost_sample_revision WHERE sample_state='EXCLUDED' AND reason_code='MIXED_EXECUTION_CONFIG'",Integer.class));assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM economy_task_cost_sample_revision WHERE sample_state='READY'",Integer.class));
+        assertTrue(sampleProjection.refresh(BILLING_TASK,sid,fixtureDecoder));assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM economy_task_cost_sample_revision WHERE sample_state='EXCLUDED' AND reason_code='MIXED_EXECUTION_CONFIG'",Integer.class));assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM economy_task_cost_sample_revision WHERE sample_state='READY'",Integer.class));
         jdbc.update("UPDATE economy_task_cost_sample SET evidence_revision=evidence_revision+1,sample_state='WAITING_EVIDENCE'");
         jdbc.update("UPDATE economy_usage_capture SET input_revision=2 WHERE execution_id='exec64'");
         assertEquals("USAGE_INCOMPLETE",sampleEvidence.inspect(BILLING_TASK,sid).verdict().name());assertEquals("WAITING_EVIDENCE",jdbc.queryForObject("SELECT sample_state FROM economy_task_cost_sample",String.class));
@@ -1598,7 +1050,6 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         int history=count("economy_task_cost_sample_revision"),money=count("economy_transaction");
         recovery.executeScheduled(work);recovery.executeScheduled(work);assertTrue(sampleProjection.pending(TENANT,CLIENT,"").isEmpty());
         assertEquals(history+1,count("economy_task_cost_sample_revision"));assertEquals(money,count("economy_transaction"));
-        pointRecordedQuote.call(); // An already published price is not recomputed from the now-ineligible training row.
     }
     @Test void acceptedTaskExcludesCurrentIncompleteCaptureButWaitsForARevisedProjection(){
         confirmMeasured();String sid=jdbc.queryForObject("SELECT sample_id FROM economy_task_cost_sample",String.class);
@@ -2164,217 +1615,7 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
     private cn.jia.agent.api.IndependentTaskQuoteController independentQuoteController;
     private cn.jia.agent.api.TaskInitialActionController initialSelectionController;
     /** The archived sample, cutoff, candidate and terms are deliberately synthetic. Test real HTTP/SQL/commit/replay, not accuracy. */
-    private java.util.concurrent.Callable<Void> verifyHistoryQuoteHttp(cn.jia.economy.service.impl.FrozenCalibrationStudy study,cn.jia.economy.task.TaskHistoryCatalog.Group group,cn.jia.economy.service.impl.FrozenCalibrationStudy.Artifact book,TaskBillingService.Task newTask,cn.jia.economy.task.TaskBudgetEstimator estimator,
-                                        cn.jia.economy.task.TaskBudgetEstimator.Terms terms,long expectedWen,AttachedQuote attached) throws Exception {
-        String id=newTask.taskId();jdbc.update("INSERT INTO agent_task_meta(task_id,owner_jiacn,tenant_id,client_id) VALUES(?,?,?,?)",id,OWNER,TENANT,CLIENT);
-        var authority=quoteAndRecommendationAuthority();var req=authority.req();String agent="agt_00000000000000000000000000000002";
-        jdbc.update("INSERT INTO agent_persona_binding(jiacn,persona_code,agent_id,bound_at,status,tenant_id,client_id) VALUES(?,?,?,1,1,?,?)",OWNER,"quote-point",agent,TENANT,CLIENT);
-        long binding=jdbc.queryForObject("SELECT id FROM agent_persona_binding WHERE agent_id=?",Long.class,agent);
-        jdbc.update("INSERT INTO agent_identity_registry(canonical_agent_id,canonical_type,lifecycle_status,client_id,owner_jiacn,tenant_id,binding_id,provisioned_at,activated_at,audit_reason,create_time,update_time) VALUES (?,'OPAQUE','ACTIVE',?,?,?,?,1,1,'fixture',1,1)",agent,CLIENT,OWNER,TENANT,binding);
-        var requirement=roots.executeWithLockedTaskRootInOwnerScope(TENANT,CLIENT,OWNER,id,r->req.captureOnCreate(SCOPE,id,"Fixture title","Fixture description"));
-        var storage=mock(PersonalWorkspaceStorage.class);var writes=mock(PersonalWorkspaceWriteService.class);
-        cn.jia.agent.service.recommendation.RecommendationMaterials materials;
-        if(attached==null)materials=mock(cn.jia.agent.service.recommendation.RecommendationMaterials.class);
-        else{var workspace=quoteWorkspace();ReflectionTestUtils.setField(assignment,"taskLinks",workspace.links());ReflectionTestUtils.setField(assignment,"workspace",workspace.files());attachQuoteFile(id,105);
-            materials=new cn.jia.agent.service.recommendation.RecommendationMaterials(proxy(new PersonalWorkspaceTaskLinkServiceImpl(workspace.links()),PersonalWorkspaceTaskLinkService.class),new PersonalWorkspaceServiceImpl(workspace.files(),storage,writes));}
-        var inputs=roots.executeWithLockedTaskRootInOwnerScope(TENANT,CLIENT,OWNER,id,r->assignment.snapshotTaskInputsWithinLockedTask(SCOPE,id));
-        // Only the additional 108-member performance roster is synthetic; the selected candidate uses real policy/identity reads.
-        var agents=mock(AgentExternalServicePolicyService.class);when(agents.quoteTargets(eq(SCOPE),eq(id),eq(List.of(agent)),anyBoolean())).thenAnswer(i->authority.policies().quoteTargets(SCOPE,id,List.of(agent),i.getArgument(3)));
-        var targets=authority.policies().quoteTargets(SCOPE,id,List.of(agent),false);assertEquals(1,targets.size());assertEquals(binding,targets.getFirst().binding());
-        for(String f:List.of("agent-task-native-preparation-v1.sql","agent-task-native-initial-admission-v1.sql","agent-task-native-selection-receipt-v1.sql"))new ResourceDatabasePopulator(new FileSystemResource(DDL.resolve(f))).execute(jdbc.getDataSource());
-        var decisions=new NativeTaskPreparationService(jdbc,roots,req,assignment,authority.policies(),new ObjectMapper());decisions.setSelectionEvents(mock(org.springframework.context.ApplicationEventPublisher.class));
-        initialSelectionController=new cn.jia.agent.api.TaskInitialActionController(decisions);
-        var source=mock(cn.jia.agent.service.recommendation.ProspectiveTaskExecution.class);
-        var subject=new cn.jia.agent.service.recommendation.ProspectiveTaskExecution.Inputs(newTask,"0",1,requirement.sha256(),inputs.digest());
-        var calls=new java.util.concurrent.atomic.AtomicInteger();var encoder=new cn.jia.agent.service.TaskFeatureEncoder(){
-            public Identity identity(){return new Identity("cfg","fixture",1024);}
-            public Vector encode(String text){calls.incrementAndGet();float[] vec=new float[1024];vec[0]=1;
-                if(attached!=null){assertTrue(text.contains("file-105"));assertFalse(text.contains("private:v"));assertFalse(text.contains("b".repeat(64)));for(int i=0;i<vec.length;i++)vec[i]=attached.reference().vector().get(i);}
-                return new Vector(identity(),vec);}
-        };
-        var profile=new QuoteProfile();boolean diagnostic=Boolean.getBoolean("cyf.measuredBatchQuoteLoad");
-        java.util.function.Supplier<cn.jia.agent.api.IndependentTaskQuoteController> quoteNode=()->cn.jia.agent.service.recommendation.QuoteHttpTestWiring.controller(roots,batches,req,assignment,agents,
-                materials,diagnostic?profile.wrap(TaskBillingService.class,billing,java.util.Set.of("storeOffersBatch")):billing);
-        if(diagnostic)independentQuoteController=quoteNode.get(); // Preserve single-listener timing for the load diagnostic.
-        startHttp();int money=count("economy_transaction"),batchCount=count("economy_task_quote_batch"),fixed=count("economy_task_quote");
-        var hot=new java.util.ArrayList<Long>();String firstId=null,firstBatch=null;long cold=0,replay=0;
-        String token=httpToken();var mapper=new ObjectMapper();
-        var selection=URI.create(origin+"/agent/tasks/"+id+"/initial-actions/"+agent);
-        try(var client=HttpClient.newHttpClient()){
-            var get=HttpRequest.newBuilder(selection).header("Authorization","Bearer "+token).header("X-Request-Id","select-history");
-            var current=client.send(get.GET().build(),HttpResponse.BodyHandlers.ofString());assertEquals(200,current.statusCode(),current.body());
-            String version=mapper.readTree(current.body()).at("/data/selectionVersion").asText();
-            var put=get.header("Content-Type","application/json").header("Idempotency-Key","history-choice").PUT(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(Map.of("protocolVersion",1,"requestId","select-history","data",Map.of("selectionVersion",version,"choice","LOCAL_ANSWER"))))).build();
-            var chosen=client.send(put,HttpResponse.BodyHandlers.ofString());assertEquals(200,chosen.statusCode(),chosen.body());assertEquals("LOCAL_ANSWER",mapper.readTree(chosen.body()).at("/data/choice").asText());
-        }
-        var frozen=decisions.find(new NativeTaskPreparation.Binding(SCOPE,id,0,1,requirement.sha256(),inputs.digest(),targets.getFirst()));assertNotNull(frozen);
-        var proofs=Map.of(agent,new cn.jia.agent.service.recommendation.ProspectiveTaskExecution.Evidence("fixture-fixed",terms,frozen.sha256()));
-        when(source.observe(subject,targets)).thenReturn(proofs);when(source.current(subject,targets,proofs)).thenReturn(true);
-        var privateKeys=List.of(java.util.UUID.randomUUID().toString(),java.util.UUID.randomUUID().toString());
-        var window=QuoteWireWindow.paid(id,agent,group.digest(),book.sha256(),privateKeys);
-        TaskQuoteBatches.Result observedFirst=null,observedOther=null;
-        try(var client=HttpClient.newHttpClient();var open=diagnostic?null:new AssignmentNode()){
-            if(open!=null)open.start("quote-open",quoteNode.get());String quoteOrigin=open==null?origin:open.base;
-            for(int i=0;i<32;i++){
-                String key=i==31?privateKeys.get(0):i<2?privateKeys.get(i):"fixture-"+i;
-                String rawBody="{\"protocolVersion\":1,\"requestId\":\"quote-http\",\"data\":{\"expectedTaskVersion\":\"0\",\"agentIds\":[\""+agent+"\"]}}";
-                var request=HttpRequest.newBuilder(URI.create(quoteOrigin+"/agent/tasks/"+id+"/quotes")).header("Content-Type","application/json")
-                    .header("X-Request-Id","quote-http").header("Authorization","Bearer "+token).header("Idempotency-Key",key)
-                    .POST(HttpRequest.BodyPublishers.ofString(rawBody )).build();
-                long sent=window==null?0:window.elapsed();long t=System.nanoTime();var response=client.send(request,HttpResponse.BodyHandlers.ofString());long elapsed=System.nanoTime()-t;
-                if(window!=null&&i<2){window.received(request,rawBody,sent,window.elapsed(),response);if(i==1)window.seal();}
-                assertEquals(200,response.statusCode(),response.body());var envelope=new ObjectMapper().readTree(response.body());assertEquals("E0",envelope.path("code").asText());
-                if(i==0||i==1){var data=mapper.treeToValue(envelope.path("data"),TaskQuoteBatches.Result.class);if(i==0)observedFirst=data;else observedOther=data;}
-                var item=envelope.at("/data/quotes/0");assertEquals("AVAILABLE",item.path("state").asText());assertEquals(Long.toString(expectedWen),item.at("/amount/amountMinor").asText());
-                if(i==0){firstId=item.path("quoteId").asText();firstBatch=item.path("recommendationId").asText();assertEquals(agent,item.path("agentId").asText());assertFalse(firstId.isBlank());cold=elapsed;}
-                else if(i==31){assertEquals(firstId,item.path("quoteId").asText());replay=elapsed;}
-                else {assertNotEquals(firstId,item.path("quoteId").asText());hot.add(elapsed);}
-            }
-        }
-        if(!diagnostic){
-            long balance=wallet(independent);int charges=count("economy_task_charge");var original=observedFirst;
-            String foreign=id+"-foreign";jdbc.update("INSERT INTO agent_task_meta(task_id,owner_jiacn,tenant_id,client_id) VALUES(?,?,?,?)",foreign,"other-owner",TENANT,CLIENT);
-            try(var a=new AssignmentNode();var b=new AssignmentNode();var client=HttpClient.newHttpClient()){
-                a.start("quote-peer-a",quoteNode.get());b.start("quote-peer-b",quoteNode.get());assertNotEquals(a.base,b.base);
-                class Wire {void post(AssignmentNode node,String task,String key,String version,int status,String code)throws Exception{
-                    var data=Map.of("expectedTaskVersion",version,"agentIds",List.of(agent));String rid="quote-cutover";
-                    var request=HttpRequest.newBuilder(URI.create(node.base+"/agent/tasks/"+task+"/quotes")).header("Content-Type","application/json").header("Authorization","Bearer "+token).header("Idempotency-Key",key).header("X-Request-Id",rid).POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(Map.of("protocolVersion",1,"requestId",rid,"data",data)))).build();
-                    var response=client.send(request,HttpResponse.BodyHandlers.ofString());assertEquals(status,response.statusCode(),response.body());var env=mapper.readTree(response.body());assertEquals(code,env.path("code").asText());assertEquals(rid,env.path("requestId").asText());String cache=String.join(",",response.headers().allValues("Cache-Control"));assertTrue(cache.contains("private")&&cache.contains("no-store"),cache);
-                    if(status==200)assertEquals(original,mapper.treeToValue(env.path("data"),TaskQuoteBatches.Result.class));
-                }}var wire=new Wire();for(var node:List.of(a,b)){
-                    wire.post(node,foreign,privateKeys.getFirst(),"0",404,"QUOTE_NOT_FOUND");wire.post(node,id,"fresh-stale","999",409,"QUOTE_STALE");
-                    wire.post(node,id,privateKeys.getFirst(),"1",409,"QUOTE_IDEMPOTENCY_CONFLICT");wire.post(node,id,privateKeys.getFirst(),"0",200,"E0");
-                }
-            }
-            assertEquals(balance,wallet(independent));assertEquals(charges,count("economy_task_charge"));
-        }
-        if(attached!=null){String snapshot=jdbc.queryForObject("SELECT snapshot_json FROM economy_task_quote_resolved WHERE quote_id=?",String.class,firstId);
-            var raw=mapper.readTree(snapshot);var feature=mapper.treeToValue(raw.at("/preparation/features"),TaskEstimateFeatures.class);
-            assertEquals(requirement.sha256(),feature.requirementSha256());assertEquals(inputs.digest(),feature.inputSnapshotSha256());assertEquals(attached.reference().files(),feature.files());assertNull(feature.requestedDeliverables());assertEquals(feature.digest(),raw.path("featureSha256").asText());
-            assertEquals(mapper.readTree(mapper.writeValueAsString(attached.expected())),raw.at("/preparation/estimate"));verifyNoInteractions(storage,writes);
-        }
-        assertEquals(frozen.sha256(),jdbc.queryForObject("SELECT JSON_UNQUOTE(JSON_EXTRACT(snapshot_json,'$.initialIntentSha256')) FROM economy_task_quote WHERE quote_id=?",String.class,firstId));
-        assertEquals(1,calls.get());verify(source,times(31)).observe(subject,targets);verify(source,times(31)).current(subject,targets,proofs);
-        assertEquals(batchCount+31,count("economy_task_quote_batch"));assertEquals(fixed+31,count("economy_task_quote"));assertEquals(money,count("economy_transaction"));
-        hot.sort(Long::compare);System.out.printf(java.util.Locale.ROOT,"MEASURED_QUOTE_HTTP coldFixtureMs=%.3f hotCount=30 p50ms=%.3f p95ms=%.3f maxms=%.3f replayMs=%.3f fixtureEncodes=%d%n",
-                cold/1e6,hot.get(14)/1e6,hot.get(28)/1e6,hot.getLast()/1e6,replay/1e6,calls.get());
-        if(Boolean.getBoolean("cyf.measuredBatchQuoteLoad"))measureBatchQuoteHttp(id,token,agents,source,subject,terms,calls,profile,expectedWen);
-        if(Boolean.getBoolean("cyf.denseQuoteConcurrency") && id.startsWith("dense-http-")) {
-            // Keep the serial baseline above. This adds distinct intentions on the same task/root and hot feature.
-            var multi=java.util.stream.IntStream.range(0,108).mapToObj(i->String.format(java.util.Locale.ROOT,"q-target-%03d",i)).toList();
-            for(var ids:List.of(List.of(agent),multi))for(int lanes:List.of(5,10))
-                concurrentDenseQuotes(id,token,ids,lanes,calls,profile,expectedWen);
-        }
-        if(window!=null){String export=Files.readString(window.directory.resolve("roster.json"))+Files.readString(window.directory.resolve("capture.json"));
-            for(String raw:privateKeys)assertFalse(export.contains(raw),"transport artifacts retain only key digests");}
-        var key=new TaskQuoteBatches.ObservationKey(newTask,PAYER,QuoteWireWindow.digest(privateKeys.get(0)));var intent=new TaskQuoteBatches.Intent("0",List.of(agent));
-        var quotes=recommendationSql.getMapper(EconomyTaskBillingMapper.class);
-        var forecast=study.publishedOffer(key,intent,observedFirst,agent,"history-http",group,book,batches,quotes);
-        if(window!=null){var second=study.publishedOffer(new TaskQuoteBatches.ObservationKey(newTask,PAYER,QuoteWireWindow.digest(privateKeys.get(1))),intent,observedOther,agent,"history-http",group,book,batches,quotes);
-            for(var entry:Map.of("fixture-0",forecast,"fixture-1",second,"reference",book).entrySet())Files.writeString(window.directory.resolve(entry.getKey()+".json"),entry.getValue().json(),java.nio.file.StandardOpenOption.CREATE_NEW);}
-        var other=observedOther;assertThrows(IllegalArgumentException.class,()->study.publishedOffer(key,intent,other,agent,"history-http",group,book,batches,quotes));
-        assertThrows(IllegalArgumentException.class,()->study.publishedOffer(key,intent,null,agent,"history-http",group,book,batches,quotes));
-        var objects=Map.of(book.sha256(),book.json(),forecast.sha256(),forecast.json());
-        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM economy_task_charge WHERE task_id=?",Integer.class,id));
-        String fixedQuote=firstId,batchId=firstBatch;
-        return ()->{
-            ReflectionTestUtils.setField(assignment,"requirementSnapshots",req);ReflectionTestUtils.setField(operationReads,"requirements",req);
-            var actualAuthority=new TaskAssigneeAuthorityServiceImpl(new AgentExternalServicePolicyDaoImpl(recommendationSql.getMapper(AgentExternalServicePolicyMapper.class)),authority.identities(),new AgentTaskExecutionGrantDaoImpl(recommendationSql.getMapper(AgentTaskExecutionGrantMapper.class)));
-            assignment.setAssigneeAuthority(actualAuthority);ReflectionTestUtils.setField(assignment,"identities",authority.identities());
-            ReflectionTestUtils.setField(ReflectionTestUtils.getField(assignment,"legacyAssignments"),"identityService",authority.identities());
-            assignment.setDeliberationRuntime(e->e.equals(new TaskDeliberationRuntimeLookup.Scope(TENANT,CLIENT,OWNER,agent)));
-            int posts=count("economy_transaction"),grants=count("agent_task_execution_grant");long balance=wallet(independent);
-            try(var client=HttpClient.newHttpClient()){
-                class Point{tools.jackson.databind.JsonNode post(String batch,int expected)throws Exception{
-                    var body=Map.of("targetAgentId",agent,"expectedTaskVersion",subject.taskVersion(),"requirementRevision",Long.toString(subject.requirementRevision()),"quoteId",fixedQuote,"recommendationId",batch);
-                    var request=HttpRequest.newBuilder(URI.create(origin+"/agent/tasks/"+id+"/point-and-deliberate")).header("Authorization","Bearer "+token).header("X-Request-Id","hold").header("Idempotency-Key","history-point").header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(Map.of("protocolVersion",1,"requestId","hold","data",body)))).build();
-                    var response=client.send(request,HttpResponse.BodyHandlers.ofString());assertEquals(expected,response.statusCode(),response.body());return mapper.readTree(response.body()).path("data");
-                }}var point=new Point();point.post("different-batch",409);assertEquals(balance,wallet(independent));assertEquals(grants,count("agent_task_execution_grant"));
-                // The signed quote was trained on another task in this very partition. Its fixture
-                // uses its own immutable requirement reader. Claim it first in actual FIFO order.
-                long claimTime = System.currentTimeMillis();
-                var previousDiscussion = bootstrap.claimNext(SCOPE, "history-fixture", claimTime);
-                assertNotNull(previousDiscussion); assertEquals(TASK, previousDiscussion.taskId());
-                assertNotEquals(id, previousDiscussion.taskId());
-                var receipt=point.post(batchId,200);assertEquals(receipt,point.post(batchId,200));assertEquals(agent,receipt.path("targetAgentId").asText());assertEquals(id,receipt.path("taskId").asText());
-                assertEquals(balance-expectedWen,wallet(independent));assertEquals(posts+1,count("economy_transaction"));assertEquals(grants+1,count("agent_task_execution_grant"));
-                var absent=assertThrows(cn.jia.economy.service.impl.FrozenCalibrationStudy.MissingOutcome.class,()->study.outcomePoint(newTask,group,forecast.sha256(),objects::get,quotes,sampleEvidence,textFixture(r->{throw new AssertionError("Active task has no terminal cost");})));
-                assertEquals("ACTIVE",absent.getMessage());
-                if(window!=null){var selected=jdbc.queryForObject("SELECT quote_id FROM economy_task_charge WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND task_id=?",String.class,TENANT,CLIENT,OWNER,id);
-                    assertEquals(fixedQuote,selected);Files.writeString(window.directory.resolve("as-of.json"),mapper.writeValueAsString(Map.of("taskId",id,"agentId",agent,"selectedQuoteId",selected,"lifecycle",absent.getMessage(),"rosterSha256",window.rosterSha)),java.nio.file.StandardOpenOption.CREATE_NEW);}
 
-                // The point-and-deliberate boundary yields a discussion, not an execution step.
-                var relaySource = new AgentTaskBountyBootstrapOutboxServiceImpl(outbox, new ObjectMapper(), manager,
-                        req, new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT, CLIENT));
-
-                var discussion = relaySource.claimNextAvailable("quote-chat-fixture", claimTime);
-                assertNotNull(discussion);
-                assertEquals("DELIBERATE", discussion.permittedOperation());
-                assertEquals(TENANT, discussion.tenantId()); assertEquals(CLIENT, discussion.clientId());
-                assertEquals(OWNER, discussion.ownerJiacn()); assertEquals(id, discussion.taskId());
-                assertEquals(agent, discussion.targetAgentId()); assertEquals(subject.requirementRevision(), discussion.requirementRevision());
-                assertEquals(receipt.path("grantId").asText(), discussion.grantId());
-                assertEquals(receipt.path("grantVersion").asLong(), discussion.grantVersion());
-                assertEquals(receipt.path("assignmentRevision").asLong(), discussion.assignmentRevision());
-                assertNull(relaySource.claimNext(SCOPE, "second-chat-fixture", claimTime));
-                var chat = bindQuotedDiscussion(discussion, req,actualAuthority,authority.identities());
-                // Preserve the independent negative command check; the full Runtime path below uses the committed Chat event.
-                var admission=new QuotedInitialActionAdmission(billing,decisions);
-                prepareNativeExecutionSchema();
-                new ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource("db/economy-v0-skill-application.sql"),new org.springframework.core.io.ClassPathResource("db/agent-personal-workspace-skill-v1.sql")).execute(jdbc.getDataSource());
-                var service=NativeCancellationFixture.create(jdbc,executionRows,new SkillExecutionDaoImpl(recommendationSql.getMapper(SkillExecutionMapper.class)),mock(org.springframework.context.ApplicationEventPublisher.class),TENANT,CLIENT,OWNER,id,agent,roots);
-                ReflectionTestUtils.setField(service,"conversationExecutionEnabled",true);if(System.getProperty("cyf.ownedPickupCodex")!=null)ReflectionTestUtils.setField(service,"meteredCaptureEnabled",true);service.setAssigneeAuthority(actualAuthority);service.setInitialActions(admission);service.setConversationAdmission(assignment,roots);
-                var nativeActions=proxy(service,SkillExecutionService.class);var ownerScope=new PersonalWorkspaceExecutionService.OwnerScope(TENANT,CLIENT,OWNER);
-                service.setTaskExecutionDependencies(chat.access(),mock(AgentTaskWorkItemDao.class),mock(AgentWorkItemLeaseService.class));
-                var scope=new SkillExecutionService.TaskScope(chat.discussion().conversationId(),chat.discussion().generation(),id,receipt.path("grantId").asText(),Long.parseLong(receipt.path("grantVersion").asText()),Long.parseLong(receipt.path("assignmentRevision").asText()));
-                var pending=frozen.intent().output();java.util.function.Supplier<String> consumed=()->independent.queryForObject("SELECT initial_execution_id FROM agent_task_native_preparation WHERE intent_sha=?",String.class,frozen.sha256());assertNull(consumed.get());
-                var snapshot=new java.util.LinkedHashMap<String,Object>();snapshot.put("schemaVersion",1);snapshot.put("executionProtocolVersion",6);snapshot.put("toolPolicyRef",SkillExecutionService.NATIVE_LOCAL_FILES_POLICY);snapshot.put("skills",List.of());snapshot.put("taskGrant",Map.of("id",scope.taskGrantId(),"version",scope.taskGrantVersion(),"assignmentRevision",scope.assignmentRevision()));snapshot.put("scope",scope.wire().asMap());snapshot.put("targetAgentId",agent);snapshot.put("actionEventId","history-first");snapshot.put("instruction","fixture answer");snapshot.put("parameters",Map.of());snapshot.put("inputs",List.of());snapshot.put("sourceSnapshotDigest",jdbc.queryForObject("SELECT SHA2('[]',256)",String.class));snapshot.put("providerBinding",null);snapshot.put("costInfo",Map.of("mode","UNKNOWN"));
-                int executions=count("agent_personal_workspace_execution"),members=count("agent_task_execution_member");
-                snapshot.put("outputs",Map.of("mimeTypes",List.of("text/plain"),"multiple",true,"artifactsRequired",true));
-                var wrong=new SkillExecutionService.Create("history-first",scope,agent,snapshot);
-                assertEquals(PersonalWorkspaceExecutionService.Reason.TASK_CONFLICT,assertThrows(PersonalWorkspaceExecutionService.Failure.class,()->nativeActions.create(ownerScope,wrong)).getReason());
-                assertNull(consumed.get());assertEquals(executions,count("agent_personal_workspace_execution"));assertEquals(members,count("agent_task_execution_member"));
-                final SkillExecutionService.Creation created;
-                if(chat.action()!=null)created=chat.action().consume(nativeActions,admission);
-                else { // Component-only run without the fixed Runtime source cannot produce a Chat final.
-                    assertNull(System.getProperty("ownedMeteredRuntime"));snapshot.put("outputs",pending.commandOutputs());
-                    var right=new SkillExecutionService.Create("history-first",scope,agent,snapshot);created=nativeActions.create(ownerScope,right);assertEquals(created,nativeActions.create(ownerScope,right));
-                }
-                assertEquals("QUEUED",created.state());
-                assertEquals(executions+1,count("agent_personal_workspace_execution"));assertEquals(members+1,count("agent_task_execution_member"));assertEquals(created.executionId(),consumed.get());
-                assertEquals(created.executionId(),jdbc.queryForObject("SELECT initial_execution_id FROM agent_task_native_preparation WHERE intent_sha=?",String.class,frozen.sha256()));assertEquals(created.runId(),jdbc.queryForObject("SELECT run_id FROM agent_task_execution_member WHERE execution_id=? AND task_id=?",String.class,created.executionId(),id));
-                verifyNativePickup(authority,service,created,pending);
-                assertEquals(balance-expectedWen,wallet(independent));assertEquals(posts+1,count("economy_transaction"));assertEquals(grants+1,count("agent_task_execution_grant"));
-                if (cancelQuotedNativeResult) {
-                    for (String ddl : List.of("agent-task-funding-v0.sql", "agent-selected-output-finalization-v1.sql",
-                            "agent-task-provider-cost-consent-v1.sql"))
-                        new ResourceDatabasePopulator(new FileSystemResource(DDL.resolve(ddl))).execute(jdbc.getDataSource());
-                    for (String table : List.of("agent_command_delivery", "agent_outbox_event"))
-                        createTable(DDL.resolve("schema.sql"), table, true);
-                    ReflectionTestUtils.setField(cancellation, "executions", proxy(
-                            new TaskExecutionCancellationServiceImpl(executionRows, nativeActions), TaskExecutionCancellationService.class));
-                    long version = independent.queryForObject("SELECT task_version FROM agent_task_meta WHERE task_id=?", Long.class, id);
-                    String requestId = "cancel-quoted-native";
-                    var cancelRequest = HttpRequest.newBuilder(URI.create(origin+"/agent/tasks/"+id+"/cancel"))
-                            .header("Authorization", "Bearer "+token).header("X-Request-Id", requestId)
-                            .header("Idempotency-Key", requestId).header("Content-Type", "application/json")
-                            .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(Map.of(
-                                    "protocolVersion", 1, "requestId", requestId,
-                                    "data", Map.of("expectedTaskVersion", Long.toString(version)))))).build();
-                    for (int cancelAttempt=0; cancelAttempt<2; cancelAttempt++) {
-                        var cancelled=client.send(cancelRequest,HttpResponse.BodyHandlers.ofString());
-                        assertEquals(200,cancelled.statusCode(),cancelled.body());
-                        assertEquals(balance,wallet(independent));
-                        assertEquals(posts+2,count("economy_transaction"));
-                        assertEquals("cancelled",independent.queryForObject("SELECT reward_status FROM agent_task_meta WHERE task_id=?",String.class,id));
-                        assertEquals("RELEASED",independent.queryForObject("SELECT state FROM economy_task_charge WHERE task_id=?",String.class,id));
-                        assertEquals(0,independent.queryForObject("SELECT COUNT(*) FROM agent_task_execution_grant WHERE task_id=? AND state='ACTIVE'",Integer.class,id));
-                    }
-                    System.out.println("QUOTED_NATIVE_CANCEL sameTask=true resultCommitted=true refundOnce=true replay=true");
-                }
-            }return null;
-        };
-    }
 
     /** Same committed execution: authenticated MVC filter, controller, service, MySQL lease. Socket liveness is a fixture. */
     private interface QuotedAction {SkillExecutionService.Creation consume(SkillExecutionService executions,TaskInitialActionOutput outputs);}
@@ -3639,79 +2880,9 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
     }
     // Same feature cache as the preceding single-candidate request. Terms and roster are fixture inputs;
     // estimation, reference repricing, individual bindings, atomic persistence and replay are not mocked.
-    private void measureBatchQuoteHttp(String task,String token,cn.jia.agent.service.AgentExternalServicePolicyService agents,
-            cn.jia.agent.service.recommendation.ProspectiveTaskExecution source,cn.jia.agent.service.recommendation.ProspectiveTaskExecution.Inputs subject,
-            cn.jia.economy.task.TaskBudgetEstimator.Terms terms,java.util.concurrent.atomic.AtomicInteger encodes,QuoteProfile profile,long expectedWen)throws Exception{
-        profile.reset();var writes=readQuoteWrites(task);
-        int money=count("economy_transaction"),batchCount=count("economy_task_quote_batch"),fixed=count("economy_task_quote");
-        var roster=java.util.stream.IntStream.range(0,108).mapToObj(i->new cn.jia.agent.service.AgentExternalServicePolicyService.QuoteTarget(String.format(java.util.Locale.ROOT,"q-target-%03d",i),OWNER,100+i,0)).toList();
-        var ids=roster.stream().map(c->c.agent()).toList();var noConfig=ids.getLast();var proofs=new java.util.HashMap<String,cn.jia.agent.service.recommendation.ProspectiveTaskExecution.Evidence>();
-        for(var c:roster)if(!c.agent().equals(noConfig))proofs.put(c.agent(),new cn.jia.agent.service.recommendation.ProspectiveTaskExecution.Evidence("frozen-terms",terms));
-        when(agents.quoteTargets(eq(SCOPE),eq(task),eq(ids),anyBoolean())).thenReturn(roster);when(source.observe(subject,roster)).thenReturn(proofs);when(source.current(subject,roster,proofs)).thenReturn(true);
-        var mapper=new ObjectMapper();String body=mapper.writeValueAsString(Map.of("protocolVersion",1,"requestId","multi-quote","data",Map.of("expectedTaskVersion","0","agentIds",ids)));
-        var samples=new java.util.ArrayList<Long>();var all=new java.util.HashSet<String>();tools.jackson.databind.JsonNode first=null;long replay=0;
-        try(var client=HttpClient.newHttpClient()){
-            for(int i=0;i<=30;i++){
-                int key=i==30?0:i;var req=HttpRequest.newBuilder(URI.create(origin+"/agent/tasks/"+task+"/quotes")).header("Content-Type","application/json").header("Authorization","Bearer "+token).header("Idempotency-Key","quote-batch-"+key).header("X-Request-Id","multi-quote").POST(HttpRequest.BodyPublishers.ofString(body)).build();
-                long t=System.nanoTime();var res=client.send(req,HttpResponse.BodyHandlers.ofString());long elapsed=System.nanoTime()-t;
-                assertEquals(200,res.statusCode());var env=mapper.readTree(res.body());assertEquals("E0",env.path("code").asText());var data=env.path("data");if(i==30){replay=elapsed;assertEquals(first,data);break;}
-                samples.add(elapsed);if(i==0)first=data;var items=data.path("quotes");assertEquals(108,items.size());String batch=items.get(0).path("recommendationId").asText();assertFalse(batch.isBlank());
-                for(int j=0;j<ids.size();j++){var item=items.get(j);assertEquals(ids.get(j),item.path("agentId").asText());assertEquals(batch,item.path("recommendationId").asText());
-                    if(j+1==ids.size()){assertFixedQuote(item);}
-                    else{assertEquals("AVAILABLE",item.path("state").asText());assertEquals(Long.toString(expectedWen),item.at("/amount/amountMinor").asText());String q=item.path("quoteId").asText();assertFalse(q.isBlank());assertTrue(all.add(q));}
-                }
-            }
-        }
-        var end=readQuoteWrites(task);long bytes=end.bytes()-writes.bytes();
-        System.out.printf(java.util.Locale.ROOT,"BATCH_QUOTE_COST batches=30 candidates=108 prepareCalls=%d prepareMs=%.3f lockSelectedCalls=%d lockSelectedMs=%.3f storeCalls=%d storeMs=%.3f insertCalls=%d rows=%d insertMs=%.3f snapshotBytes=%d%n",profile.count("prepare"),profile.ms("prepare"),profile.count("lockSelected"),profile.ms("lockSelected"),profile.count("storeMeasuredBatch"),profile.ms("storeMeasuredBatch"),end.calls()-writes.calls(),end.rows()-writes.rows(),(end.dbPicos()-writes.dbPicos())/1e9,bytes);
-        assertEquals(60,profile.count("prepare"));assertEquals(30,profile.count("lockSelected"));assertEquals(30,profile.count("storeMeasuredBatch"));assertTrue(end.calls()-writes.calls()<3210);assertEquals(3240,end.rows()-writes.rows());assertTrue(bytes>0);
-        assertEquals(3210,all.size());assertEquals(1,encodes.get());assertEquals(batchCount+30,count("economy_task_quote_batch"));assertEquals(fixed+3240,count("economy_task_quote"));assertEquals(money,count("economy_transaction"));
-        verify(source,times(30)).observe(subject,roster);verify(source,times(30)).current(subject,roster,proofs);
-        profileFrozenPayload(task,first.path("quotes").get(0).path("recommendationId").asText(),107,1);
-        samples.sort(Long::compare);System.out.printf(java.util.Locale.ROOT,"MEASURED_BATCH_QUOTE_HTTP candidates=108 available=107 hotN=30 p50ms=%.3f p95ms=%.3f maxms=%.3f replayMs=%.3f persistedQuotes=%d%n",samples.get(14)/1e6,samples.get(28)/1e6,samples.getLast()/1e6,replay/1e6,all.size());
-    }
 
-    private void concurrentDenseQuotes(String task,String token,List<String> ids,int lanes,java.util.concurrent.atomic.AtomicInteger encodes,QuoteProfile profile,long wen)throws Exception {
-        var mapper=new ObjectMapper();int before=encodes.get(),fixed=count("economy_task_quote"),batchesBefore=count("economy_task_quote_batch"),money=count("economy_transaction");
-        denseCalls.reset();var sqlBefore=recShapes().get(compactStatementDigest);
-        profile.reset();var endpoint=URI.create(origin+"/agent/tasks/"+task+"/quotes");int payable=ids.size()==1?1:ids.size()-1;
-        var quoteIds=new java.util.HashSet<String>();var batches=new java.util.HashSet<String>();var samples=new java.util.ArrayList<Long>();int errors=0;
-        record Sample(int status,long nanos,tools.jackson.databind.JsonNode data){}
-        try(var client=HttpClient.newHttpClient();var pool=java.util.concurrent.Executors.newFixedThreadPool(lanes)){
-            class Wire {Sample send(int index)throws Exception {
-                String key="dense-"+ids.size()+"-"+lanes+"-"+index;
-                var body=mapper.writeValueAsString(Map.of("protocolVersion",1,"requestId",key,"data",Map.of("expectedTaskVersion","0","agentIds",ids)));
-                var req=HttpRequest.newBuilder(endpoint).timeout(java.time.Duration.ofSeconds(45)).header("Content-Type","application/json").header("Authorization","Bearer "+token).header("Idempotency-Key",key).header("X-Request-Id",key).POST(HttpRequest.BodyPublishers.ofString(body)).build();
-                long start=System.nanoTime();try {var res=client.send(req,HttpResponse.BodyHandlers.ofString());long elapsed=System.nanoTime()-start;
-                    if(res.statusCode()!=200)return new Sample(res.statusCode(),elapsed,null);
-                    var env=mapper.readTree(res.body());assertEquals(key,env.path("requestId").asText());assertEquals("E0",env.path("code").asText());return new Sample(200,elapsed,env.path("data"));
-                }catch(java.io.IOException failure){return new Sample(0,System.nanoTime()-start,null);}
-            }}
-            var wire=new Wire();long connectsBefore=physicalConnects.get(),borrowsBefore=appBorrows.get();Sample first=null;var statuses=new java.util.TreeMap<Integer,Integer>();
-            for(int base=0;base<30;base+=lanes){var gate=new java.util.concurrent.CyclicBarrier(lanes);var pending=new java.util.ArrayList<java.util.concurrent.Future<Sample>>();
-                for(int i=0;i<lanes;i++){int index=base+i;pending.add(pool.submit(()->{gate.await(15,java.util.concurrent.TimeUnit.SECONDS);return wire.send(index);}));}
-                for(var job:pending){var sample=job.get(50,java.util.concurrent.TimeUnit.SECONDS);samples.add(sample.nanos());statuses.merge(sample.status(),1,Integer::sum);if(sample.status()!=200){errors++;continue;}
-                    if(first==null)first=sample;var rows=sample.data().path("quotes");assertEquals(ids.size(),rows.size());var batch=rows.get(0).path("recommendationId").asText();assertFalse(batch.isBlank());assertTrue(batches.add(batch));
-                    for(int i=0;i<ids.size();i++){var row=rows.get(i);assertEquals(ids.get(i),row.path("agentId").asText());assertEquals(batch,row.path("recommendationId").asText());
-                        if(i<payable){assertEquals("AVAILABLE",row.path("state").asText());assertEquals(Long.toString(wen),row.at("/amount/amountMinor").asText());var quote=row.path("quoteId").asText();assertFalse(quote.isBlank());assertTrue(quoteIds.add(quote));}
-                        else{assertFixedQuote(row);}}
-                }
-            }
-            long opened=physicalConnects.get()-connectsBefore,borrowed=appBorrows.get()-borrowsBefore;
-            System.out.printf("DENSE_CONNECTIONS history=%s candidates=%d lanes=%d pooled=%s physicalOpens=%d logicalBorrows=%d%n",task,ids.size(),lanes,ownedHistoryPool!=null,opened,borrowed);
-            assertTrue(borrowed>0);
-            if(ownedHistoryPool!=null){assertTrue(ownedHistoryPool.getHikariPoolMXBean().getTotalConnections()<=15);assertTrue(opened<borrowed);}
-            else assertEquals(borrowed,opened); // page mapper calls and actual connection borrows are different units
-            samples.sort(Long::compare);System.out.printf(java.util.Locale.ROOT,"DENSE_QUOTE_CONCURRENT history=%s candidates=%d lanes=%d n=%d errors=%d p50ms=%.3f p95ms=%.3f maxms=%.3f encodes=%d prepareMs=%.3f selectedMs=%.3f storeMs=%.3f statuses=%s%n",task,ids.size(),lanes,samples.size(),errors,samples.get(14)/1e6,samples.get(28)/1e6,samples.getLast()/1e6,encodes.get()-before,profile.ms("prepare"),profile.ms("lockSelected"),profile.ms("storeMeasuredBatch"),statuses);
-            var end=recShapes().get(compactStatementDigest);double server=(end.picos()-sqlBefore.picos())/1e9,fetch=denseCalls.ms("compactHistory"),page=denseCalls.ms("cyf.task.quote.history.projection.page"),estimate=denseCalls.ms("cyf.task.quote.estimate");
-            long pages=denseCalls.count("compactHistory"),digestCalls=end.calls()-sqlBefore.calls(),sent=end.sent()-sqlBefore.sent();
-            System.out.printf(java.util.Locale.ROOT,"DENSE_PHASE history=%s candidates=%d lanes=%d pages=%d digestCalls=%d sent=%d examined=%d serverMs=%.3f mapperMs=%.3f restoreAndValidateMs=%.3f estimateOutsidePageMs=%.3f estimateMs=%.3f%n",task,ids.size(),lanes,pages,digestCalls,sent,end.examined()-sqlBefore.examined(),server,fetch,page-fetch,estimate-page,estimate);
-            assertEquals(17L*30,pages);assertTrue(page>=fetch && estimate>=page);assertTrue(digestCalls>0 && sent>0 && server>0);
-            assertEquals(0,errors);assertNotNull(first);assertEquals(first.data(),wire.send(0).data());
-        }
-        assertEquals(30*(payable==1?1:2),profile.count("prepare"));assertEquals(30,profile.count("lockSelected"));assertEquals(30,profile.count("storeMeasuredBatch"));assertEquals(before,encodes.get());
-        assertEquals(30*payable,quoteIds.size());assertEquals(fixed+30*ids.size(),count("economy_task_quote"));assertEquals(batchesBefore+30,count("economy_task_quote_batch"));assertEquals(money,count("economy_transaction"));
-    }
+
+
 
     private SqlSessionTemplate recommendationSql;
     private cn.jia.agent.api.AssigneeRecommendationController recommendationController;

@@ -4,8 +4,6 @@ import cn.jia.economy.mapper.ConfirmedSampleMapper;
 import cn.jia.economy.pricing.TaskEstimateFeatures;
 import cn.jia.economy.task.TaskBillingService.Task;
 import cn.jia.economy.task.TaskHistoryCatalog;
-import io.micrometer.observation.Observation;
-import io.micrometer.observation.ObservationRegistry;
 import java.util.List;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -16,89 +14,23 @@ import tools.jackson.databind.ObjectMapper;
 public class TaskHistoryCatalogService implements TaskHistoryCatalog,cn.jia.economy.task.TaskCalibrationObservations {
     private final ConfirmedSampleMapper db;
     private final ObjectMapper json;
-    private final boolean benchmarks;
-    public TaskHistoryCatalogService(ConfirmedSampleMapper db,ObjectMapper json){this(db,json,false);}
-    private final boolean compact;
-    public TaskHistoryCatalogService(ConfirmedSampleMapper db,ObjectMapper json,boolean benchmarks){this(db,json,benchmarks,false);}
-    private final ObservationRegistry observations;
-    public TaskHistoryCatalogService(ConfirmedSampleMapper db,ObjectMapper json,boolean benchmarks,boolean compact){
-        this(db,json,benchmarks,compact,java.util.Optional.empty());
-    }
-    // Only a pure structural fact about exact source bytes; never store entries, eligibility, or money.
-    private record Cursor(Task task,String group,String after) {}
-    private final boolean memoizeInlineShape;
-    private final java.util.Map<Cursor,String> inlineShapes=java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>(64,0.75f,true){
-        @Override protected boolean removeEldestEntry(java.util.Map.Entry<Cursor,String> eldest){return size()>64;}
-    });
-    public TaskHistoryCatalogService(ConfirmedSampleMapper db,ObjectMapper json,boolean benchmarks,boolean compact,java.util.Optional<ObservationRegistry> registry){
-        this(db,json,benchmarks,compact,registry,false);
-    }
-    @org.springframework.beans.factory.annotation.Autowired
-    public TaskHistoryCatalogService(ConfirmedSampleMapper db,ObjectMapper json,
-            @org.springframework.beans.factory.annotation.Value("${jia.economy.measured-benchmark-use:false}") boolean benchmarks,
-            @org.springframework.beans.factory.annotation.Value("${jia.economy.history-feature-projection:false}") boolean compact,java.util.Optional<ObservationRegistry> registry,
-            @org.springframework.beans.factory.annotation.Value("${jia.economy.history-inline-shape-memo:false}") boolean memoizeInlineShape){
-        this.memoizeInlineShape=memoizeInlineShape;
-        this.observations=registry.orElse(ObservationRegistry.NOOP);
-        this.db=db;this.json=json;this.benchmarks=benchmarks;this.compact=compact;
-    }
+    public TaskHistoryCatalogService(ConfirmedSampleMapper db,ObjectMapper json){this.db=db;this.json=json;}
+    // Private original-data export remains available for offline study. Online quotes use GroupBudgetQuotes.
     @Transactional(propagation=Propagation.NEVER)
     public List<Entry> candidatePage(Task query,Group group,cn.jia.economy.task.TaskCalibrationCatalog.Pin pin,String after){
-        if(!benchmarks)return page(query,group,after);
-        if(!group.digest().equals(pin.group()))throw new IllegalArgumentException("Wrong benchmark scope");
-        var b=db.benchmarkPage(query,pin,after,PAGE);
-        if(compact){var projected=projectedPage(query,group,after);
-            if(projected!=null)return merge(group,projected,b,e->e.source().sampleId(),e->e);}
-        return merge(group,db.history(query,pin.group(),after,PAGE),b,ConfirmedSampleMapper.HistoryRow::id,r->entry(group,r));
-    }
-    private <T> List<Entry> merge(Group group,List<T> h,List<ConfirmedSampleMapper.HistoryRow> b,
-            java.util.function.Function<T,String> id,java.util.function.Function<T,Entry> decode){
-        var result=new java.util.ArrayList<Entry>();int i=0,j=0;
-        while(result.size()<PAGE && (i<h.size() || j<b.size())){
-            boolean takeHistory=j==b.size() || (i<h.size() && id.apply(h.get(i)).compareTo(b.get(j).id())<0);
-            result.add(takeHistory?decode.apply(h.get(i++)):entry(group,b.get(j++)));
-        }return result;
+        return page(query,group,after);
     }
     @Transactional(propagation=Propagation.NEVER)
     public List<cn.jia.economy.pricing.MeasuredTaskRepricing.Fact> candidateQuantities(Task q,Group g,cn.jia.economy.task.TaskCalibrationCatalog.Pin pin,Revision r){
-        var facts=quantities(q,g,r);if(facts!=null||!benchmarks)return facts;
-        if(!g.digest().equals(pin.group()))throw new IllegalArgumentException("Wrong benchmark scope");
-        var raw=db.benchmarkQuantities(q,pin,r.sampleId(),r.revision());return raw==null?null:operations(raw);
+        return quantities(q,g,r);
     }
     @Transactional(propagation=Propagation.MANDATORY)
     public boolean lockCandidate(Task q,Group g,cn.jia.economy.task.TaskCalibrationCatalog.Pin pin,Revision r){
-        if(lockCurrent(q,g,r))return true;
-        return benchmarks && g.digest().equals(pin.group()) && db.lockGrant(q,pin,r.sampleId())!=null && db.lockBenchmark(q,pin,r.sampleId(),r.revision())!=null;
+        return lockCurrent(q,g,r);
     }
     @Transactional(propagation=Propagation.NEVER)
     public List<Entry> page(Task query,Group group,String after){
-        if(compact){var projected=projectedPage(query,group,after);if(projected!=null)return projected;}
         return db.history(query,group.digest(),after,PAGE).stream().map(r->entry(group,r)).toList();
-    }
-    // Only unusable derived data falls back. Never suppress database faults or canonical-source failures.
-    private List<Entry> projectedPage(Task query,Group group,String after){
-        var span=Observation.start("cyf.task.quote.history.projection.page",observations);
-        String outcome="error";
-        try{
-            String digest=group.digest();var cursor=memoizeInlineShape?new Cursor(query,digest,after):null;
-            String known=cursor==null?"":inlineShapes.getOrDefault(cursor,"");
-            var rows=db.compactHistory(query,digest,after,PAGE,known);var result=new java.util.ArrayList<Entry>(rows.size());
-            for(var row:rows){
-                if(row.metadata()==null){outcome="missing";return null;}
-                if(!Integer.valueOf(1).equals(row.sourceValid())){outcome="source_mismatch";return null;}
-                try{
-                    var meta=json.readValue(row.metadata(),EconomyHistoryFeatureBytes.Metadata.class);
-                    var f=EconomyHistoryFeatureBytes.restore(meta,row.vector(),row.featureSha());
-                    if(!Group.of(group.execution(),f).equals(group)){outcome="group_mismatch";return null;}
-                    result.add(new Entry(new Revision(row.id(),row.revision()),row.taskId(),f));
-                }catch(IllegalArgumentException|tools.jackson.core.JacksonException invalid){outcome="invalid_features";return null;}
-            }
-            if(cursor!=null){
-                String learned=rows.stream().map(ConfirmedSampleMapper.CompactRow::inlineSha).filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.joining(","));
-                if(!learned.equals(known)){if(learned.isEmpty())inlineShapes.remove(cursor);else inlineShapes.put(cursor,learned);}
-            }
-            outcome=rows.isEmpty()?"empty":"hit";return result;
-        }finally{span.lowCardinalityKeyValue("outcome",outcome).stop();}
     }
     private Entry entry(Group group,ConfirmedSampleMapper.HistoryRow r){
             if(r.featuresJson()==null)throw new IllegalStateException("Unresolvable history quote features");

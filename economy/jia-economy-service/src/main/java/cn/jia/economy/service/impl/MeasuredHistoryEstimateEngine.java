@@ -13,17 +13,15 @@ import cn.jia.economy.pricing.MeasuredTaskRepricing;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationRegistry;
 import java.util.*;
-import org.springframework.stereotype.Service;
 
 /** Internal estimation after calibration admission. Does not grant eligibility, authorize a user, commit a quote or change a balance. */
-@Service
+/** Offline comparison helper only; not registered as an online pricing bean. */
 public class MeasuredHistoryEstimateEngine {
     static final class UncalibratedTariff extends RuntimeException {}
     public static final class StaleSample extends RuntimeException {}
     private final TaskHistoryCatalog history;private final TaskReferencePricing prices;
     private final ObservationRegistry observations;
     public MeasuredHistoryEstimateEngine(TaskHistoryCatalog history,TaskReferencePricing prices){this(history,prices,Optional.empty());}
-    @org.springframework.beans.factory.annotation.Autowired
     public MeasuredHistoryEstimateEngine(TaskHistoryCatalog history,TaskReferencePricing prices,Optional<ObservationRegistry> registry){
         this.history=history;this.prices=prices;this.observations=registry.orElse(ObservationRegistry.NOOP);
     }

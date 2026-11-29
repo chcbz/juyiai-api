@@ -98,6 +98,7 @@ def taskQuoteRegressionSourceSet = sourceSets.create('taskQuoteRegression') {
         include 'cn/jia/economy/service/impl/DatabaseTaskPricingServiceTest.java'
         include 'cn/jia/economy/service/impl/GroupBudgetQuotesServiceTest.java'
         include 'cn/jia/economy/service/impl/DatabaseTaskPricingMySqlTest.java'
+        include 'cn/jia/economy/service/impl/BudgetSchemaRetirementMySqlTest.java'
         include 'cn/jia/economy/service/impl/DatabaseCostRouteBindingsMySqlTest.java'
         include 'cn/jia/economy/service/impl/DatabaseScopedGroupPoliciesMySqlTest.java'
         include 'cn/jia/economy/service/impl/BudgetOriginalImportMySqlTest.java'

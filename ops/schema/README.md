@@ -106,9 +106,7 @@ java -Dloader.main=cn.jia.maintenance.HostingRentCutover \
 
 基准评价另需维护迁移 `economy-task-benchmark-review-v1.sql`（closure 表之后）。专用评审身份按备案原文的完成标准核对实际交付，保留评审者和交付证据，在不可覆写的评审正文绑定清单/终态/成员摘要后登记；业务连接只读，不把成员关闭当评审，不为训练自动写 ACCEPTED。撤回旧评审仅设置 withdrawn，原正文保留。摘要和证据引用不替代真实评审授权。
 
-受控基准在线用途：显式安装 `economy-task-benchmark-use-v1.sql`，不灌数据。用途审批身份仅 INSERT grant/stop，绑定当前精确校准代次、私有作用域和观察摘要；不授 UPDATE/DELETE，撤销永久覆盖该代许可。重新批准必须换校准代次。物化身份仅按 `economy-task-benchmark-materialize.sql` 执行参数化写入，三个参数依次为原始训练清单、原始观察 UTF-8 文本与代次；必须影响恰好一行。重复主键不覆盖，不用 REPLACE。应用连接对三表只读。物化不改变资格、计价或样本状态；消费者仍须锁定当前校准头、用途、备案、评审和样本实测修订，不能把物化表直接作可报价集合。
-
-在线读取需先安装 `economy-task-benchmark-use-fence-v1.sql`；触发器让撤回 INSERT 在写 stop 前锁定同一条用途授权，固定报价先共享锁授权行再做当前读，不依赖缺行间隙锁。业务开关 `jia.economy.measured-benchmark-use` 默认 false；显式开启前验证触发器、只增权限及已授权作用域。不开启不查询新增表。开关不是费用或在线用途许可。
+旧近邻在线用途grant/stop/projection及其物化/锁触发器已从当前安装路径退役；不能再安装旧use/materialize/fence脚本。共享均价沿现行publish approval、group member、study及发布/撤回链，不把旧许可自动迁成新批准。退役迁移见下方[费用表清理](#budget-schema-retirement)。
 
 启用基准在线选样前另执行 `economy-task-benchmark-retirement-v1.sql`。备案退役、评审撤回均为一次性终态；旧行不能通过改回标志复活。维护角色对原行只授相应标志列的 UPDATE，不授正文/主键 UPDATE、DELETE、REPLACE 或 DDL。报价值锁内已复核且先提交的不追改。
 
@@ -126,7 +124,7 @@ java -Dloader.main=cn.jia.maintenance.HostingRentCutover \
 
 报价原件完整性补丁 `economy-task-quote-features-v2.sql`：在已安装 V1 后显式替换原 INVOKER 报价视图，仅补验证唯一被替换的引用确实位于顶层 `preparation`，否则解析为 NULL；不能借嵌套同名字段伪造成功。已否决的历史特征专用读视图不安装，线上分页仍使用原报价视图。此补丁不改七表、触发器、原件、权限或开关，不需回填；需固定版本、核已有报价还原及实际调用身份后另行授权应用。
 
-历史特征派生读取（默认关闭）：在已安装整事项样本表和报价 V1/V2 的数据库上，另行显式应用 `economy-history-feature-projection-v1.sql`。`jia.economy.history-feature-projection` 不授权基准/样本，不触发编码或回填。未启用不查派生表；启用后缺行、失配或无法解码整页回读原件，原件缺失仍不能报价。仅样本拥有派生行并随其删除，反向删除派生行不删除样本/报价。不得把实验回填脚本用于生产。尚未具备发布条件，未开启任何环境。
+旧历史向量派生表及history-feature-projection/history-inline-shape-memo开关已移除。离线原件读取直接使用原quote解析视图；当前在线报价不扫描私有历史，也不创建向量派生表。
 
 ### 基准赞助资金原语（2026-11-25，尚未接通Agent生产入口）
 
@@ -146,3 +144,20 @@ compare  OBJECT_DIR TENANT CLIENT OPERATOR APPROVED_PLAN_SHA BEFORE_EXECUTION_FO
 ```
 
 先独立冻结 `group-comparison-plan-v1` 名册、原始 TRAIN benchmark 修订、结构化操作/规模策略、实验参数、同一份价本和留出事项的执行前 manifest；不得导入普通用户记录。`forecast` 校验来源、重价并保存双预测，只打印新对象摘要。由实验责任方在**放行留出执行之前**独立保存此摘要及当时的时序证据；命令本身不放行执行，事后重放产生相同摘要也不能补办这一步。完成后提交 `group-reviewed-outcomes-v1`：每条留出事项一行，明确缺真值原因或绑定同一 manifest 的已评审整单修订；`compare` 读取原预测，不重拟合，分别输出所有留出任务上的覆盖计数、可计误差数及两算法共同可计子集。汇总是研究证据，不是上线审批。本入口不下发预算、不采集新样本、不签审批、不发布均价；请勿用生产库凭证或公开目录运行。
+
+<a id="budget-schema-retirement"></a>
+## 费用历史/冗余表退役（2026-11-29 源码候选，未执行生产DDL）
+
+[完整表结构、关系与47张保留表字典](../../docs/task-budget-schema.md)。本轮仅退役6张旧估算/投影表，没有改报价、计量、样本和资金事实的存储语义；三张仍有真实消费者的兼容表不能直接DROP。
+
+显式迁移资源：`economy/jia-economy-mapper/src/main/resources/db/economy-budget-legacy-retirement-v1.sql`。它不属于正常启动或schema-maintenance自动安装。新库的usage-capture基础DDL不再创建旧校准两表；旧use/fence/materialize及向量projection安装资源已经删除。旧安装原件只作为测试输入留存，不进入主程序资源。
+
+执行次序：
+1. 固定本次候选与实际catalog、备份及恢复依据；暂停全部旧应用、后台和维护writer，并核实连接已排空。仅发布新代码但旧实例仍写入，不满足删除前提。维护身份须能看到目标库及跨库引用的完整catalog。
+2. 核对当前consumer不再读取6表，保留表/视图结构和历史报价可解释；不关闭FK检查，不自动迁移用途许可。
+3. 在明确选定数据库内，通过原维护SQL连接执行资源，分隔符为`;;`（mysql客户端先`DELIMITER ;;`再SOURCE，结束恢复`;`），禁止`--force`。过程使用调用方权限；先检查外部FK/引用视图和全部现存目标表是否为空，再按子表到父表删除。任一非空在首次DROP之前停止，不能通过DELETE/TRUNCATE满足前提。
+4. 非空表需先制定真实原件迁移/归档及引用核验；本脚本不执行这部分，不能把仅有备份当作在线引用已经消失。此时保持原表，不宣称清理完成。
+5. MySQL DDL不承诺跨表回滚；异常保留输出及实际catalog。失败会留下本批`cyf_retire_budget_legacy_v1`过程：核对SHOW CREATE PROCEDURE与固定资源一致后可在原维护窗口重新CALL，成功后DROP该过程；不要不核对就删除同名对象。成功完成后整份脚本可再次运行，缺失表不重建。
+6. 核对6表/旧stop触发器已不存在、保留表原件/金额/数量不变，运行固定报价重放/确认/验收/取消及完整整单采样回归。功能上线后的生产FULL仍按全局手册另行执行。
+
+实际生产状态未在本轮核实；目前没有授权版本安装或实际删表回执。迁移与回归候选由原`taskQuoteRegression`中的`BudgetSchemaRetirementMySqlTest`验证，不新增runner。
