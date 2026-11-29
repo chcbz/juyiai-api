@@ -5,5 +5,5 @@ package cn.jia.agent.service;
 public interface TaskDiscussionMembership {
     /** Returns the frozen capture ID, or null when this new member has no admitted source. */
     String admit(AgentTaskExecutionGrantService.Scope owner, String taskId, String turnId,
-               String initialDispatchId, String requestDigest, boolean captureTextBootstrap);
+               String initialDispatchId, String requestDigest, boolean captureTextDiscussion);
 }

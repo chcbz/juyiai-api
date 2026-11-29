@@ -20,11 +20,11 @@ public class TaskDiscussionMembershipService implements TaskDiscussionMembership
     }
 
     @Override @Transactional(propagation=Propagation.MANDATORY, rollbackFor=Exception.class)
-    public String admit(Scope owner,String taskId,String turnId,String initialDispatchId,String requestDigest,boolean captureTextBootstrap) {
+    public String admit(Scope owner,String taskId,String turnId,String initialDispatchId,String requestDigest,boolean captureTextDiscussion) {
         // Keep Chat's original IDs, not a fabricated workspace execution or a zero-usage capture.
         var member = new PersonalWorkspaceExecutionDao.MemberIdentity(owner.tenantId(),owner.clientId(),owner.ownerJiacn(),
                 taskId,turnId,initialDispatchId,requestDigest);
-        String capture = captureTextBootstrap ? NativeCaptureEvidence.captureIdentity(turnId, initialDispatchId) : null;
+        String capture = captureTextDiscussion ? NativeCaptureEvidence.captureIdentity(turnId, initialDispatchId) : null;
         executions.appendMember(member,capture);
         return capture;
     }

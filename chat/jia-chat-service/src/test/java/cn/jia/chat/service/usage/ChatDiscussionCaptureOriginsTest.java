@@ -61,4 +61,32 @@ class ChatDiscussionCaptureOriginsTest {
         payload.put("factsManifest",Map.of("participantAgentIds",List.of("agent"),"taskUsageCapture",facts.get("taskUsageCapture")));
         row.setPayloadJson(json.writeValueAsString(payload));assertThrows(IllegalStateException.class,this::read);
     }
+    @Test void measuredPlanIntakeRequiresTheOriginalSnapshotAndConfiguration() {
+        var access=new ChatDiscussionCaptureAccess(mock(AuthenticatedRuntimeOperation.class),
+                mock(ChatUsageDispatchAuthority.class),members);
+        access.setOrigins(service);
+        var binding=new cn.jia.economy.usage.UsageCaptureJournal.Binding("t","c","owner","agent","task","turn","dispatch",cap);
+        String snapshot=turn.getContextDigest().substring(7);
+        var plan=new HashMap<String,Object>(Map.of("snapshotSha256",snapshot,"coveragePolicyVersion","TASK_DISCUSSION_TEXT_V1",
+                "costConfiguration",config.canonical(),"dispatchGroup",Map.of()));
+        assertTrue(access.matchesPlan(binding,snapshot,plan));
+        assertFalse(access.matchesPlan(binding,h,plan));
+        var changed=new HashMap<>(config.canonical());changed.put("toolPolicyVersion","c".repeat(64));
+        plan.put("costConfiguration",changed);assertFalse(access.matchesPlan(binding,snapshot,plan));
+        plan.put("costConfiguration",config.canonical());
+        when(members.enrolled(owner,"task","turn","dispatch",h,cap)).thenReturn(false);
+        assertFalse(access.matchesPlan(binding,snapshot,plan));
+    }
+    @Test void legacyPlanStillRecordsObservationsButCannotClaimMeasuredPolicyWithoutOriginal() {
+        var access=new ChatDiscussionCaptureAccess(mock(AuthenticatedRuntimeOperation.class),
+                mock(ChatUsageDispatchAuthority.class),members);
+        var binding=new cn.jia.economy.usage.UsageCaptureJournal.Binding("t","c","owner","agent","task","turn","dispatch",cap);
+        var plan=new HashMap<String,Object>(Map.of("snapshotSha256",h,"coveragePolicyVersion","CHAT_SOURCE_UNVERIFIED_V1"));
+        assertTrue(access.matchesPlan(binding,h,plan));
+        plan.put("dispatchGroup",Map.of());assertFalse(access.matchesPlan(binding,h,plan));
+        plan.put("coveragePolicyVersion","TASK_DISCUSSION_TEXT_V1");plan.put("costConfiguration",config.canonical());
+        assertFalse(access.matchesPlan(binding,h,plan));
+        plan.put("coveragePolicyVersion","UNKNOWN");assertFalse(access.matchesPlan(binding,h,plan));
+    }
+
 }

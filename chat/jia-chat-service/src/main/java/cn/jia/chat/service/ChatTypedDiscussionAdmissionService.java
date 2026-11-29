@@ -170,12 +170,14 @@ public class ChatTypedDiscussionAdmissionService {
             input.setTargetAgentId(targets.getFirst());input.setTargetAgentIds(List.copyOf(targets));
             var scope=new JuyitingConversationScope("bounty","task:"+command.taskId(),command.taskId(),targets.getFirst(),List.copyOf(targets),List.copyOf(targets));
             var admissionFacts = nativeAdmissionFacts(command,context,deliveryBasis,deliveryTargets);
-            // Only the prepared initial bounty turn. Device support is from the selected current registration,
+            // Only source-free typed bounty discussions. Device support is from the selected current registration,
             // not discussion input. No package, retained output or attached source is covered by this route.
-            boolean capture = !preparePackages && context.selectors().isEmpty()
+            // Package preflight is not a metering boundary: subsequent text-only requests use the
+            // same measured owner, with a separate capture for each original turn/dispatch.
+            boolean capture = context.selectors().isEmpty()
                     && deliveryTargets.isEmpty() && ChatTypedDeliberationContextService.parseCatalog(context.sourceCatalogJson()).isEmpty()
                     && cn.jia.chat.handler.TypedDeliberationDeclaration.TEXT_BOOTSTRAP_CAPTURE.equals(context.frozenDeclaration().get("discussionCaptureRoute"));
-            var admitted = capture ? deliberation.admitTextBootstrap(tenantId,sender,conversationId,generation,scope,input,context.facts(),admissionFacts)
+            var admitted = capture ? deliberation.admitTextDiscussion(tenantId,sender,conversationId,generation,scope,input,context.facts(),admissionFacts)
                     : deliberation.admit(tenantId,sender,conversationId,generation,scope,InteractionRoute.CHAT,input,null,context.facts(),admissionFacts);
             List<String> turnIds=admitted.dispatches().stream().map(ChatDeliberationService.Dispatch::turnId).toList();
             if(turnIds.size()!=1)throw unavailable();

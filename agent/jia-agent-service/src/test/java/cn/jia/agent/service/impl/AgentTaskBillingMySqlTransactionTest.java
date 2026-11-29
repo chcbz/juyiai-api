@@ -1624,6 +1624,13 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
     private record BoundBountyChat(ChatBountyConversationService.Discussion discussion,
                                   WorkspaceConversationAccessService access,QuotedAction action) {}
 
+    private boolean measuredDiscussionFollowup, replaceMeasuredDiscussion;
+    @Test void measuredDiscussionFollowupUsesRealDeltaAdmissionAndAcceptsMatchingPlan() throws Exception {
+        measuredDiscussionFollowup=true;verifyIndependentDiscussionBootstrap();
+    }
+    @Test void measuredDiscussionReplacementRebindsCaptureWithoutErasingOldMember() throws Exception {
+        measuredDiscussionFollowup=true;replaceMeasuredDiscussion=true;verifyIndependentDiscussionBootstrap();
+    }
     @Test void measuredDiscussionBootstrapUsesOriginalGrantAndPolicyWithoutQuoteEstimator() throws Exception {
         verifyIndependentDiscussionBootstrap();
     }
@@ -1773,10 +1780,17 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
                 var otherOwner=new AgentTaskExecutionGrantService.Scope(TENANT,CLIENT,OWNER+"-other");
                 assertFalse(membership.enrolled(otherOwner,intent.taskId(),turn,run,digest,expected));
                 assertFalse(history.hasEarlierRequest(request));request.setId(request.getId()+1);assertTrue(history.hasEarlierRequest(request));
+                if (measuredDiscussionFollowup) {
+                    presenting.set(new AuthenticatedRuntimeOperation.Device(subject,host));
+                    access.setOrigins(new cn.jia.chat.service.usage.ChatDiscussionCaptureOrigins(
+                            recommendationSql.getMapper(cn.jia.chat.deliberation.ChatDispatchAuthorityMapper.class),dao,membership));
+                    verifyMeasuredFollowup(intent,bound,typed,deliberation,dispatch,dao,relay,origins,access,membership,frozen,host,discussionPolicy);
+                }
 
             }
             when(measuredDiscussion.discussionAtAssignment(any())).thenReturn(null);
-            assertTrue(entry.admit(intent).replay());assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM agent_task_execution_member WHERE task_id=?",Integer.class,intent.taskId()));
+            assertTrue(entry.admit(intent).replay());assertEquals(measuredDiscussionFollowup?(replaceMeasuredDiscussion?3:2):1,
+                    jdbc.queryForObject("SELECT COUNT(*) FROM agent_task_execution_member WHERE task_id=?",Integer.class,intent.taskId()));
             status.setRollbackOnly();
         });
         assertEquals(0,count("chat_dispatch_outbox"));assertEquals(0,count("chat_turn"));
@@ -1842,6 +1856,104 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         assertEquals(1,independent.queryForObject("SELECT COUNT(*) FROM agent_task_execution_member WHERE task_id=? AND execution_id=? AND run_id=? AND capture_id IS NULL",Integer.class,intent.taskId(),row.getTurnId(),row.getDispatchId()));
 
         return selected;
+    }
+
+    /** Actual MySQL grant/Chat/member/source rows and public typed admission. Model output is a
+     * declared ANSWER fixture; this is not a real Provider execution or a training sample. */
+    private void verifyMeasuredFollowup(AgentTaskBountyBootstrapClaimDTO intent,ChatBountyConversationService.Discussion conversation,
+            ChatTypedDiscussionAdmissionService typed,ChatDeliberationService deliberation,ChatDispatchAuthorityService authority,
+            cn.jia.chat.deliberation.ChatDeliberationDao dao,ChatDeliberationOutboxService relay,ChatTaskDispatchOriginService origins,
+            cn.jia.chat.service.usage.ChatDiscussionCaptureAccess access,cn.jia.agent.service.usage.TaskDiscussionMembershipService membership,
+            cn.jia.chat.deliberation.ChatDispatchOutboxEntity first,AgentManagedSessionLookup.SessionFence host,
+            cn.jia.agent.skill.quote.CostConfigurationObservation policy) {
+        var codec=new ObjectMapper();var data=codec.readTree(first.getPayloadJson());
+        var plan=cn.jia.chat.deliberation.ChatContextDelivery.readPlan(codec.convertValue(data.at("/factsManifest/contextDelivery"),Map.class));
+        var receipt=new cn.jia.chat.deliberation.ChatContextDelivery.Receipt(plan.mode(),"measured-text-thread","provider-first",plan.throughMessageId());
+        deliberation.setActionFinals(new ChatActionFinalService(new cn.jia.chat.deliberation.JdbcChatTypedDeliberationStore(jdbc),dao,
+                new cn.jia.chat.handler.TypedInspectionSessionRegistry()));
+        var firstTurn=dao.findTurn(TENANT,OWNER,CLIENT,first.getTurnId());
+        var result=deliberation.persistFinal(TENANT,OWNER,CLIENT,conversation.conversationId(),conversation.generation(),intent.targetAgentId(),
+                firstTurn.getRequestId(),firstTurn.getTurnId(),firstTurn.getDispatchId(),firstTurn.getSnapshotId(),firstTurn.getContextDigest(),
+                "已整理。",5,"""
+                {"schemaVersion":5,"kind":"ANSWER","text":"已整理。","clarification":null,"action":null,"revision":null,"deliverable":false,"deliveryRelation":null}
+                """,null,receipt.wire(),new ServerResolvedAgentSender("agent","Measured agent",OWNER,CLIENT,intent.targetAgentId()));
+        assertEquals(ChatDeliberationService.FinalStatus.PERSISTED,result.status());
+        var sender=new ServerResolvedSender("user","Owner",OWNER,CLIENT,DisplayNameSource.JIACN);
+        var command=new cn.jia.chat.api.ChatTypedDeliberationWire.DiscussionCommand("DISCUSSION",intent.taskId(),intent.assignmentRevision(),
+                "再简要总结一次",null,null,null,null,List.of(),"TASK_DEFAULT");
+        typed.setDispatchAuthority(authority);typed.setPackagePreparation(mock(ChatSkillPackagePreparationService.class));
+        var admitted=typed.admit(TENANT,sender,conversation.conversationId(),"measured-followup",command);
+        assertFalse(admitted.replay());assertTrue(typed.admit(TENANT,sender,conversation.conversationId(),"measured-followup",command).replay());
+        assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM agent_task_execution_member WHERE task_id=?",Integer.class,intent.taskId()));
+        long now=System.currentTimeMillis();
+        var draft=relay.discover(now,10).stream().filter(row->admitted.turnIds().contains(row.getTurnId())&&"DISPATCH".equals(row.getEventType())).findFirst().orElseThrow();
+        var claimed=relay.claim(draft,"measured-followup",now,60000);assertNotNull(claimed);
+        var row=claimed.row();var wire=codec.readTree(row.getPayloadJson());
+        assertEquals("DELTA",wire.at("/factsManifest/contextDelivery/mode").asText());
+        String cap=wire.at("/factsManifest/taskUsageCapture/captureId").asText();
+        assertEquals(cn.jia.agent.service.usage.NativeCaptureEvidence.captureIdentity(row.getTurnId(),row.getDispatchId()),cap);
+        assertNotEquals(data.at("/factsManifest/taskUsageCapture/captureId").asText(),cap);
+        String hash=wire.path("contextHash").asText();origins.beforeSend(claimed,hash,host);
+        assertTrue(relay.acknowledgeHostedDispatch(TENANT,OWNER,CLIENT,intent.targetAgentId(),row.getDispatchId(),row.getEventId(),now));
+        assertEquals(cap,access.withCapture(null,row.getTurnId(),row.getDispatchId(),hash,cap,b->b).captureId());
+        if(replaceMeasuredDiscussion) {
+            String oldPayload=row.getPayloadJson(),oldCap=cap,oldRun=row.getDispatchId(),oldTurn=row.getTurnId(),oldHash=hash,oldEvent=row.getEventId();
+            var nested=new TransactionTemplate(manager);nested.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_NESTED);
+            deliberation.setTaskMembers((o,t,e,r,d,c)->{membership.admit(o,t,e,r,d,c);throw new InjectedFailure();});
+            assertThrows(InjectedFailure.class,()->nested.execute(st->deliberation.reprepareUnexecutedContext(
+                    TENANT,OWNER,CLIENT,intent.targetAgentId(),oldRun,oldEvent)));
+            assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM agent_task_execution_member WHERE task_id=?",Integer.class,intent.taskId()));
+            assertEquals("SENT",dao.findOutboxById(TENANT,OWNER,CLIENT,row.getEventId()).getStatus());
+            deliberation.setTaskMembers(membership);
+            assertNotNull(deliberation.reprepareUnexecutedContext(TENANT,OWNER,CLIENT,intent.targetAgentId(),oldRun,row.getEventId()));
+            assertNull(deliberation.reprepareUnexecutedContext(TENANT,OWNER,CLIENT,intent.targetAgentId(),oldRun,row.getEventId()));
+            assertEquals(oldPayload,dao.findOutboxById(TENANT,OWNER,CLIENT,row.getEventId()).getPayloadJson());
+            assertEquals(3,jdbc.queryForObject("SELECT COUNT(*) FROM agent_task_execution_member WHERE task_id=?",Integer.class,intent.taskId()));
+            assertEquals(oldCap,jdbc.queryForObject("SELECT capture_id FROM agent_task_execution_member WHERE execution_id=? AND run_id=?",String.class,oldTurn,oldRun));
+            assertThrows(ChatDeliberationException.class,()->access.withCapture(null,oldTurn,oldRun,oldHash,oldCap,b->b));
+            var replacement=relay.discover(System.currentTimeMillis(),10).stream().filter(r->oldTurn.equals(r.getTurnId())&&"DISPATCH".equals(r.getEventType())).findFirst().orElseThrow();
+            var retry=relay.claim(replacement,"measured-replacement",System.currentTimeMillis(),60000);assertNotNull(retry);
+            row=retry.row();wire=codec.readTree(row.getPayloadJson());cap=wire.at("/factsManifest/taskUsageCapture/captureId").asText();hash=wire.path("contextHash").asText();
+            assertEquals("BOOTSTRAP",wire.at("/factsManifest/contextDelivery/mode").asText());assertNotEquals(oldCap,cap);
+            assertEquals(cn.jia.agent.service.usage.NativeCaptureEvidence.captureIdentity(row.getTurnId(),row.getDispatchId()),cap);
+            origins.beforeSend(retry,hash,host);
+            assertTrue(relay.acknowledgeHostedDispatch(TENANT,OWNER,CLIENT,intent.targetAgentId(),row.getDispatchId(),row.getEventId(),System.currentTimeMillis()));
+            String run=row.getDispatchId(),turn=row.getTurnId(),currentHash=hash;
+            assertThrows(ChatDeliberationException.class,()->access.withCapture(null,turn,run,currentHash,oldCap,b->b));
+        }
+        verifyMeasuredChatCaptureHttp(access,row.getTurnId(),row.getDispatchId(),hash,cap,policy);
+        // Discussion and retry enrollment do not create another grant, escrow or money transfer.
+        assertEquals(1,count("agent_task_execution_grant"));assertEquals(1,count("economy_transaction"));
+    }
+    private void verifyMeasuredChatCaptureHttp(cn.jia.chat.service.usage.ChatDiscussionCaptureAccess access,String turn,String run,String hash,String cap,
+            cn.jia.agent.skill.quote.CostConfigurationObservation policy) {
+        try {
+            var mapper=recommendationSql.getMapper(cn.jia.economy.mapper.EconomyUsageCaptureMapper.class);
+            var journal=proxy(new cn.jia.economy.service.impl.UsageCaptureJournalImpl(mapper,event->{}),cn.jia.economy.usage.UsageCaptureJournal.class);
+            var controller=new cn.jia.chat.api.ChatDiscussionCaptureController(access,new cn.jia.agent.service.usage.RuntimeCaptureIntakeService(journal,null,null));
+            var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(controller)
+                    .setControllerAdvice(new cn.jia.core.config.ApiEnvelopeAdvice(),new cn.jia.core.config.ApiRequestEnvelopeAdvice())
+                    .addFilters(new cn.jia.core.filter.RequestIdFilter()).build();
+            var codec=new ObjectMapper();var digest=(java.util.function.Function<Object,String>)cn.jia.agent.service.usage.NativeCaptureEvidence::digest;
+            var group=Map.of("version","NATIVE_DISPATCH_GROUP_V1","executionConfigSha256","c".repeat(64),"routeSha256","d".repeat(64),"toolConfigSha256","e".repeat(64));
+            var obs=new java.util.LinkedHashMap<String,Object>(Map.of("captureProtocol","METERED_CAPTURE_V2","snapshotSha256",hash.substring(7),"executionConfigSha256","f".repeat(64),
+                    "engineVersion","codex-cli-0.167.0","rootSourceId","discussion","coveragePolicyVersion","TASK_DISCUSSION_TEXT_V1","dispatchGroup",group));
+            String record=digest.apply(List.of("USAGE_RECORD_V2",cap,"PLAN",List.of())),ack=null;
+            long before=count("economy_usage_capture_receipt");
+            for(int attempt=0;attempt<3;attempt++) {
+                var configuration=new java.util.HashMap<>(policy.canonical());if(attempt==0)configuration.put("toolPolicyVersion","0".repeat(64));
+                obs.put("costConfiguration",configuration);var e=new java.util.LinkedHashMap<String,Object>();
+                e.put("schemaVersion",2);e.put("executionId",turn);e.put("runId",run);e.put("captureId",cap);e.put("kind","PLAN");e.put("recordId",record);
+                e.put("sourceRevision","1");e.put("previousEvidenceSha256",null);e.put("observedAt",1);e.put("observation",obs);
+                String sha=digest.apply(e),id=digest.apply(java.util.Arrays.asList("USAGE_RECEIPT_V2",sha,null));e.put("evidenceSha256",sha);e.put("receiptId",id);e.put("expectedRevision",null);
+                String path="/internal/agent/chat/dispatches/"+run+"/turns/"+turn+"/contexts/"+hash.substring(7)+"/captures/"+cap+"/usage";
+                var reply=mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(path).header("Idempotency-Key",id).header("X-Request-Id",id)
+                        .contentType("application/json").content(codec.writeValueAsBytes(Map.of("protocolVersion",1,"requestId",id,"data",e)))).andReturn().getResponse();
+                if(attempt==0){assertEquals(409,reply.getStatus(),reply.getContentAsString());assertEquals(before,count("economy_usage_capture_receipt"));continue;}
+                assertEquals(200,reply.getStatus(),reply.getContentAsString());String saved=codec.readTree(reply.getContentAsByteArray()).path("data").toString();
+                if(ack!=null)assertEquals(ack,saved);ack=saved;assertEquals(before+1,count("economy_usage_capture_receipt"));
+            }
+        } catch(Exception e){throw new AssertionError(e);}
     }
 
     /** Real task policy, grant and action compiler. Only current device observations and

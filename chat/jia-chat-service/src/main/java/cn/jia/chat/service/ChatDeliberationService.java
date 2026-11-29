@@ -376,8 +376,8 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
                 taskMaterials, trustedTypedFacts, trustedTypedAdmission, null, null, null,false);
     }
 
-    // Package-internal: only the already locked typed bootstrap can request this source.
-    Admission admitTextBootstrap(String tenant,ServerResolvedSender sender,String conversation,long generation,
+    // Package-internal: only the already locked, source-free typed discussion can request this source.
+    Admission admitTextDiscussion(String tenant,ServerResolvedSender sender,String conversation,long generation,
             JuyitingConversationScope scope,ChatMessageDTO input,Map<String,Object> typed,Map<String,Object> admission) {
         return admitTrusted(tenant,sender,conversation,generation,scope,InteractionRoute.CHAT,input,null,typed,admission,null,null,null,true);
     }
@@ -519,7 +519,7 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
             InteractionRoute route, ChatMessageDTO input, Map<String, Object> taskMaterials,
             Map<String, Object> trustedTypedFacts, Map<String, Object> trustedTypedAdmission,
             Map<String, Object> trustedTypedInspection, ChatMessageEntity continuationUser,
-            Map<String, Object> continuationFacts, boolean captureTextBootstrap) {
+            Map<String, Object> continuationFacts, boolean captureTextDiscussion) {
         requireIdentity(tenantId, 50);
         ServerResolvedSender trustedSender = requireHumanSender(sender);
         String ownerJiacn = trustedSender.jiacn();
@@ -557,7 +557,7 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
                 || !scope.targetAgentId().equals(taskGrant.targetAgentId()))) throw unavailable();
         // Registration locks follow the original task/grant lock, before conversation/turn locks.
         // A replay has no new taskGrant and must retain its original frozen cost policy.
-        var discussionConfiguration=taskGrant==null || !captureTextBootstrap ? null : requireDispatchAuthority().discussionConfiguration(
+        var discussionConfiguration=taskGrant==null || !captureTextDiscussion ? null : requireDispatchAuthority().discussionConfiguration(
                 tenantId,ownerJiacn,clientId,scope.taskId(),taskGrant);
         ChatConversationEntity conversation = requireLockedConversation(
                 tenantId, ownerJiacn, clientId, conversationId, expectedGeneration);
@@ -704,8 +704,8 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
             if (taskGrant != null) {
                 var boundFacts = new LinkedHashMap<>(facts);
                 if(confirmedScope!=null)boundFacts.put("confirmedScope",ChatBountyRequirementContent.scopeFacts(confirmedScope));
-                boolean capture = captureTextBootstrap && discussionConfiguration != null && contextDraft && List.of(targetAgentId).equals(facts.get("participantAgentIds"))
-                        && !facts.containsKey("materialsInput") && contextHistory != null && !contextHistory.hasEarlierRequest(request);
+                boolean capture = captureTextDiscussion && discussionConfiguration != null && contextDraft && List.of(targetAgentId).equals(facts.get("participantAgentIds"))
+                        && !facts.containsKey("materialsInput") && contextHistory != null;
                 // The task root and Chat admission share this transaction. Persist once, before hashing the snapshot.
                 var captureId = taskMembers.admit(new cn.jia.agent.service.AgentTaskExecutionGrantService.Scope(tenantId,clientId,ownerJiacn),
                         scope.taskId(),turnId,dispatchId,requestDigest.substring("sha256:".length()),capture);
@@ -911,6 +911,19 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
         var plan = new LinkedHashMap<>(ChatContextDelivery.prepare(true, null, through).orElseThrow().wire());
         plan.put("replacesDispatchId", dispatchId);
         facts.put("authorizedContext", authorized); facts.put("contextDelivery", plan);
+        if (facts.containsKey("taskUsageCapture")) {
+            // Keep the old member and immutable source. A pre-turn rejection is NOT a zero-cost
+            // receipt; missing evidence continues to make the whole task ineligible for training.
+            // The new dispatch must never inherit the retired dispatch's capture credentials.
+            if (old.getTaskGrantId() == null || old.getTaskGrantVersion() == null || taskMembers == null
+                    || !(payload.get("taskId") instanceof String taskId)
+                    || request.getRequestDigest() == null || !request.getRequestDigest().matches("sha256:[0-9a-f]{64}"))
+                throw persistence("Metered context replacement lacks original admission");
+            String captureId = taskMembers.admit(new cn.jia.agent.service.AgentTaskExecutionGrantService.Scope(tenant,client,owner),
+                    taskId,turn.getTurnId(),replacementId,request.getRequestDigest().substring(7),true);
+            if (captureId == null) throw persistence("Metered context replacement was not enrolled");
+            facts.put("taskUsageCapture",Map.of("protocol","METERED_CAPTURE_V2","captureId",captureId));
+        }
         source.put("authorizedHistoryDigest", authorized.get("historyDigest"));
         source.put("sourceMessageIds", authorized.get("sourceMessageIds"));
         var summaryIds = (List<?>) castContextMap(authorized.get("summary")).get("sourceMessageIds");

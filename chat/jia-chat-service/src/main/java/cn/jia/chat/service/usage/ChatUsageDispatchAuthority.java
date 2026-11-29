@@ -77,7 +77,8 @@ public final class ChatUsageDispatchAuthority {
                 || taskSource(device,turnId,dispatchId,contextHash,original)==TaskSource.UNMATCHED
                 || !contextHash.equals(payload.get("contextHash")) || !Objects.equals(turn.getSnapshotId(),payload.get("contextSnapshotId"))
                 || !(payload.get("factsManifest") instanceof Map<?,?> facts) || facts.containsKey("materialsInput")
-                || !(facts.get("contextDelivery") instanceof Map<?,?> delivery) || !"BOOTSTRAP".equals(delivery.get("mode"))
+                || !(facts.get("contextDelivery") instanceof Map<?,?> delivery)
+                || !("BOOTSTRAP".equals(delivery.get("mode")) || "DELTA".equals(delivery.get("mode")))
                 || !Map.of("protocol","METERED_CAPTURE_V2","captureId",captureId).equals(facts.get("taskUsageCapture"))
                 || !(payload.get("sourceVector") instanceof Map<?,?> vector)
                 || !contextHash.equals(cn.jia.chat.service.ChatDeliberationService.digest(Map.of("sourceVector",vector,"facts",facts)))) throw denied();

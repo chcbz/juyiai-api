@@ -220,7 +220,7 @@ class ChatReviewContextAdmissionTest {
         service.setContextHistory(mock(ChatContextHistoryMapper.class));
         var members=mock(cn.jia.agent.service.TaskDiscussionMembership.class);service.setTaskMembers(members);
         when(authority.discussionConfiguration(anyString(),anyString(),anyString(),anyString(),any())).thenReturn(null);
-        service.admitTextBootstrap("0",sender,"123",1,scope,input,facts,Map.of("intent","DISCUSSION"));
+        service.admitTextDiscussion("0",sender,"123",1,scope,input,facts,Map.of("intent","DISCUSSION"));
         verify(members).admit(any(),eq(scope.taskId()),anyString(),anyString(),anyString(),eq(false));
         var snapshot=ArgumentCaptor.forClass(ChatContextSnapshotEntity.class);verify(dao).insertSnapshot(snapshot.capture());
         var saved=ChatDeliveryRevisionContractTest.JSON.readTree(snapshot.getValue().getFactsManifestJson());
@@ -233,7 +233,7 @@ class ChatReviewContextAdmissionTest {
         var policy=new cn.jia.agent.skill.quote.CostConfigurationObservation("discussion","context","a".repeat(64),"b".repeat(64),"TASK_DISCUSSION_TEXT_V1",
             List.of(new cn.jia.economy.pricing.CostRouteReference("MODEL_RESPONSE","INFERENCE","provider","model","RESPONSES_TEXT_TOKENS_V1")));
         when(authority.discussionConfiguration(eq("0"),eq("owner"),eq("client"),eq(scope.taskId()),any())).thenReturn(policy);
-        service.admitTextBootstrap("0",sender,"123",1,scope,input,facts,Map.of("intent","DISCUSSION"));
+        service.admitTextDiscussion("0",sender,"123",1,scope,input,facts,Map.of("intent","DISCUSSION"));
         var snapshot=ArgumentCaptor.forClass(ChatContextSnapshotEntity.class);verify(dao).insertSnapshot(snapshot.capture());
         var saved=ChatDeliveryRevisionContractTest.JSON.readTree(snapshot.getValue().getFactsManifestJson());
         assertEquals(policy.canonical(),ChatDeliveryRevisionContractTest.JSON.convertValue(saved.get("discussionCostConfiguration"),Map.class));
@@ -250,7 +250,25 @@ class ChatReviewContextAdmissionTest {
         when(dao.findTurnsByRequest("0","owner","client",input.getRequestId())).thenReturn(List.of(turn.getValue()));
         when(dao.findSnapshot("0","owner","client",snapshot.getValue().getSnapshotId())).thenReturn(snapshot.getValue());
         doThrow(new AssertionError("replay queried current policy")).when(authority).discussionConfiguration(anyString(),anyString(),anyString(),anyString(),any());
-        assertTrue(service.admitTextBootstrap("0",sender,"123",1,scope,input,facts,Map.of("intent","DISCUSSION")).replay());
+        assertTrue(service.admitTextDiscussion("0",sender,"123",1,scope,input,facts,Map.of("intent","DISCUSSION")).replay());
         verify(dao,times(1)).insertSnapshot(any());verify(members,times(1)).admit(any(),anyString(),anyString(),anyString(),anyString(),eq(true));
     }
+    @Test void measuredTextFollowupKeepsItsOwnAdmissionDespiteEarlierRequests() {
+        var history=mock(ChatContextHistoryMapper.class);when(history.hasEarlierRequest(any())).thenReturn(true);
+        service.setContextHistory(history);
+        var policy=new cn.jia.agent.skill.quote.CostConfigurationObservation("discussion","context","a".repeat(64),"b".repeat(64),"TASK_DISCUSSION_TEXT_V1",
+                List.of(new cn.jia.economy.pricing.CostRouteReference("MODEL_RESPONSE","INFERENCE","provider","model","RESPONSES_TEXT_TOKENS_V1")));
+        when(authority.discussionConfiguration(eq("0"),eq("owner"),eq("client"),eq(scope.taskId()),any())).thenReturn(policy);
+        var members=mock(cn.jia.agent.service.TaskDiscussionMembership.class);service.setTaskMembers(members);
+        when(members.admit(any(),any(),any(),any(),any(),eq(true))).thenReturn("c".repeat(64));
+        service.admitTextDiscussion("0",sender,"123",1,scope,input,facts,Map.of("intent","DISCUSSION"));
+        var snapshot=ArgumentCaptor.forClass(ChatContextSnapshotEntity.class);verify(dao).insertSnapshot(snapshot.capture());
+        var saved=ChatDeliveryRevisionContractTest.JSON.readTree(snapshot.getValue().getFactsManifestJson());
+        assertEquals("c".repeat(64),saved.at("/taskUsageCapture/captureId").asText());
+        assertEquals("TASK_DISCUSSION_TEXT_V1",saved.at("/discussionCostConfiguration/capturePolicyVersion").asText());
+        verify(members).admit(any(),eq(scope.taskId()),any(),any(),any(),eq(true));
+        verify(history,never()).hasEarlierRequest(any());
+    }
+
+
 }

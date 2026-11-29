@@ -24,7 +24,7 @@ public final class ChatDiscussionCaptureController {
     public ResponseEntity<?> submit(@PathVariable String dispatch,@PathVariable String turn,@PathVariable String context,@PathVariable String capture,
             @RequestBody JsonRequest<Map<String,Object>> request,@RequestHeader(value="Idempotency-Key",required=false) String key,Authentication principal){
         return wire(http.submit(turn,dispatch,request,key,fence(principal,turn,dispatch,context,capture),
-                (binding,snapshot,obs)->context.equals(snapshot) && "CHAT_SOURCE_UNVERIFIED_V1".equals(obs.get("coveragePolicyVersion")) && !obs.containsKey("dispatchGroup")));
+                (binding,snapshot,obs)->context.equals(snapshot) && access.matchesPlan(binding,snapshot,obs)));
     }
     @GetMapping(value="/receipts/{id}",produces="application/json")
     public ResponseEntity<?> receipt(@PathVariable String dispatch,@PathVariable String turn,@PathVariable String context,@PathVariable String capture,@PathVariable String id,Authentication principal){

@@ -791,6 +791,8 @@ def taskQuoteRegressionSourceSet = sourceSets.create('taskQuoteRegression') {
         include 'cn/jia/chat/service/recommendation/RecommendationUsageRecoveryTest.java'
         include 'cn/jia/chat/service/usage/ChatUsageCostRecorderTest.java'
         include 'cn/jia/chat/service/usage/ChatDiscussionCaptureOriginsTest.java'
+        include 'cn/jia/chat/service/ChatRetainedOutputAdmissionTest.java'
+        include 'cn/jia/chat/service/ChatBootstrapTransactionBoundaryTest.java'
         include 'cn/jia/chat/service/ChatDispatchAuthorityServiceTest.java'
         include 'cn/jia/chat/service/ChatReviewContextAdmissionTest.java'
         include 'cn/jia/chat/service/ChatDeliveryRevisionContractTest.java'
