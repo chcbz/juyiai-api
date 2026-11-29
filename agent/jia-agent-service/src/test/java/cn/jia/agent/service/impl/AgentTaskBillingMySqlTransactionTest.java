@@ -1045,7 +1045,9 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         assertFalse(sampleProjection.refreshPending(TENANT,"other",sid,fixtureDecoder));
         var sweep=new cn.jia.task.scheduling.ScheduleKey(CLIENT,recovery.getName(),"cron:fixture","");
         recovery.executeScheduled(new cn.jia.task.scheduling.ScheduledInvocation(TENANT,sweep,1));
-        assertEquals(sid,jdbc.queryForObject("SELECT business_key FROM task_scheduled_work WHERE handler=?",String.class,recovery.getName()));
+        assertEquals(java.util.Set.of(sid,"group-maintenance"),new java.util.HashSet<>(jdbc.queryForList(
+                "SELECT business_key FROM task_scheduled_work WHERE tenant_id=? AND client_id=? AND handler=? AND target_node=''",
+                String.class,TENANT,CLIENT,recovery.getName())));
         var work=new cn.jia.task.scheduling.ScheduledInvocation(TENANT,new cn.jia.task.scheduling.ScheduleKey(CLIENT,recovery.getName(),sid,""),2);
         int history=count("economy_task_cost_sample_revision"),money=count("economy_transaction");
         recovery.executeScheduled(work);recovery.executeScheduled(work);assertTrue(sampleProjection.pending(TENANT,CLIENT,"").isEmpty());
