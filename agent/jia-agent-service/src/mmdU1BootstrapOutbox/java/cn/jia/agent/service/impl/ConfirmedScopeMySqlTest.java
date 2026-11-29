@@ -125,7 +125,7 @@ class ConfirmedScopeMySqlTest extends SkillManagementMySqlFixture {
     private static void authenticate() {
         var context=new EsContext();context.setJiacn("owner");context.setClientId("client");EsContextHolder.setContext(context);
         var token=new JwtAuthenticationToken(Jwt.withTokenValue("fixture").header("alg","none")
-                .claim("jiacn","owner").claim("client_id","client").build(),List.of());
+                .claim("jiacn","owner").claim("client_id","client").claim("tenant_id","0").build(),List.of());
         SecurityContextHolder.getContext().setAuthentication(token);
     }
     private static void clearIdentity() {SecurityContextHolder.clearContext();EsContextHolder.clearContext();}
@@ -362,8 +362,12 @@ class ConfirmedScopeMySqlTest extends SkillManagementMySqlFixture {
     private record EditFixture(cn.jia.agent.service.AgentTaskRequirementEditService edits,
             org.springframework.test.web.servlet.MockMvc mvc,cn.jia.task.service.TaskService plans) { }
     private EditFixture editFixture() throws Exception {
-        for(String table:List.of("agent_task_meta","agent_task_requirement_snapshot","agent_task_current_requirement"))
-            jdbc.update("UPDATE "+table+" SET task_id='1' WHERE task_id='task'");
+        // Legacy snapshot digests bind task identity. Create a genuine numeric-task
+        // snapshot rather than changing the identity of an already signed fixture row.
+        for(String table:List.of("agent_task_current_requirement","agent_task_requirement_snapshot"))
+            jdbc.update("DELETE FROM "+table+" WHERE task_id='task'");
+        jdbc.update("UPDATE agent_task_meta SET task_id='1' WHERE task_id='task'");
+        tx.execute(s->service.captureOnCreate(OWNER,"1","Title",null));
         jdbc.execute(new ClassPathResource("db/agent-task-requirement-edit-operation-v1.sql").getContentAsString(StandardCharsets.UTF_8));
         jdbc.execute("CREATE TABLE fixture_edit_link(file_id VARCHAR(100),file_version INT) ENGINE=InnoDB");
         jdbc.execute("CREATE TABLE fixture_edit_summary(title VARCHAR(200),body TEXT) ENGINE=InnoDB");

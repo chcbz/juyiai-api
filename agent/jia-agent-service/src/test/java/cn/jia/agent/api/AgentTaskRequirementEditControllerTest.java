@@ -98,6 +98,12 @@ class AgentTaskRequirementEditControllerTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.confirmedScope.workItems[0].deliverables.words.value").value("800"));
         verify(service).save(any(),eq("1"),eq("scope-key"),argThat(c->payload.equals(c.scopeConfirmation())));
     }
+    @Test void malformedEnvelopeKeepsProtocolErrorInsteadOfServiceUnavailable() throws Exception {
+        mvc.perform(put("/agent/tasks/1/requirements/edit").principal(owner()).header("Idempotency-Key","scope-key")
+                .contentType(MediaType.APPLICATION_JSON).content(withScope(scope()).replace("\"protocolVersion\":1","\"protocolVersion\":2")))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("PROTOCOL_UNSUPPORTED_VERSION"));
+        verifyNoInteractions(service);
+    }
     @Test void malformedScopeOrAuthorityClaimsCannotBeCoercedOrSilentlyDiscarded() throws Exception {
         for(String payload:List.of("null","true",scope().replace("\"800\"","800"),
                 scope().replace("\"acceptanceText\":","\"amountWen\":\"1\",\"acceptanceText\":"),

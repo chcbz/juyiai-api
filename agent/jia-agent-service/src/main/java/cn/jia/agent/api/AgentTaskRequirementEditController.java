@@ -142,6 +142,12 @@ public class AgentTaskRequirementEditController {
             default -> 503;
         },"REQUIREMENT_MATERIALS_UNAVAILABLE");
     }
+    @ExceptionHandler(org.springframework.http.converter.HttpMessageNotReadableException.class)
+    public ResponseEntity<JsonResult<Void>> invalidProtocol(org.springframework.http.converter.HttpMessageNotReadableException failure) {
+        String code=Set.of("PROTOCOL_INVALID_ENVELOPE","PROTOCOL_UNSUPPORTED_VERSION","PROTOCOL_REQUEST_ID_MISMATCH")
+                .contains(failure.getMessage())?failure.getMessage():"BAD_REQUEST";
+        return error(400,code);
+    }
     @ExceptionHandler(Exception.class)
     public ResponseEntity<JsonResult<Void>> unexpected(Exception failure) { return error(503,"REQUIREMENT_UNAVAILABLE"); }
     private static <T> ResponseEntity<JsonResult<T>> ok(T view) {
