@@ -30,6 +30,7 @@ class ConfirmedScopeTest {
         var a = new WorkItem("w1", "text.summary", "1", first, Map.of(), List.of(), List.of());
         var b = new WorkItem("w1", "text.summary", "1", second, Map.of(), List.of(), List.of());
         assertEquals(payload(List.of(a)).digest(INPUTS), payload(List.of(b)).digest(INPUTS));
+        assertEquals(payload(List.of(a)).intentDigest(),payload(List.of(b)).intentDigest());
         second.put("z", new Scalar(ValueType.DECIMAL, "unit/words", "500"));
         var c = new WorkItem("w1", "text.summary", "1", second, Map.of(), List.of(), List.of());
         assertNotEquals(payload(List.of(a)).digest(INPUTS), payload(List.of(c)).digest(INPUTS));

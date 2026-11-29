@@ -78,4 +78,37 @@ class AgentTaskRequirementEditControllerTest {
         verify(service,never()).read(any(),anyString());verify(service,never()).save(any(),anyString(),anyString(),any());
     }
 
+    String scope() {
+        return """
+                {"schemaVersion":"CONFIRMED_SCOPE_V1","workItems":[{"itemId":"w1","capabilityId":"text.summary",
+                "capabilityVersion":"1","parameters":{},"deliverables":{"words":{"type":"INTEGER","unit":"unit/words","value":"800"}},
+                "inputRefs":["file@1"],"dependsOn":[]}],"acceptanceText":"交付一份800字摘要"}
+                """;
+    }
+    String withScope(String payload) {
+        String original=body("\"0\"");return original.substring(0,original.length()-2)+",\"scopeConfirmation\":"+payload+"}}";
+    }
+    @Test void explicitStructuredConfirmationUsesTheExistingSaveAndReturnsBusinessScope() throws Exception {
+        var json=tools.jackson.databind.json.JsonMapper.builder().build();
+        var payload=json.readValue(scope(),cn.jia.agent.requirement.ConfirmedScope.Payload.class);
+        when(service.save(any(),eq("1"),eq("scope-key"),any())).thenReturn(new AgentTaskRequirementEditService.View(
+                "1","1","2","事项标题","需求",List.of(new AgentTaskRequirementEditService.Attachment("file",1)),payload));
+        mvc.perform(put("/agent/tasks/1/requirements/edit").principal(owner()).header("Idempotency-Key","scope-key")
+                .contentType(MediaType.APPLICATION_JSON).content(withScope(scope())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.confirmedScope.workItems[0].deliverables.words.value").value("800"));
+        verify(service).save(any(),eq("1"),eq("scope-key"),argThat(c->payload.equals(c.scopeConfirmation())));
+    }
+    @Test void malformedScopeOrAuthorityClaimsCannotBeCoercedOrSilentlyDiscarded() throws Exception {
+        for(String payload:List.of("null","true",scope().replace("\"800\"","800"),
+                scope().replace("\"acceptanceText\":","\"amountWen\":\"1\",\"acceptanceText\":"),
+                scope().replace("\"itemId\":\"w1\"","\"itemId\":1"),
+                scope().replace("\"inputRefs\":[\"file@1\"]","\"inputRefs\":[null]"),
+                scope().replace("\"value\":\"800\"","\"value\":\"800\",\"value\":\"900\""),
+                scope().replace("\"dependsOn\":[]","\"dependsOn\":[\"w1\"]"))) {
+            mvc.perform(put("/agent/tasks/1/requirements/edit").principal(owner()).header("Idempotency-Key","scope-key")
+                    .contentType(MediaType.APPLICATION_JSON).content(withScope(payload))).andExpect(status().isBadRequest());
+        }
+        verifyNoInteractions(service);
+    }
+
 }

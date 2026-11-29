@@ -26,7 +26,7 @@ public interface AgentTaskRequirementSnapshotService {
         @Override public String toString() { return "ConfirmScopeCommand[private]"; }
     }
 
-    /** Internal confirmed-result producer only; not a browser confirmation flag or pricing API. */
+    /** Authenticated explicit structured result; never a browser confirmation flag or pricing authority. */
     Snapshot confirmScope(AgentTaskExecutionGrantService.Scope scope,String taskId,
             long expectedTaskVersion,String confirmationId,ConfirmScopeCommand command);
 

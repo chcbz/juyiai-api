@@ -15,7 +15,9 @@ import org.springframework.web.bind.annotation.*;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.json.JsonMapper;
-import java.util.List;
+import java.util.*;
+import cn.jia.agent.requirement.ConfirmedScope;
+import tools.jackson.databind.JsonNode;
 
 @RestController
 @RequestMapping("/agent/tasks/{taskId}/requirements/edit")
@@ -26,7 +28,7 @@ public class AgentTaskRequirementEditController {
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     public AgentTaskRequirementEditController(AgentTaskRequirementEditService service) { this.service=service; }
     record EditRequest(String expectedTaskVersion,String expectedRequirementRevision,String title,
-                       String description,List<AgentTaskRequirementEditService.Attachment> attachments) { }
+                       String description,List<AgentTaskRequirementEditService.Attachment> attachments,ConfirmedScope.Payload scopeConfirmation) { }
 
     @GetMapping(produces=MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<JsonResult<AgentTaskRequirementEditService.View>> read(@PathVariable String taskId,
@@ -48,6 +50,7 @@ public class AgentTaskRequirementEditController {
                     || !(data.get("description").isString() || data.get("description").isNull())) throw new IllegalArgumentException();
             if (data.get("attachments")!=null && data.get("attachments").isArray()) for (var a:data.get("attachments"))
                 if (a.get("fileId")==null || !a.get("fileId").isString() || a.get("version")==null || !a.get("version").isIntegralNumber() || !a.get("version").canConvertToInt()) throw new IllegalArgumentException();
+            if (data.has("scopeConfirmation")) validateScope(data.get("scopeConfirmation"));
             body=JSON.treeToValue(data,EditRequest.class);
         }
         catch (org.springframework.http.converter.HttpMessageNotReadableException protocol) { throw protocol; }
@@ -55,7 +58,40 @@ public class AgentTaskRequirementEditController {
         if (body==null) throw new AgentTaskRequirementEditService.Failure(AgentTaskRequirementEditService.Reason.BAD_REQUEST);
         return ok(service.save(owner,taskId,key,new AgentTaskRequirementEditService.Command(
                 version(body.expectedTaskVersion(),true),version(body.expectedRequirementRevision(),false),
-                body.title(),body.description(),body.attachments())));
+                body.title(),body.description(),body.attachments(),body.scopeConfirmation())));
+    }
+    // Validate the declared structured contract before Jackson can coerce numbers to strings.
+    // Price, owner, timestamps and server-side digests are not part of this input.
+    private static void validateScope(JsonNode scope) {
+        fields(scope,Set.of("schemaVersion","workItems","acceptanceText"));
+        text(scope.get("schemaVersion"));text(scope.get("acceptanceText"));
+        if (!scope.get("workItems").isArray()) throw new IllegalArgumentException();
+        for (var item:scope.get("workItems")) {
+            fields(item,Set.of("itemId","capabilityId","capabilityVersion","parameters","deliverables","inputRefs","dependsOn"));
+            for (String name:List.of("itemId","capabilityId","capabilityVersion")) text(item.get(name));
+            for (String name:List.of("inputRefs","dependsOn")) {
+                if (!item.get(name).isArray()) throw new IllegalArgumentException();
+                for (var ref:item.get(name)) text(ref);
+            }
+            for (String name:List.of("parameters","deliverables")) {
+                if (!item.get(name).isObject()) throw new IllegalArgumentException();
+                for (var scalar:item.get(name)) {
+                    fields(scalar,Set.of("type","unit","value"));
+                    for (String field:List.of("type","unit","value")) text(scalar.get(field));
+                }
+            }
+        }
+    }
+    private static void fields(JsonNode node,Set<String> expected) {
+        if (node==null || !node.isObject() || !new HashSet<>(node.propertyNames()).equals(expected))
+            throw new IllegalArgumentException();
+    }
+    private static void text(JsonNode node) {
+        if (node==null || !node.isString()) throw new IllegalArgumentException();
+    }
+    @ExceptionHandler(cn.jia.agent.skill.SkillMarketplaceException.class)
+    public ResponseEntity<JsonResult<Void>> scopeSpecification(cn.jia.agent.skill.SkillMarketplaceException failure) {
+        return error(failure.status()==400?400:failure.status()==409?409:503,"REQUIREMENT_SCOPE_UNAVAILABLE");
     }
     private static long version(String value,boolean zero) {
         if (value==null || !value.matches(zero?"0|[1-9][0-9]*":"[1-9][0-9]*"))

@@ -99,6 +99,12 @@ public record ConfirmedScope(long requirementRevision, String requirementSha256,
             }
         }
 
+        /** User intent only. Not a confirmed scope digest or authority over the input catalogue. */
+        public String intentDigest() {
+            return sha256(encode(Map.of("schemaVersion",schemaVersion,
+                    "workItems",workItems.stream().map(WorkItem::canonicalValue).toList(),"acceptanceText",acceptanceText)));
+        }
+
         /** Catalogue is a verified server-side fixed input digest, never a browser assertion. */
         public byte[] canonicalBytes(String inputSnapshotDigest) {
             requireSha(inputSnapshotDigest);

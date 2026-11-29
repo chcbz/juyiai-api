@@ -3,6 +3,7 @@ package cn.jia.agent.service.impl;
 import cn.jia.agent.dao.AgentTaskMetaDao;
 import cn.jia.agent.entity.AgentTaskMetaEntity;
 import cn.jia.agent.service.*;
+import cn.jia.agent.requirement.ConfirmedScope;
 import cn.jia.task.service.TaskService;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
@@ -50,7 +51,7 @@ public class AgentTaskRequirementEditServiceImpl implements AgentTaskRequirement
                         if (!requestHash.equals(priorOperation.hash())
                                 || root.getTaskVersion()!=priorOperation.taskVersion()
                                 || current.requirementRevision()!=priorOperation.revision()
-                                || !priorOperation.resultHash().equals(resultHash(current.title(),current.description(),selections(existing)))) throw failure(Reason.CONFLICT);
+                                || !priorOperation.resultHash().equals(resultHash(current.title(),current.description(),selections(existing),payload(current)))) throw failure(Reason.CONFLICT);
                         return view(current,selections(existing));
                     }
                     if (root.getTaskVersion()!=command.expectedTaskVersion()
@@ -58,11 +59,15 @@ public class AgentTaskRequirementEditServiceImpl implements AgentTaskRequirement
                         throw failure(Reason.CONFLICT);
                     if (Objects.equals(current.title(),command.title())
                             && Objects.equals(current.description(),command.description())
-                            && new HashSet<>(selections(existing)).equals(new HashSet<>(command.attachments()))) {
-                        recordOperation(scope,taskId,key,requestHash,resultHash(command.title(),command.description(),command.attachments()),root.getTaskVersion(),current.requirementRevision());
+                            && new HashSet<>(selections(existing)).equals(new HashSet<>(command.attachments()))
+                            && (command.scopeConfirmation()==null || command.scopeConfirmation().equals(payload(current)))) {
+                        recordOperation(scope,taskId,key,requestHash,resultHash(command.title(),command.description(),command.attachments(),payload(current)),root.getTaskVersion(),current.requirementRevision());
                         return view(current,selections(existing));
                     }
-                    requirements.updateCurrent(scope,taskId,current.requirementRevision(),command.title(),command.description());
+                    // Plain edits invalidate scope. Explicit confirmation instead freezes the NEW
+                    // attachment catalogue below and advances both versions exactly once.
+                    if (command.scopeConfirmation()==null)
+                        requirements.updateCurrent(scope,taskId,current.requirementRevision(),command.title(),command.description());
                     var linkScope=new PersonalWorkspaceTaskLinkService.Scope(scope.tenantId(),scope.clientId(),scope.ownerJiacn());
                     var selected=new HashSet<>(command.attachments());
                     for (var link:existing) if (!selected.contains(new Attachment(link.fileId(),link.version()))) {
@@ -75,6 +80,18 @@ public class AgentTaskRequirementEditServiceImpl implements AgentTaskRequirement
                         links.create(linkScope,taskId,new PersonalWorkspaceTaskLinkService.CreateCommand(
                                 attachment.fileId(),attachment.version(),"INPUT",key+":add:"+(index++)));
                     }
+                    ConfirmedScope.Payload confirmed=null;
+                    if (command.scopeConfirmation()!=null) {
+                        final AgentTaskRequirementSnapshotService.Snapshot saved;
+                        try {
+                            saved=requirements.confirmScope(scope,taskId,command.expectedTaskVersion(),"edit_"+key,
+                                    new AgentTaskRequirementSnapshotService.ConfirmScopeCommand(command.title(),command.description(),command.scopeConfirmation()));
+                        } catch (IllegalArgumentException invalid) { throw failure(Reason.BAD_REQUEST); }
+                        if (saved.confirmedScope()==null || saved.revision()!=command.expectedRequirementRevision()+1)
+                            throw failure(Reason.UNAVAILABLE);
+                        confirmed=new ConfirmedScope.Payload(saved.confirmedScope().schemaVersion(),
+                                saved.confirmedScope().workItems(),saved.confirmedScope().acceptanceText());
+                    }
                     // Existing task-plan columns are deliberately short summaries, not the source.
                     var planService=plans.getIfAvailable();
                     if (planService==null || !planService.updateSummaryInOwnerScope(scope.tenantId(),scope.clientId(),
@@ -82,11 +99,12 @@ public class AgentTaskRequirementEditServiceImpl implements AgentTaskRequirement
                         throw failure(Reason.UNAVAILABLE);
                     root.setTaskVersion(command.expectedTaskVersion()+1);
                     root.setUpdateTime(System.currentTimeMillis());
-                    if (tasks.updateById(root)!=1) throw failure(Reason.UNAVAILABLE);
-                    recordOperation(scope,taskId,key,requestHash,resultHash(command.title(),command.description(),command.attachments()),root.getTaskVersion(),command.expectedRequirementRevision()+1);
+                    // confirmScope already performs the task-version CAS in this transaction.
+                    if (command.scopeConfirmation()==null && tasks.updateById(root)!=1) throw failure(Reason.UNAVAILABLE);
+                    recordOperation(scope,taskId,key,requestHash,resultHash(command.title(),command.description(),command.attachments(),confirmed),root.getTaskVersion(),command.expectedRequirementRevision()+1);
                     return new View(taskId,Long.toString(root.getTaskVersion()),
                             Long.toString(command.expectedRequirementRevision()+1),command.title(),
-                            command.description(),List.copyOf(command.attachments()));
+                            command.description(),List.copyOf(command.attachments()),confirmed);
                 });
     }
 
@@ -100,7 +118,7 @@ public class AgentTaskRequirementEditServiceImpl implements AgentTaskRequirement
             if (root.getTaskVersion()!=committed.taskVersion() || current.requirementRevision()!=committed.revision())
                 throw failure(Reason.CONFLICT);
             var attachments=selections(list(scope,taskId));
-            if (!committed.resultHash().equals(resultHash(current.title(),current.description(),attachments))) throw failure(Reason.CONFLICT);
+            if (!committed.resultHash().equals(resultHash(current.title(),current.description(),attachments,payload(current)))) throw failure(Reason.CONFLICT);
             return view(current,attachments);
         });
     }
@@ -117,8 +135,8 @@ public class AgentTaskRequirementEditServiceImpl implements AgentTaskRequirement
                 + "(tenant_id,client_id,owner_jiacn,task_id,operation_key,request_sha256,result_sha256,task_version,requirement_revision) VALUES (?,?,?,?,?,?,?,?,?)",
                 scope.tenantId(),scope.clientId(),scope.ownerJiacn(),taskId,key,hash,resultHash,taskVersion,revision)!=1) throw failure(Reason.UNAVAILABLE);
     }
-    private static String resultHash(String title,String description,List<Attachment> attachments) {
-        return requestHash(new Command(0,1,title,description,attachments));
+    private static String resultHash(String title,String description,List<Attachment> attachments,ConfirmedScope.Payload confirmed) {
+        return requestHash(new Command(0,1,title,description,attachments,confirmed));
     }
     private static String requestHash(Command command) {
         try {
@@ -128,6 +146,10 @@ public class AgentTaskRequirementEditServiceImpl implements AgentTaskRequirement
             fields.add(Long.toString(command.expectedRequirementRevision()));fields.add(command.title());fields.add(command.description());
             command.attachments().stream().sorted(Comparator.comparing(Attachment::fileId).thenComparingInt(Attachment::version))
                     .forEach(a -> {fields.add(a.fileId());fields.add(Integer.toString(a.version()));});
+            if (command.scopeConfirmation()!=null) {
+                fields.set(0,"MATTER_EDIT_SCOPE_V1");
+                fields.add(command.scopeConfirmation().intentDigest());
+            }
             for (String field:fields) {
                 byte[] bytes=field.getBytes(java.nio.charset.StandardCharsets.UTF_8);
                 digest.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.length).array());digest.update(bytes);
@@ -164,7 +186,11 @@ public class AgentTaskRequirementEditServiceImpl implements AgentTaskRequirement
     }
     private static View view(AgentTaskRequirementSnapshotService.CurrentSnapshot current,List<Attachment> attachments) {
         return new View(current.taskId(),Long.toString(current.taskVersion()),Long.toString(current.requirementRevision()),
-                current.title(),current.description(),attachments);
+                current.title(),current.description(),attachments,payload(current));
+    }
+    private static ConfirmedScope.Payload payload(AgentTaskRequirementSnapshotService.CurrentSnapshot current) {
+        var scope=current.confirmedScope();
+        return scope==null?null:new ConfirmedScope.Payload(scope.schemaVersion(),scope.workItems(),scope.acceptanceText());
     }
     private static void validate(String key,Command command) {
         validKey(key);
@@ -176,6 +202,8 @@ public class AgentTaskRequirementEditServiceImpl implements AgentTaskRequirement
                 || (command.description().isBlank() && command.attachments().isEmpty())
                 || new HashSet<>(command.attachments()).size()!=command.attachments().size()) throw failure(Reason.BAD_REQUEST);
         AgentTaskRequirementSnapshotServiceImpl.validateOriginalInput(command.title(),command.description());
+        if (command.scopeConfirmation()!=null)
+            AgentTaskRequirementSnapshotServiceImpl.validateOriginalInput(command.title(),command.scopeConfirmation().acceptanceText());
         for (var a:command.attachments()) if (a==null || a.fileId()==null || a.fileId().isBlank()
                 || a.fileId().length()>100 || !a.fileId().equals(a.fileId().strip()) || a.version()<1)
             throw failure(Reason.BAD_REQUEST);

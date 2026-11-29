@@ -357,4 +357,113 @@ class ConfirmedScopeMySqlTest extends SkillManagementMySqlFixture {
         try {if(!latch.await(15,TimeUnit.SECONDS))throw new IllegalStateException("fixture latch timed out");}
         catch(InterruptedException failure){Thread.currentThread().interrupt();throw new IllegalStateException(failure);}
     }
+    // Native MySQL scope/current/version/receipt writes; the input-link and task-summary ports
+    // below have explicit JDBC fixtures, not production uploads, JWTs or Provider samples.
+    private record EditFixture(cn.jia.agent.service.AgentTaskRequirementEditService edits,
+            org.springframework.test.web.servlet.MockMvc mvc,cn.jia.task.service.TaskService plans) { }
+    private EditFixture editFixture() throws Exception {
+        for(String table:List.of("agent_task_meta","agent_task_requirement_snapshot","agent_task_current_requirement"))
+            jdbc.update("UPDATE "+table+" SET task_id='1' WHERE task_id='task'");
+        jdbc.execute(new ClassPathResource("db/agent-task-requirement-edit-operation-v1.sql").getContentAsString(StandardCharsets.UTF_8));
+        jdbc.execute("CREATE TABLE fixture_edit_link(file_id VARCHAR(100),file_version INT) ENGINE=InnoDB");
+        jdbc.execute("CREATE TABLE fixture_edit_summary(title VARCHAR(200),body TEXT) ENGINE=InnoDB");
+        jdbc.update("INSERT INTO fixture_edit_link VALUES ('f-text',1)");jdbc.update("INSERT INTO fixture_edit_summary VALUES ('Title',NULL)");
+        var links=mock(cn.jia.agent.service.PersonalWorkspaceTaskLinkService.class);
+        when(links.list(any(),eq("1"),isNull())).thenAnswer(i->new cn.jia.agent.service.PersonalWorkspaceTaskLinkService.LinkListView(
+                jdbc.query("SELECT file_id,file_version FROM fixture_edit_link",(r,n)->new cn.jia.agent.service.PersonalWorkspaceTaskLinkService.LinkView(
+                        r.getString(1),"1",r.getString(1),r.getInt(2),"INPUT","ACTIVE",1,1)),null));
+        when(links.detach(any(),eq("1"),anyString(),anyString(),anyString())).thenAnswer(i->{jdbc.update("DELETE FROM fixture_edit_link WHERE file_id=?",(String)i.getArgument(2));return null;});
+        when(links.create(any(),eq("1"),any())).thenAnswer(i->{var c=i.<cn.jia.agent.service.PersonalWorkspaceTaskLinkService.CreateCommand>getArgument(2);
+            jdbc.update("INSERT INTO fixture_edit_link VALUES (?,?)",c.fileId(),c.version());return null;});
+        when(catalogues.snapshotTaskInputsWithinLockedTask(OWNER,"1")).thenAnswer(i->{
+            var inputs=jdbc.query("SELECT file_id,file_version FROM fixture_edit_link ORDER BY file_id",(r,n)->
+                    new AgentTaskExecutionGrantService.AuthorizedInput(r.getString(1),r.getInt(2),"INPUT","text/plain",1000,"a".repeat(64)));
+            String digest=cn.jia.core.util.CanonicalValueEncoding.digest(inputs.stream().map(v->Map.of("file",v.fileId(),"version",Integer.toString(v.version()))).toList());
+            return new AgentTaskExecutionGrantService.InputCatalogue(digest,inputs);
+        });
+        var plans=mock(cn.jia.task.service.TaskService.class);
+        when(plans.updateSummaryInOwnerScope(eq("0"),eq("client"),eq("owner"),eq(1L),anyString(),anyString()))
+                .thenAnswer(i->jdbc.update("UPDATE fixture_edit_summary SET title=?,body=?",(String)i.getArgument(4),(String)i.getArgument(5))==1);
+        @SuppressWarnings("unchecked") ObjectProvider<cn.jia.task.service.TaskService> provider=mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(plans);
+        var edits=new AgentTaskRequirementEditServiceImpl(new AgentTaskMutationTransactionImpl(roots,new DataSourceTransactionManager(jdbc.getDataSource())),
+                service,links,roots,provider,jdbc);
+        var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(new cn.jia.agent.api.AgentTaskRequirementEditController(edits))
+                .setControllerAdvice(new cn.jia.core.config.ApiEnvelopeAdvice(),new cn.jia.core.config.ApiRequestEnvelopeAdvice(),new cn.jia.core.config.ExceptionHandlerAdvice())
+                .addFilters(new cn.jia.core.filter.RequestIdFilter()).build();
+        return new EditFixture(edits,mvc,plans);
+    }
+    private cn.jia.agent.service.AgentTaskRequirementEditService.Command editCommand(long version,long revision,String value,String file,int fileVersion) {
+        var payload=command("text.summary","words","unit/words",value,List.of(file+"@"+fileVersion)).payload();
+        return new cn.jia.agent.service.AgentTaskRequirementEditService.Command(version,revision,"Title","Body",
+                List.of(new cn.jia.agent.service.AgentTaskRequirementEditService.Attachment(file,fileVersion)),payload);
+    }
+    private org.springframework.test.web.servlet.ResultActions putScope(EditFixture f,String key,
+            cn.jia.agent.service.AgentTaskRequirementEditService.Command c) throws Exception {
+        var data=new LinkedHashMap<String,Object>();data.put("expectedTaskVersion",Long.toString(c.expectedTaskVersion()));
+        data.put("expectedRequirementRevision",Long.toString(c.expectedRequirementRevision()));data.put("title",c.title());
+        data.put("description",c.description());data.put("attachments",c.attachments());if(c.scopeConfirmation()!=null)data.put("scopeConfirmation",c.scopeConfirmation());
+        String body=new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(Map.of("protocolVersion",1,"requestId","scope-edit","data",data));
+        return f.mvc().perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/agent/tasks/1/requirements/edit")
+                .principal(SecurityContextHolder.getContext().getAuthentication()).header("Idempotency-Key",key)
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON).content(body));
+    }
+    @Test void actualEditHttpConfirmsNewCatalogueAndReplaysOneOriginalScope() throws Exception {
+        var f=editFixture();var command=editCommand(0,1,"800","f-doc",3);
+        putScope(f,"scope-edit",command).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.taskVersion").value("1"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.confirmedScope.workItems[0].inputRefs[0]").value("f-doc@3"));
+        var confirmed=service.readCurrent(OWNER,"1").confirmedScope();assertNotNull(confirmed);
+        assertEquals(command.scopeConfirmation().digest(tx.execute(s->catalogues.snapshotTaskInputsWithinLockedTask(OWNER,"1").digest())),confirmed.scopeSha256());
+        assertEquals(1,version());assertEquals(2,snapshots());
+        putScope(f,"scope-edit",command).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk());
+        assertEquals(command.scopeConfirmation(),f.edits().readSaved(OWNER,"1","scope-edit").confirmedScope());
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM agent_task_requirement_edit_operation",Integer.class));assertEquals(1,version());
+        putScope(f,"scope-edit",editCommand(0,1,"900","f-doc",3)).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isConflict());
+        var same=editCommand(1,2,"800","f-doc",3);
+        assertEquals("1",f.edits().save(OWNER,"1","same-scope",same).taskVersion());assertEquals(2,snapshots());
+        var plain=new cn.jia.agent.service.AgentTaskRequirementEditService.Command(1,2,"Changed","Changed body",same.attachments());
+        assertNull(f.edits().save(OWNER,"1","plain-edit",plain).confirmedScope());assertEquals(2,version());
+        assertEquals(confirmed,service.read(OWNER,"1",2).confirmedScope(),"Historical confirmed scope is not erased");
+        assertThrows(cn.jia.agent.service.AgentTaskRequirementEditService.Failure.class,()->f.edits().readSaved(OWNER,"1","scope-edit"));
+    }
+    @Test void scopedEditFailureAfterConfirmationRollsBackCatalogueSnapshotVersionAndReceipt() throws Exception {
+        var f=editFixture();when(f.plans().updateSummaryInOwnerScope(anyString(),anyString(),anyString(),anyLong(),anyString(),anyString())).thenReturn(false);
+        putScope(f,"scope-fail",editCommand(0,1,"800","f-doc",3)).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isServiceUnavailable());
+        assertEquals(0,version());assertEquals(1,snapshots());assertNull(service.readCurrent(OWNER,"1").confirmedScope());
+        assertEquals("f-text",jdbc.queryForObject("SELECT file_id FROM fixture_edit_link",String.class));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM agent_task_requirement_edit_operation",Integer.class));
+    }
+    @Test void scopedEditRejectsInvalidSpecificationForeignInputsIdentityAndFundedTasks() throws Exception {
+        var f=editFixture();
+        putScope(f,"invalid-parameter",editCommand(0,1,"10001","f-doc",3)).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isBadRequest());
+        var command=editCommand(0,1,"800","f-text",1);
+        var foreign=new cn.jia.agent.service.AgentTaskRequirementEditService.Command(0,1,"Title","Body",command.attachments(),
+                command("text.summary","words","unit/words","800",List.of("foreign@1")).payload());
+        putScope(f,"foreign-input",foreign).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isBadRequest());
+        var unknown=new cn.jia.agent.service.AgentTaskRequirementEditService.Command(0,1,"Title","Body",command.attachments(),
+                command("unknown","words","unit/words","800",List.of("f-text@1")).payload());
+        putScope(f,"unknown-spec",unknown).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isConflict());
+        EsContextHolder.getContext().setJiacn("other");
+        putScope(f,"wrong-actor",command).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isBadRequest());authenticate();
+        assertThrows(cn.jia.agent.exception.AgentTaskCollaborationException.class,()->f.edits().save(
+                new AgentTaskExecutionGrantService.Scope("0","client","other"),"1","foreign-owner",command));
+        jdbc.update("INSERT INTO agent_task_funding VALUES ('0','client','owner','1')");
+        putScope(f,"funded",command).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isConflict());
+        assertEquals(0,version());assertEquals(1,snapshots());assertNull(service.readCurrent(OWNER,"1").confirmedScope());
+        assertEquals("f-text",jdbc.queryForObject("SELECT file_id FROM fixture_edit_link",String.class));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM agent_task_requirement_edit_operation",Integer.class));
+    }
+    @Test void scopedEditReceiptContentIsBoundAndConcurrentReplayCommitsOnce() throws Exception {
+        var f=editFixture();var command=editCommand(0,1,"800","f-text",1);
+        var pool=Executors.newFixedThreadPool(2);
+        try {
+            Callable<cn.jia.agent.service.AgentTaskRequirementEditService.View> call=()->{authenticate();try{return f.edits().save(OWNER,"1","parallel-scope",command);}finally{clearIdentity();}};
+            var a=pool.submit(call);var b=pool.submit(call);assertEquals(a.get(10,TimeUnit.SECONDS),b.get(10,TimeUnit.SECONDS));
+        } finally {pool.shutdownNow();}
+        assertEquals(1,version());assertEquals(2,snapshots());
+        jdbc.update("UPDATE agent_task_requirement_edit_operation SET result_sha256=?","b".repeat(64));
+        assertThrows(cn.jia.agent.service.AgentTaskRequirementEditService.Failure.class,()->f.edits().readSaved(OWNER,"1","parallel-scope"));
+    }
+
 }
