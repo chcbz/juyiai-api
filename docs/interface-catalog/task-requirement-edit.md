@@ -37,3 +37,11 @@ API根锁统一owner/待承办权限、并发与事务；普通open且无指派/
 先按固定候选执行受控备份及停写迁移：新建current/edit-operation两表（无CHECK），从既有完整快照的最高revision精确复制当前输入及原摘要；不从TaskPlan补全文，不覆盖已有current，不修改历史。资源见mapper `db/agent-task-current-requirement-v1.sql`、`agent-task-requirement-edit-operation-v1.sql`、`agent-task-current-requirement-backfill-v1.sql`。正常应用启动不执行DDL/回填。新旧API不可同时写；回退旧API前须把未冻结current按原摘要补成业务兼容快照，不能直接回退后读取陈旧历史。
 
 回归：CurrentRequirementTransaction、RequirementEditService/Controller、SnapshotService、ExecutionGrant、CreationOperation及推荐消费者；新表迁移尚须真实MySQL及生产独立验证。源码/Flow/安装状态以根handoff为准。
+
+## 2026-11-30 同一路由的已发布范围选项
+
+GET原路由可带`includeScopeOptions=true`，仍先验证当前owner/未承办/未资金化，并在同一task根锁内读取当前需求与同tenant/client已批准版本绑定的ACTIVE规格。View的`scopeOptions`为数组，元素为`{capabilityId,capabilityVersion,fields}`；fields原样投影声明的`parameters.*`/`deliverables.*`及type/unit/required/min/max/values/maxLength，不返回成本分桶、价格、样本或设备配置。无有效声明返回空数组，不按Agent名称补造；普通GET/PUT和携带原Idempotency-Key的恢复查询不额外发现，scopeOptions为null。选项只是业务表单来源，不代表已安装、可执行或已有价格依据。
+
+选项读取复核语义摘要与行身份，损坏503；撤回、不批准、不同client不列出。保存仍独立锁读发布规格及固定资料，读取成功不替代提交时校验。前端在原需求编辑弹层按声明构造多工作项、资料/前项引用、验收要求，并由用户明确勾选确认后才传scopeConfirmation；不默认确认、不从正文推断数量或能力。字段显示沿声明标识/单位，不使用猜测的业务名称映射。新旧客户端忽略无关新增字段；缺少scopeOptions的旧服务不显示伪造选项。
+
+共同报文`agent/jia-agent-service/src/test/resources/contracts/matter-requirement-scope-v1.json`与Web `tests/fixtures/matter-requirement-scope-v1.json`逐字一致；Controller与真实Vue编辑器均消费。增加`ConfirmedScopeMySqlTest.actualEditDiscoveryUsesPublishedDomainSpecificationsAndDoesNotGrantExecution`；费用算法和完整真成本的验收仍需另外取得，不把该夹具当生产基准。

@@ -98,6 +98,22 @@ class AgentTaskRequirementEditControllerTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.confirmedScope.workItems[0].deliverables.words.value").value("800"));
         verify(service).save(any(),eq("1"),eq("scope-key"),argThat(c->payload.equals(c.scopeConfirmation())));
     }
+    @Test void sameStructuredWireFixtureDrivesDiscoveryAndConfirmation() throws Exception {
+        var json=tools.jackson.databind.json.JsonMapper.builder().build();
+        try(var in=getClass().getResourceAsStream("/contracts/matter-requirement-scope-v1.json")) {
+            var wire=json.readTree(in);
+            var before=json.treeToValue(wire.at("/read/response/data"),AgentTaskRequirementEditService.View.class);
+            var after=json.treeToValue(wire.at("/save/response/data"),AgentTaskRequirementEditService.View.class);
+            when(service.readForScope(any(),eq("1"))).thenReturn(before);
+            when(service.save(any(),eq("1"),eq("scope-fixture"),any())).thenReturn(after);
+            mvc.perform(get("/agent/tasks/1/requirements/edit").param("includeScopeOptions","true").principal(owner()))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.scopeOptions[0].fields['deliverables.words'].unit").value("unit/words"));
+            mvc.perform(put("/agent/tasks/1/requirements/edit").principal(owner()).header("Idempotency-Key","scope-fixture")
+                    .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(wire.at("/save/body"))))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.confirmedScope.acceptanceText").value(after.confirmedScope().acceptanceText()));
+            verify(service).save(any(),eq("1"),eq("scope-fixture"),argThat(c->after.confirmedScope().equals(c.scopeConfirmation())));
+        }
+    }
     @Test void malformedEnvelopeKeepsProtocolErrorInsteadOfServiceUnavailable() throws Exception {
         mvc.perform(put("/agent/tasks/1/requirements/edit").principal(owner()).header("Idempotency-Key","scope-key")
                 .contentType(MediaType.APPLICATION_JSON).content(withScope(scope()).replace("\"protocolVersion\":1","\"protocolVersion\":2")))

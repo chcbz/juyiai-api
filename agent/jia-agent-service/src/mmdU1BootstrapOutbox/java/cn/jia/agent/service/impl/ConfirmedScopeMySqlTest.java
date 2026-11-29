@@ -392,6 +392,7 @@ class ConfirmedScopeMySqlTest extends SkillManagementMySqlFixture {
         when(provider.getIfAvailable()).thenReturn(plans);
         var edits=new AgentTaskRequirementEditServiceImpl(new AgentTaskMutationTransactionImpl(roots,new DataSourceTransactionManager(jdbc.getDataSource())),
                 service,links,roots,provider,jdbc);
+        edits.scopeOptions(specifications);
         var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(new cn.jia.agent.api.AgentTaskRequirementEditController(edits))
                 .setControllerAdvice(new cn.jia.core.config.ApiEnvelopeAdvice(),new cn.jia.core.config.ApiRequestEnvelopeAdvice(),new cn.jia.core.config.ExceptionHandlerAdvice())
                 .addFilters(new cn.jia.core.filter.RequestIdFilter()).build();
@@ -411,6 +412,27 @@ class ConfirmedScopeMySqlTest extends SkillManagementMySqlFixture {
         return f.mvc().perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/agent/tasks/1/requirements/edit")
                 .principal(SecurityContextHolder.getContext().getAuthentication()).header("Idempotency-Key",key)
                 .contentType(org.springframework.http.MediaType.APPLICATION_JSON).content(body));
+    }
+    @Test void actualEditDiscoveryUsesPublishedDomainSpecificationsAndDoesNotGrantExecution() throws Exception {
+        var f=editFixture();
+        f.mvc().perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/agent/tasks/1/requirements/edit")
+                .param("includeScopeOptions","true").principal(SecurityContextHolder.getContext().getAuthentication()))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.scopeOptions.length()").value(3))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.scopeOptions[0].fields").isMap())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.scopeOptions[0].buckets").doesNotExist());
+        assertEquals(0,version());assertEquals(1,snapshots());
+        assertTrue(specifications.requirementOptions("0","foreign").isEmpty());
+        assertTrue(specifications.requirementOptions("0","client ").isEmpty());
+        jdbc.update("UPDATE agent_skill_product_version SET review_status='PENDING'");
+        assertTrue(f.edits().readForScope(OWNER,"1").scopeOptions().isEmpty());
+        jdbc.update("UPDATE agent_skill_product_version SET review_status='APPROVED'");
+        jdbc.update("UPDATE agent_capability_quote_spec SET status='WITHDRAWN' WHERE capability_id='text.summary'");
+        assertEquals(2,f.edits().readForScope(OWNER,"1").scopeOptions().size());
+        jdbc.update("UPDATE agent_capability_quote_spec SET spec_json=JSON_SET(spec_json,'$.version','2') WHERE capability_id='visual.asset'");
+        assertThrows(cn.jia.agent.skill.SkillMarketplaceException.class,()->f.edits().readForScope(OWNER,"1"));
+        jdbc.update("INSERT INTO agent_task_funding VALUES ('0','client','owner','1')");
+        assertThrows(cn.jia.agent.service.AgentTaskRequirementEditService.Failure.class,()->f.edits().readForScope(OWNER,"1"));
     }
     @Test void actualEditHttpConfirmsNewCatalogueAndReplaysOneOriginalScope() throws Exception {
         var f=editFixture();var command=editCommand(0,1,"800","f-doc",3);

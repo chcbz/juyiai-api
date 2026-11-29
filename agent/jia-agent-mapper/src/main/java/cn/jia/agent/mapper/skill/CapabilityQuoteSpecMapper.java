@@ -71,6 +71,21 @@ public interface CapabilityQuoteSpecMapper {
             """)
     List<StoredSpec> published(@Param("tenantId") String tenant,@Param("clientId") String client,
             @Param("keys") List<SpecKey> keys,@Param("locking") boolean locking);
+    /** Public-in-domain declarations only; this is not an installed execution capability. */
+    @Select("""
+            SELECT s.capability_id,s.version,s.spec_sha,s.spec_json,s.status
+            FROM agent_capability_quote_spec s
+            WHERE s.tenant_id=#{tenantId} AND s.client_id=#{clientId}
+              AND OCTET_LENGTH(s.tenant_id)=OCTET_LENGTH(#{tenantId})
+              AND OCTET_LENGTH(s.client_id)=OCTET_LENGTH(#{clientId}) AND s.status='ACTIVE'
+              AND EXISTS (SELECT 1 FROM agent_skill_quote_spec_binding b
+                  JOIN agent_skill_product_version v ON v.tenant_id=b.tenant_id AND v.client_id=b.client_id
+                    AND v.product_version_id=b.product_version_id
+                  WHERE b.tenant_id=s.tenant_id AND b.client_id=s.client_id AND b.capability_id=s.capability_id
+                    AND b.capability_version=s.version AND b.semantic_sha=s.spec_sha AND v.review_status='APPROVED')
+            ORDER BY s.capability_id,s.version
+            """)
+    List<StoredSpec> available(@Param("tenantId") String tenant,@Param("clientId") String client);
     @Update("UPDATE agent_capability_quote_spec SET status='WITHDRAWN' WHERE "+SCOPE
             +" AND capability_id=#{capabilityId} AND version=#{version} AND spec_sha=#{sha} AND status='ACTIVE'")
     int withdraw(@Param("tenantId") String tenant,@Param("clientId") String client,

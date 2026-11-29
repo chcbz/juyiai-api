@@ -64,6 +64,22 @@ public final class PublishedCapabilityQuoteSpecs {
         return Map.copyOf(result);
     }
 
+    /** Form discovery reads declared constraints, never cost buckets, prices or inferred defaults. */
+    public List<cn.jia.agent.service.AgentTaskRequirementEditService.CapabilityOption> requirementOptions(String tenant,String client) {
+        require(tenant!=null&&!tenant.isBlank()&&client!=null&&!client.isBlank(),400,"BAD_REQUEST");
+        var result=new ArrayList<cn.jia.agent.service.AgentTaskRequirementEditService.CapabilityOption>();
+        var seen=new HashSet<SpecKey>();
+        for(var stored:mapper.available(tenant,client)) {
+            CapabilityQuoteSpec spec;
+            try {spec=CapabilityQuoteSpecJson.readStored(stored.specJson(),stored.specSha());}
+            catch(IllegalStateException corrupt){throw new SkillMarketplaceException(503,"CAPABILITY_QUOTE_SPEC_CORRUPT");}
+            require("ACTIVE".equals(stored.status())&&spec.capabilityId().equals(stored.capabilityId())
+                    &&spec.version().equals(stored.version())&&seen.add(new SpecKey(stored.capabilityId(),stored.version())),503,"CAPABILITY_QUOTE_SPEC_CORRUPT");
+            result.add(new cn.jia.agent.service.AgentTaskRequirementEditService.CapabilityOption(spec.capabilityId(),spec.version(),spec.fields()));
+        }
+        return List.copyOf(result);
+    }
+
     /** New confirmations lock the adopted rows through the original task transaction. Historical replay skips this. */
     public void validateForConfirmation(String tenant,String client,List<WorkItem> items) {
         require(TransactionSynchronizationManager.isActualTransactionActive(),503,"CAPABILITY_QUOTE_SPEC_TRANSACTION_REQUIRED");

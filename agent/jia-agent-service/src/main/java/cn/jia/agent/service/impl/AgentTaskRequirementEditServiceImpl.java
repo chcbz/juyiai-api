@@ -29,6 +29,19 @@ public class AgentTaskRequirementEditServiceImpl implements AgentTaskRequirement
         this.tasks=tasks; this.plans=plans; this.jdbc=jdbc;
     }
 
+    private cn.jia.agent.skill.PublishedCapabilityQuoteSpecs publishedSpecifications;
+    @Inject public void scopeOptions(cn.jia.agent.skill.PublishedCapabilityQuoteSpecs specifications) { this.publishedSpecifications=specifications; }
+
+    @Override public View readForScope(AgentTaskExecutionGrantService.Scope scope,String taskId) {
+        return transactions.executeWithLockedTaskRootInOwnerScope(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),taskId,root -> {
+            editable(scope,taskId,root);
+            if(publishedSpecifications==null)throw failure(Reason.UNAVAILABLE);
+            var current=view(requirements.readCurrent(scope,taskId),selections(list(scope,taskId)));
+            return new View(current.taskId(),current.taskVersion(),current.requirementRevision(),current.title(),current.description(),
+                    current.attachments(),current.confirmedScope(),publishedSpecifications.requirementOptions(scope.tenantId(),scope.clientId()));
+        });
+    }
+
     @Override public View read(AgentTaskExecutionGrantService.Scope scope, String taskId) {
         return transactions.executeWithLockedTaskRootInOwnerScope(scope.tenantId(),scope.clientId(),
                 scope.ownerJiacn(),taskId,root -> {

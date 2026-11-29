@@ -1,0 +1,131 @@
+{
+  "description": "Shared API/Web business wire fixture, synthetic declared capability; not production authorization or measured cost.",
+  "read": {
+    "path": "/agent/tasks/1/requirements/edit",
+    "query": {
+      "includeScopeOptions": true
+    },
+    "response": {
+      "protocolVersion": 1,
+      "requestId": "scope-fixture",
+      "code": "E0",
+      "msg": "ok",
+      "data": {
+        "taskId": "1",
+        "taskVersion": "0",
+        "requirementRevision": "1",
+        "title": "事项标题",
+        "description": "需求",
+        "attachments": [
+          {
+            "fileId": "file",
+            "version": 1
+          }
+        ],
+        "confirmedScope": null,
+        "scopeOptions": [
+          {
+            "capabilityId": "text.summary",
+            "capabilityVersion": "1",
+            "fields": {
+              "deliverables.words": {
+                "type": "INTEGER",
+                "unit": "unit/words",
+                "required": true,
+                "min": "1",
+                "max": "10000",
+                "values": [],
+                "maxLength": null
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "save": {
+    "path": "/agent/tasks/1/requirements/edit",
+    "body": {
+      "protocolVersion": 1,
+      "requestId": "scope-fixture",
+      "data": {
+        "expectedTaskVersion": "0",
+        "expectedRequirementRevision": "1",
+        "title": "事项标题",
+        "description": "需求",
+        "attachments": [
+          {
+            "fileId": "file",
+            "version": 1
+          }
+        ],
+        "scopeConfirmation": {
+          "schemaVersion": "CONFIRMED_SCOPE_V1",
+          "workItems": [
+            {
+              "itemId": "scope-item-1",
+              "capabilityId": "text.summary",
+              "capabilityVersion": "1",
+              "parameters": {},
+              "deliverables": {
+                "words": {
+                  "type": "INTEGER",
+                  "unit": "unit/words",
+                  "value": "800"
+                }
+              },
+              "inputRefs": [
+                "file@1"
+              ],
+              "dependsOn": []
+            }
+          ],
+          "acceptanceText": "交付一份800字摘要，列出三条结论。"
+        }
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "requestId": "scope-fixture",
+      "code": "E0",
+      "msg": "ok",
+      "data": {
+        "taskId": "1",
+        "taskVersion": "1",
+        "requirementRevision": "2",
+        "title": "事项标题",
+        "description": "需求",
+        "attachments": [
+          {
+            "fileId": "file",
+            "version": 1
+          }
+        ],
+        "confirmedScope": {
+          "schemaVersion": "CONFIRMED_SCOPE_V1",
+          "workItems": [
+            {
+              "itemId": "scope-item-1",
+              "capabilityId": "text.summary",
+              "capabilityVersion": "1",
+              "parameters": {},
+              "deliverables": {
+                "words": {
+                  "type": "INTEGER",
+                  "unit": "unit/words",
+                  "value": "800"
+                }
+              },
+              "inputRefs": [
+                "file@1"
+              ],
+              "dependsOn": []
+            }
+          ],
+          "acceptanceText": "交付一份800字摘要，列出三条结论。"
+        },
+        "scopeOptions": null
+      }
+    }
+  }
+}

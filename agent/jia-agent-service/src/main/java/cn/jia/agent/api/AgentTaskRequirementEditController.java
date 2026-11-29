@@ -32,9 +32,10 @@ public class AgentTaskRequirementEditController {
 
     @GetMapping(produces=MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<JsonResult<AgentTaskRequirementEditService.View>> read(@PathVariable String taskId,
-            @RequestHeader(value="Idempotency-Key",required=false) String key, Authentication authentication) {
+            @RequestHeader(value="Idempotency-Key",required=false) String key,
+            @RequestParam(defaultValue="false") boolean includeScopeOptions,Authentication authentication) {
         var owner=scope(authentication);
-        return ok(key==null?service.read(owner,taskId):service.readSaved(owner,taskId,key));
+        return ok(key==null?(includeScopeOptions?service.readForScope(owner,taskId):service.read(owner,taskId)):service.readSaved(owner,taskId,key));
     }
     @PutMapping(consumes=MediaType.APPLICATION_JSON_VALUE,produces=MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<JsonResult<AgentTaskRequirementEditService.View>> save(@PathVariable String taskId,
