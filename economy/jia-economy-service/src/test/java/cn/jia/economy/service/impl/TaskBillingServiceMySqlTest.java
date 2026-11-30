@@ -1166,8 +1166,11 @@ class TaskBillingServiceMySqlTest {
         assertEquals(cn.jia.economy.pricing.GroupTariffSnapshot.capture(book).tariffSha(),provenance.tariffSha());
         for(var table:List.of("economy_budget_domain_epoch","economy_budget_group_head","economy_budget_publish_approval"))assertEquals(0,count(table));
         jdbc.update("DELETE FROM economy_model_price_current");
+        // The actual tariff mutation advances the domain epoch via its existing trigger.
+        // A rejected export must neither suppress nor change that independent invalidation.
+        Long invalidated=maintenance.readDomainEpoch(SCOPE);assertNotNull(invalidated);
         assertThrows(cn.jia.economy.pricing.TaskPricingService.Unavailable.class,()->exporter.freeze(TASK,source,pin,w.decoder()));
-        assertEquals(0,count("economy_budget_domain_epoch"));
+        assertEquals(invalidated,maintenance.readDomainEpoch(SCOPE));
     }
     private SharedGroupMaintenanceService scopedWorkerService(GroupBaselinePublisher publisher,cn.jia.economy.pricing.TaskReferencePricing prices){
         var json=new ObjectMapper();return new SharedGroupMaintenanceService(maintenance,transactional(new GroupRosterSnapshot(maintenance)),transactional(new GroupTariffReader(prices,maintenance)),
