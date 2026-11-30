@@ -17,7 +17,7 @@ public class ScopedBenchmarkReferenceExport {
         this.evidence=evidence;this.prices=prices;this.db=db;this.json=json;
     }
     public record Provenance(String schema,cn.jia.economy.service.EconomyScope scope,String groupSha,String observationSha,
-            long bookEpoch,String referenceSha,String tariffSha) {}
+            Long bookEpoch,String referenceSha,String tariffSha) {}
     public record Export(TaskCalibrationObservations.Frozen observation,TaskCalibrationObservations.Frozen reference,TaskCalibrationObservations.Frozen provenance) {}
     @Transactional(readOnly=true,propagation=Propagation.REQUIRES_NEW,isolation=Isolation.REPEATABLE_READ)
     public Export freeze(TaskBillingService.Task task,TaskHistoryCatalog.Revision source,BenchmarkSampleEvidence.Pin pin,ConfirmedSampleEvidence.Decoder decoder){
@@ -25,10 +25,12 @@ public class ScopedBenchmarkReferenceExport {
         var observation=json.readValue(original.json(),FrozenScopedBenchmarkObservation.class);
         var manifest=TaskBenchmarkAdmissionService.decodeScoped(observation.manifest(),pin.manifestSha());
         var routes=GroupStudyPolicy.scopedRoutes(manifest.compatibleConfig());
-        Long epoch=db.readDomainEpoch(task.scope());if(epoch==null)throw new TaskBudgetEstimator.Stale();
-        // The epoch and all tariff reads share this one consistent snapshot. Source eligibility was
+        Long epoch=db.readDomainEpoch(task.scope());
+        // A first offline study can precede all group enrollment: no publication epoch exists yet.
+        // Keep that absence explicit, without creating a group, approval or synthetic epoch.
+        // The optional epoch and all tariff reads share this one consistent snapshot. Source eligibility was
         // independently frozen above; this output does not assert continuing online eligibility.
-        var book=prices.freezeScoped(task.scope(),"scoped-reference-"+epoch,routes);
+        var book=prices.freezeScoped(task.scope(),epoch==null?"scoped-reference-unpublished":"scoped-reference-"+epoch,routes);
         var reference=FrozenScopedGroupStudy.freezeReference(book);
         var provenance=FrozenScopedGroupStudy.freeze(new Provenance("scoped-reference-source-v1",task.scope(),manifest.groupSha(),original.sha256(),epoch,
                 reference.sha256(),GroupTariffSnapshot.capture(book).tariffSha()));

@@ -1100,7 +1100,8 @@ class TaskBillingServiceMySqlTest {
     private record ScopedWorker(ScopedReview source,ConfirmedSampleEvidence.Decoder decoder,
                                 java.util.List<cn.jia.economy.pricing.CostRouteReference> refs,String study) {}
     private ScopedWorker scopedWorkerFixture(int minSupport){return scopedWorkerFixture(minSupport,false);}
-    private ScopedWorker scopedWorkerFixture(int minSupport,boolean sponsored){
+    private ScopedWorker scopedWorkerFixture(int minSupport,boolean sponsored){return scopedWorkerFixture(minSupport,sponsored,true);}
+    private ScopedWorker scopedWorkerFixture(int minSupport,boolean sponsored,boolean enrolled){
         var a=new cn.jia.economy.pricing.CostRouteReference("MODEL_RESPONSE","INFERENCE","provider","model-a","basis");
         var b=new cn.jia.economy.pricing.CostRouteReference("MODEL_RESPONSE","INFERENCE","provider","model-b","basis");var refs=List.of(a,b);
         var measurement=Map.<String,Object>of("executionStrategyVersion","native","contextPolicyId","context","contextPolicyVersion","a".repeat(64),
@@ -1110,12 +1111,12 @@ class TaskBillingServiceMySqlTest {
                 Map.of("reference",b.canonical(),"pricing",new cn.jia.economy.pricing.CostPricingRoute.TokenRoute("test-channel",route("0.5"),"standard","basis").canonical()));
         var p=scopedReviewedSource(Map.of("measurement",measurement,"routes",routes),minSupport,sponsored);var m=p.source().manifest();var json=new ObjectMapper();
         var publication=new GroupPublicationEnrollment.Approval("GROUP_AGGREGATE","TRAIN",SCOPE.tenantId(),SCOPE.clientId(),m.groupSha(),m.policy().sha(),TASK.ownerJiacn(),TASK.taskId(),m.caseId(),p.sample(),1,p.source().sha(),p.review(),"synthetic-publish-approval");
-        transactional(new GroupPublicationEnrollment(maintenance,json)).register(SCOPE,importTestApproval(publication,json));
+        if(enrolled)transactional(new GroupPublicationEnrollment(maintenance,json)).register(SCOPE,importTestApproval(publication,json));
         var ddl=new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource("db/economy-group-study-v1.sql"));ddl.setSeparator("$$");ddl.execute(jdbc.getDataSource());
         new cn.jia.economy.config.ScopedGroupStudySchemaInitializer(jdbc).afterPropertiesSet();
         var receipt=new DatabaseScopedGroupPolicies.Receipt(DatabaseScopedGroupPolicies.PURPOSE,SCOPE.tenantId(),SCOPE.clientId(),"synthetic-not-accuracy-proof","a".repeat(64),"b".repeat(64),m.policy(),m.policy().sha(),m.group().input().key(),m.groupSha(),m.scopeShape(),m.bucketIds(),m.compatibleConfig(),2,2,BigDecimal.ONE,BigDecimal.ZERO,BigDecimal.ZERO);
-        String study=importTestApproval(receipt,json);
-        jdbc.update("INSERT INTO economy_budget_group_study(tenant_id,client_id,group_sha,approval_sha,scope_input_sha) VALUES(?,?,?,?,?)",SCOPE.tenantId(),SCOPE.clientId(),m.groupSha(),study,m.group().input().key());
+        String study=enrolled?importTestApproval(receipt,json):null;
+        if(enrolled)jdbc.update("INSERT INTO economy_budget_group_study(tenant_id,client_id,group_sha,approval_sha,scope_input_sha) VALUES(?,?,?,?,?)",SCOPE.tenantId(),SCOPE.clientId(),m.groupSha(),study,m.group().input().key());
         // Only the independent native evidence adapter is substituted. Real reader, original SQL,
         // transaction snapshots, review/closure verification, study, current tariff and publisher run.
         var decoder=org.mockito.Mockito.mock(ConfirmedSampleEvidence.Decoder.class);
@@ -1148,6 +1149,25 @@ class TaskBillingServiceMySqlTest {
         var actual=MeasuredTaskRepricing.reprice(book,observation.operations().stream().map(row->new MeasuredTaskRepricing.ResourceFact(row.resource(),row.operation().fact(json))).toList());
         assertEquals(0,new BigDecimal("0.6").compareTo(actual.yuan()));
         assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM economy_budget_group_head WHERE status='ACTIVE'",Integer.class));
+    }
+    @Test void scopedReferenceExportBeforeFirstEnrollmentDoesNotInventEpochOrPublication(){
+        var w=scopedWorkerFixture(1,false,false);var p=w.source();var json=new ObjectMapper();
+        // Real paid/closed/reviewed source and tariffs, without any publication enrollment.
+        var exporter=transactional(new ScopedBenchmarkReferenceExport(transactional(new ConfirmedSampleEvidenceReader(originals,json)),
+                cn.jia.economy.config.TaskPricingTestFixture.service(jdbc),maintenance,json));
+        var source=new cn.jia.economy.task.TaskHistoryCatalog.Revision(p.sample(),1);
+        var pin=new BenchmarkSampleEvidence.Pin(p.source().manifest().caseId(),p.source().sha(),p.fact(),p.review());
+        var result=exporter.freeze(TASK,source,pin,w.decoder());
+        var provenance=json.readValue(result.provenance().json(),ScopedBenchmarkReferenceExport.Provenance.class);
+        assertNull(provenance.bookEpoch());assertEquals(result.observation().sha256(),provenance.observationSha());
+        var book=TaskTariffBook.scoped(json.readValue(result.reference().json(),TaskTariffBook.ScopedBook.class));
+        assertEquals("scoped-reference-unpublished",book.version());
+        assertEquals(new java.util.HashSet<>(w.refs()),book.rates().keySet());
+        assertEquals(cn.jia.economy.pricing.GroupTariffSnapshot.capture(book).tariffSha(),provenance.tariffSha());
+        for(var table:List.of("economy_budget_domain_epoch","economy_budget_group_head","economy_budget_publish_approval"))assertEquals(0,count(table));
+        jdbc.update("DELETE FROM economy_model_price_current");
+        assertThrows(cn.jia.economy.pricing.TaskPricingService.Unavailable.class,()->exporter.freeze(TASK,source,pin,w.decoder()));
+        assertEquals(0,count("economy_budget_domain_epoch"));
     }
     private SharedGroupMaintenanceService scopedWorkerService(GroupBaselinePublisher publisher,cn.jia.economy.pricing.TaskReferencePricing prices){
         var json=new ObjectMapper();return new SharedGroupMaintenanceService(maintenance,transactional(new GroupRosterSnapshot(maintenance)),transactional(new GroupTariffReader(prices,maintenance)),
