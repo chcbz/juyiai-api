@@ -12,11 +12,15 @@ public interface TaskBenchmarkClosureMapper {
     @Select("""
         SELECT s.sample_id FROM economy_task_cost_sample s JOIN economy_task_benchmark_case b
           ON b.tenant_id=s.tenant_id AND b.client_id=s.client_id AND b.owner_jiacn=s.owner_jiacn AND b.task_id=s.task_id
-          AND b.benchmark_case_id=s.benchmark_case_id AND b.manifest_sha=s.sample_id AND SHA2(b.manifest_json,256)=b.manifest_sha
+          AND b.benchmark_case_id=s.benchmark_case_id AND b.manifest_sha=#{sha} AND SHA2(b.manifest_json,256)=b.manifest_sha
         WHERE s.tenant_id=#{t.scope.tenantId} AND s.client_id=#{t.scope.clientId} AND s.owner_jiacn=#{t.ownerJiacn}
-          AND s.task_id=#{t.taskId} AND s.sample_id=#{sha} AND s.benchmark_case_id=#{id} AND b.retired=FALSE
-          AND s.quote_id IS NULL AND s.sample_definition_version='TASK_LIFECYCLE_V1'
-          AND NOT EXISTS(SELECT 1 FROM economy_task_charge c WHERE c.tenant_id=s.tenant_id AND c.client_id=s.client_id AND c.owner_jiacn=s.owner_jiacn AND c.task_id=s.task_id)
+          AND s.task_id=#{t.taskId} AND s.benchmark_case_id=#{id} AND b.retired=FALSE
+          AND s.sample_definition_version='TASK_LIFECYCLE_V1'
+          AND ((s.quote_id IS NULL AND s.sample_id=b.manifest_sha
+                AND NOT EXISTS(SELECT 1 FROM economy_task_charge c WHERE c.tenant_id=s.tenant_id AND c.client_id=s.client_id AND c.owner_jiacn=s.owner_jiacn AND c.task_id=s.task_id))
+            OR (s.quote_id IS NOT NULL AND EXISTS(SELECT 1 FROM economy_task_charge c
+                WHERE c.tenant_id=s.tenant_id AND c.client_id=s.client_id AND c.owner_jiacn=s.owner_jiacn
+                  AND c.task_id=s.task_id AND c.quote_id=s.quote_id)))
         FOR UPDATE OF s FOR SHARE OF b
         """) String admitted(@Param("t") Task t,@Param("id") String id,@Param("sha") String sha);
     @Select("""

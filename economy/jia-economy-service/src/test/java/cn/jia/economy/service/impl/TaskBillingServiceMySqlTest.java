@@ -827,6 +827,61 @@ class TaskBillingServiceMySqlTest {
     private TaskBenchmarkAdmission.ScopedEnrollment preparePaid(PaidCase c){return scopedAdmissions.prepareScopedPaid(TASK,c.manifest().caseId(),c.sha(),"agent",c.observed());}
     private Charge reservePaid(PaidCase c){return inTask(TASK,()->billing.reserve(TASK,c.quoteId(),c.quote().binding(),"payer-1",preparePaid(c)));}
 
+    @Test void scopedPaidBenchmarkClosesVerifiedMembershipInBoundedIdempotentPages() throws Exception { verifyBenchmarkClosure(false); }
+    @Test void scopedSponsoredBenchmarkKeepsUnchargedClosureAndCannotAdoptAQuote() throws Exception { verifyBenchmarkClosure(true); }
+    private void verifyBenchmarkClosure(boolean sponsored) throws Exception {
+        var c=scopedPaidCase(cn.jia.economy.task.ScopedBenchmarkManifest.Purpose.TRAIN,false,Map.of("fixture","closure"),3,!sponsored);
+        installPublicationSchema();
+        if(sponsored){
+            var authority=new TaskBenchmarkAdmission.SponsorshipAuthority("benchmark-sponsorship-v1",TASK,c.manifest().caseId(),c.sha(),"agent","fixture-action","a".repeat(64),"b".repeat(64),"synthetic sponsor only");
+            String raw=new ObjectMapper().writeValueAsString(authority);
+            jdbc.update("INSERT INTO economy_task_benchmark_sponsorship(tenant_id,client_id,owner_jiacn,task_id,authority_json,authority_sha) VALUES(?,?,?,?,?,SHA2(?,256))",SCOPE.tenantId(),SCOPE.clientId(),TASK.ownerJiacn(),TASK.taskId(),raw,raw);
+            inTask(TASK,()->scopedAdmissions.sponsorScope(TASK,"agent",authority.actionId(),authority.assignmentSha256(),authority.initialIntentSha256(),policy->c.observed()));
+        }else reservePaid(c);
+        var config=new org.apache.ibatis.session.Configuration();config.setMapUnderscoreToCamelCase(true);
+        config.addMapper(cn.jia.economy.mapper.TaskBenchmarkClosureMapper.class);
+        config.addMapper(cn.jia.economy.mapper.TaskMembershipReceiptMapper.class);
+        var factory=new SqlSessionFactoryBean();factory.setDataSource(jdbc.getDataSource());factory.setConfiguration(config);
+        var session=new SqlSessionTemplate(factory.getObject());
+        var memberDb=session.getMapper(cn.jia.economy.mapper.TaskMembershipReceiptMapper.class);
+        var receipt=transactional(new TaskMembershipReceiptStore(memberDb));
+        var closure=transactional(new TaskBenchmarkClosureService(session.getMapper(cn.jia.economy.mapper.TaskBenchmarkClosureMapper.class),memberDb));
+        var awaiting=cn.jia.economy.task.TaskBenchmarkClosure.Step.AWAITING_VERIFIED_TERMINAL;
+        var more=cn.jia.economy.task.TaskBenchmarkClosure.Step.MORE;var closed=cn.jia.economy.task.TaskBenchmarkClosure.Step.CLOSED;
+        String fact="a".repeat(64),sample=jdbc.queryForObject("SELECT sample_id FROM economy_task_cost_sample",String.class);
+        if(sponsored)assertEquals(c.sha(),sample);else assertNotEquals(c.sha(),sample);assertEquals(awaiting,closure.reconcile(TASK,c.manifest().caseId(),c.sha(),fact));
+        for(var wrong:List.of(new Task(SCOPE,"other",TASK.taskId()),new Task(new EconomyScope("other",SCOPE.clientId()),TASK.ownerJiacn(),TASK.taskId()),new Task(new EconomyScope(SCOPE.tenantId(),"other"),TASK.ownerJiacn(),TASK.taskId())))
+            assertThrows(TaskBenchmarkAdmission.NotAdmitted.class,()->closure.reconcile(wrong,c.manifest().caseId(),c.sha(),fact));
+        assertThrows(TaskBenchmarkAdmission.NotAdmitted.class,()->closure.reconcile(TASK,"wrong",c.sha(),fact));
+        assertThrows(TaskBenchmarkAdmission.NotAdmitted.class,()->closure.reconcile(TASK,c.manifest().caseId(),"b".repeat(64),fact));
+        var rows=new java.util.ArrayList<cn.jia.economy.usage.TaskMembership.Member>();
+        String digest=cn.jia.economy.usage.TaskMembershipDigest.EMPTY;
+        for(int i=1;i<=65;i++){
+            var member=new cn.jia.economy.usage.TaskMembership.Member(i*2L,"exec"+i,"run"+i,String.format("%064x",i),"c".repeat(64));rows.add(member);
+            digest=cn.jia.economy.usage.TaskMembershipDigest.next(digest,cn.jia.economy.usage.TaskMembershipDigest.member(SCOPE.tenantId(),SCOPE.clientId(),TASK.ownerJiacn(),TASK.taskId(),member.execution(),member.run(),member.capture(),member.admission()));
+        }
+        var terminal=new cn.jia.economy.usage.TaskMembership.Terminal(SCOPE.tenantId(),SCOPE.clientId(),TASK.ownerJiacn(),TASK.taskId(),fact,"ACCEPTED",1,100,130,65,digest);
+        receipt.open(terminal);receipt.accept(terminal,0,rows.subList(0,64));
+        assertEquals(awaiting,closure.reconcile(TASK,c.manifest().caseId(),c.sha(),fact));assertEquals(0,count("economy_task_benchmark_closure"));
+        receipt.accept(terminal,128,rows.subList(64,65));assertEquals(0,count("economy_task_cost_sample_member"));
+        assertEquals(more,closure.reconcile(TASK,c.manifest().caseId(),c.sha(),fact));assertEquals(64,count("economy_task_cost_sample_member"));
+        assertEquals("ACTIVE",jdbc.queryForObject("SELECT lifecycle_state FROM economy_task_cost_sample",String.class));
+        assertEquals(closed,closure.reconcile(TASK,c.manifest().caseId(),c.sha(),fact));
+        assertEquals(closed,closure.reconcile(TASK,c.manifest().caseId(),c.sha(),fact));
+        assertEquals(65,count("economy_task_cost_sample_member"));assertEquals(1,count("economy_task_benchmark_closure"));
+        assertEquals(sample,jdbc.queryForObject("SELECT sample_id FROM economy_task_benchmark_closure",String.class));
+        assertEquals("ACCEPTED",jdbc.queryForObject("SELECT lifecycle_state FROM economy_task_cost_sample",String.class));
+        assertEquals(2,jdbc.queryForObject("SELECT evidence_revision FROM economy_task_cost_sample",Integer.class));
+        assertEquals("WAITING_EVIDENCE",jdbc.queryForObject("SELECT sample_state FROM economy_task_cost_sample",String.class));
+        assertEquals(0,count("economy_task_benchmark_review"));assertEquals(sponsored?100:70,wallet());assertEquals(sponsored?0:1,count("economy_task_charge"));
+        if(!sponsored)assertEquals("HELD",jdbc.queryForObject("SELECT state FROM economy_task_charge",String.class));
+        jdbc.update("UPDATE economy_task_benchmark_case SET retired=TRUE");
+        assertThrows(TaskBenchmarkAdmission.NotAdmitted.class,()->closure.reconcile(TASK,c.manifest().caseId(),c.sha(),fact));
+        jdbc.update("UPDATE economy_task_benchmark_case SET retired=FALSE");
+        jdbc.update("UPDATE economy_task_cost_sample SET quote_id='not-the-confirmed-quote'");
+        assertThrows(TaskBenchmarkAdmission.NotAdmitted.class,()->closure.reconcile(TASK,c.manifest().caseId(),c.sha(),fact));
+    }
+
     private record PaidPublication(PaidCase source,String sample,String review,String approval) {}
     private PaidPublication scopedPublication(cn.jia.economy.task.ScopedBenchmarkManifest.Purpose purpose){
         var c=scopedPaidCase(purpose,false);reservePaid(c);installPublicationSchema();

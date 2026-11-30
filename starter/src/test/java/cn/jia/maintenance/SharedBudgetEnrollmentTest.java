@@ -63,6 +63,12 @@ class SharedBudgetEnrollmentTest {
         assertThrows(java.io.IOException.class,()->SharedBudgetEnrollment.writeObservation(root,frozen));
         assertFalse(Files.exists(root.resolve("absent")));
     }
+    @Test void closureRequestPinsDomainCaseAndIndependentTerminalNotReviewOrMoney() {
+        String raw="{\"task\":{\"scope\":{\"tenantId\":\"t\",\"clientId\":\"c\"},\"ownerJiacn\":\"o\",\"taskId\":\"t1\"},\"caseId\":\"case\",\"manifestSha\":\""+"a".repeat(64)+"\",\"terminalFactId\":\""+"b".repeat(64)+"\"}";
+        assertEquals("case",SharedBudgetEnrollment.parseClosure(raw).caseId());
+        for(String bad:new String[]{raw+"{}",raw.replace("\"caseId\":\"case\"","\"caseId\":\"\""),raw.replace("\"caseId\":","\"approved\":true,\"caseId\":"),raw.replace("\"taskId\":\"t1\"","\"taskId\":1"),raw.replace("a".repeat(64),"bad"),raw.replace("\"caseId\":\"case\"","\"caseId\":\"case\",\"caseId\":\"other\""),raw.replace("\"terminalFactId\":\""+"b".repeat(64)+"\"","\"terminalFactId\":null")})
+            assertThrows(RuntimeException.class,()->SharedBudgetEnrollment.parseClosure(bad));
+    }
     @Test void isolatedGraphRegistersTransactionalDelegateButNoDdlOrWorkers(){
         var app=new ApplicationContextRunner().withUserConfiguration(SharedBudgetEnrollment.Context.class);
         app.run(c->{assertNull(c.getStartupFailure());assertTrue(c.getBeansOfType(DataSource.class).isEmpty());});
@@ -71,6 +77,7 @@ class SharedBudgetEnrollmentTest {
             .run(c->{assertNull(c.getStartupFailure());assertTrue(org.springframework.aop.support.AopUtils.isAopProxy(c.getBean(GroupPublicationEnrollment.class)));
                 assertTrue(org.springframework.aop.support.AopUtils.isAopProxy(c.getBean(DatabaseScopedGroupPolicies.class)));
                 assertTrue(org.springframework.aop.support.AopUtils.isAopProxy(c.getBean(BudgetOriginalImport.class)));
+                assertTrue(org.springframework.aop.support.AopUtils.isAopProxy(c.getBean(cn.jia.economy.task.TaskBenchmarkClosure.class)));
                 assertTrue(org.springframework.aop.support.AopUtils.isAopProxy(c.getBean(cn.jia.economy.usage.BenchmarkSampleEvidence.class)));
                 assertTrue(org.springframework.aop.support.AopUtils.isAopProxy(c.getBean(cn.jia.economy.service.impl.ScopedBenchmarkReferenceExport.class)));
                 assertTrue(org.springframework.aop.support.AopUtils.isAopProxy(c.getBean(cn.jia.agent.service.TaskDiscussionCaptureOrigin.class)));

@@ -64,7 +64,15 @@ public final class SharedBudgetEnrollment {
     }
     record ExportRequest(cn.jia.economy.task.TaskBillingService.Task task,
             cn.jia.economy.task.TaskHistoryCatalog.Revision source,cn.jia.economy.usage.BenchmarkSampleEvidence.Pin pin) {}
-    static ExportRequest parseExport(String body){
+    record ClosureRequest(cn.jia.economy.task.TaskBillingService.Task task,String caseId,String manifestSha,String terminalFactId) {}
+    static ClosureRequest parseClosure(String body){
+        var r=strictJson().readValue(body,ClosureRequest.class);
+        if(r.task().ownerJiacn().isBlank() || r.task().taskId().isBlank() || r.caseId().isBlank()
+                || !sha(r.manifestSha()) || !sha(r.terminalFactId()))
+            throw new IllegalArgumentException("Invalid benchmark closure request");
+        return r;
+    }
+    private static ObjectMapper strictJson(){
         var json=tools.jackson.databind.json.JsonMapper.builder(tools.jackson.core.json.JsonFactory.builder()
                 .enable(tools.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION).build())
                 .enable(tools.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,
@@ -72,7 +80,10 @@ public final class SharedBudgetEnrollment {
                     tools.jackson.databind.DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
                     tools.jackson.databind.DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES)
                 .disable(tools.jackson.databind.MapperFeature.ALLOW_COERCION_OF_SCALARS).build();
-        var r=json.readValue(body,ExportRequest.class);
+        return json;
+    }
+    static ExportRequest parseExport(String body){
+        var r=strictJson().readValue(body,ExportRequest.class);
         if(r.source().sampleId().isBlank() || r.source().revision()<1 || r.pin().caseId().isBlank()
                 || !sha(r.pin().manifestSha()) || !sha(r.pin().reviewSha()) || !sha(r.pin().fact()))
             throw new IllegalArgumentException("Invalid scoped observation request");
@@ -99,22 +110,32 @@ public final class SharedBudgetEnrollment {
         try(var dir=java.nio.channels.FileChannel.open(root,StandardOpenOption.READ)){dir.force(true);}
     }
     public static void main(String[] args) throws IOException {
+        boolean closing=args.length>0 && "--reconcile-benchmark".equals(args[0]);
         boolean reference=args.length>0 && "--export-scoped-reference".equals(args[0]);
         boolean exporting=reference || args.length>0 && "--export-reviewed".equals(args[0]);
         boolean importing=args.length>0 && "--import-approved".equals(args[0]);
-        var readArgs=args.clone();if(exporting)readArgs[0]="--import-approved";
-        var original=importing||exporting?parseImport(readArgs):null;
+        var readArgs=args.clone();if(exporting||closing)readArgs[0]="--import-approved";
+        var original=importing||exporting||closing?parseImport(readArgs):null;
         var body=original==null?null:readOriginal(original);
+        ClosureRequest closure=null;
+        if(closing)try {closure=parseClosure(body);}catch(RuntimeException rejected){throw new IllegalArgumentException("Invalid benchmark closure request");}
         ExportRequest request=null;
         if(exporting)try {request=parseExport(body);}catch(RuntimeException rejected){throw new IllegalArgumentException("Invalid scoped observation request");}
-        var command=importing||exporting?null:parse(args);
+        var command=importing||exporting||closing?null:parse(args);
         var app=new SpringApplication(Context.class);app.setWebApplicationType(WebApplicationType.NONE);
         app.setAdditionalProfiles("shared-budget-enrollment");
         try(var ctx=app.run()){
             var scope=ctx.getBean(FixedTenantAdmissionPolicy.class);
             if(scope.clientId()==null)throw new IllegalStateException("A fixed maintenance client is required");
             var domain=new EconomyScope(scope.businessTenantId(),scope.clientId());
-            if(exporting){
+            if(closing){
+                try {
+                    if(!domain.equals(closure.task().scope()))throw new IllegalArgumentException("Closure domain differs");
+                    var step=ctx.getBean(cn.jia.economy.task.TaskBenchmarkClosure.class).reconcile(
+                            closure.task(),closure.caseId(),closure.manifestSha(),closure.terminalFactId());
+                    System.out.println("BENCHMARK_CLOSURE "+step);
+                }catch(RuntimeException rejected){throw new IllegalStateException("Benchmark closure rejected: "+rejected.getClass().getSimpleName());}
+            }else if(exporting){
                 try {
                     if(!domain.equals(request.task().scope()))throw new IllegalArgumentException("Observation domain differs");
                     if(reference){
@@ -150,7 +171,7 @@ public final class SharedBudgetEnrollment {
     @Configuration(proxyBeanMethods=false) @Profile("shared-budget-enrollment")
     @EnableTransactionManagement(proxyTargetClass=true) @ImportAutoConfiguration(DataSourceAutoConfiguration.class)
     @Import({ProcessTenantConfiguration.class,GroupPublicationEnrollment.class,DatabaseScopedGroupPolicies.class,BudgetOriginalImport.class,
-        cn.jia.economy.service.impl.ConfirmedSampleEvidenceReader.class,cn.jia.economy.service.impl.ScopedBenchmarkReferenceExport.class,cn.jia.economy.service.impl.DatabaseTaskPricingService.class,cn.jia.economy.service.impl.UsageCostServiceImpl.class,
+        cn.jia.economy.service.impl.TaskBenchmarkClosureService.class,cn.jia.economy.service.impl.ConfirmedSampleEvidenceReader.class,cn.jia.economy.service.impl.ScopedBenchmarkReferenceExport.class,cn.jia.economy.service.impl.DatabaseTaskPricingService.class,cn.jia.economy.service.impl.UsageCostServiceImpl.class,
         cn.jia.agent.service.usage.NativeSampleResponseDecoder.class,cn.jia.agent.dao.impl.PersonalWorkspaceExecutionDaoImpl.class,
         cn.jia.agent.dao.impl.SkillExecutionDaoImpl.class,cn.jia.agent.service.usage.TaskDiscussionMembershipService.class,
         cn.jia.chat.service.usage.ChatDiscussionCaptureOrigins.class,cn.jia.chat.deliberation.ChatDeliberationDaoImpl.class})
@@ -160,13 +181,15 @@ public final class SharedBudgetEnrollment {
         @Bean SqlSessionTemplate enrollmentSession(DataSource ds)throws Exception{
             var config=new MybatisConfiguration();config.setMapUnderscoreToCamelCase(true);
             config.addMapper(GroupBaselineMaintenanceMapper.class);config.addMapper(ScopedGroupPolicyMapper.class);config.addMapper(BudgetOriginalImportMapper.class);
-            for(var type:java.util.List.of(cn.jia.economy.mapper.EconomyPriceCatalogMapper.class,cn.jia.economy.mapper.ConfirmedSampleMapper.class,cn.jia.economy.mapper.EconomyUsageCostMapper.class,
+            for(var type:java.util.List.of(cn.jia.economy.mapper.TaskBenchmarkClosureMapper.class,cn.jia.economy.mapper.TaskMembershipReceiptMapper.class,cn.jia.economy.mapper.EconomyPriceCatalogMapper.class,cn.jia.economy.mapper.ConfirmedSampleMapper.class,cn.jia.economy.mapper.EconomyUsageCostMapper.class,
                     cn.jia.agent.mapper.PersonalWorkspaceExecutionMapper.class,cn.jia.agent.mapper.PersonalWorkspaceExecutionInputMapper.class,
                     cn.jia.agent.mapper.PersonalWorkspaceExecutionOutputMapper.class,cn.jia.agent.mapper.SkillExecutionMapper.class,
                     cn.jia.chat.deliberation.ChatDispatchAuthorityMapper.class,cn.jia.chat.deliberation.ChatDeliberationMapper.class))config.addMapper(type);
             var factory=new MybatisSqlSessionFactoryBean();factory.setDataSource(ds);factory.setConfiguration(config);
             return new SqlSessionTemplate(factory.getObject());
         }
+        @Bean cn.jia.economy.mapper.TaskBenchmarkClosureMapper closureSql(SqlSessionTemplate s){return s.getMapper(cn.jia.economy.mapper.TaskBenchmarkClosureMapper.class);}
+        @Bean cn.jia.economy.mapper.TaskMembershipReceiptMapper membershipSql(SqlSessionTemplate s){return s.getMapper(cn.jia.economy.mapper.TaskMembershipReceiptMapper.class);}
         @Bean cn.jia.economy.mapper.EconomyPriceCatalogMapper pricesSql(SqlSessionTemplate s){return s.getMapper(cn.jia.economy.mapper.EconomyPriceCatalogMapper.class);}
         @Bean cn.jia.economy.mapper.ConfirmedSampleMapper observationSql(SqlSessionTemplate s){return s.getMapper(cn.jia.economy.mapper.ConfirmedSampleMapper.class);}
         @Bean cn.jia.economy.mapper.EconomyUsageCostMapper usageSql(SqlSessionTemplate s){return s.getMapper(cn.jia.economy.mapper.EconomyUsageCostMapper.class);}

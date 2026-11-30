@@ -17,14 +17,14 @@ public class TaskBenchmarkClosureService implements TaskBenchmarkClosure {
     private static void require(boolean ok){if(!ok)throw new IllegalStateException("Benchmark closure conflict");}
     @Override @Transactional(propagation=Propagation.REQUIRES_NEW)
     public Step reconcile(Task task,String id,String sha,String fact){
-        if(db.admitted(task,id,sha)==null)throw new TaskBenchmarkAdmission.NotAdmitted();
+        String sample=db.admitted(task,id,sha);if(sample==null)throw new TaskBenchmarkAdmission.NotAdmitted();
         var terminal=db.verified(task,fact);if(terminal==null)return Step.AWAITING_VERIFIED_TERMINAL;
-        db.start(sha,fact);var cursor=db.lock(sha);require(cursor.fact().equals(fact));if(cursor.complete())return Step.CLOSED;
+        db.start(sample,fact);var cursor=db.lock(sample);require(cursor.fact().equals(fact));if(cursor.complete())return Step.CLOSED;
         var page=db.revisions(terminal,cursor.afterRevision(),TaskMembership.PAGE);
         long after=page.isEmpty()?cursor.afterRevision():page.getLast(),count=Math.addExact(cursor.count(),page.size());
         boolean done=count==terminal.memberCount();require(count<=terminal.memberCount() && (done?after==terminal.membershipRevision():page.size()==TaskMembership.PAGE && after<terminal.membershipRevision()));
-        if(!page.isEmpty())require(members.attachReceived(sha,terminal,cursor.afterRevision(),after)==page.size());
-        if(done)require(members.closeSample(sha,terminal)==1);
-        require(db.advance(sha,fact,cursor.afterRevision(),after,count,done)==1);return done?Step.CLOSED:Step.MORE;
+        if(!page.isEmpty())require(members.attachReceived(sample,terminal,cursor.afterRevision(),after)==page.size());
+        if(done)require(members.closeSample(sample,terminal)==1);
+        require(db.advance(sample,fact,cursor.afterRevision(),after,count,done)==1);return done?Step.CLOSED:Step.MORE;
     }
 }
