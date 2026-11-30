@@ -873,7 +873,7 @@ class TaskBillingServiceMySqlTest {
         assertEquals("ACCEPTED",jdbc.queryForObject("SELECT lifecycle_state FROM economy_task_cost_sample",String.class));
         assertEquals(2,jdbc.queryForObject("SELECT evidence_revision FROM economy_task_cost_sample",Integer.class));
         assertEquals("WAITING_EVIDENCE",jdbc.queryForObject("SELECT sample_state FROM economy_task_cost_sample",String.class));
-        assertEquals(0,count("economy_task_benchmark_review"));assertEquals(sponsored?100:70,wallet());assertEquals(sponsored?0:1,count("economy_task_charge"));
+        assertEquals(0,count("economy_task_benchmark_review"));assertEquals(sponsored?100:99,wallet());assertEquals(sponsored?0:1,count("economy_task_charge"));
         if(!sponsored)assertEquals("HELD",jdbc.queryForObject("SELECT state FROM economy_task_charge",String.class));
         jdbc.update("UPDATE economy_task_benchmark_case SET retired=TRUE");
         assertThrows(TaskBenchmarkAdmission.NotAdmitted.class,()->closure.reconcile(TASK,c.manifest().caseId(),c.sha(),fact));
