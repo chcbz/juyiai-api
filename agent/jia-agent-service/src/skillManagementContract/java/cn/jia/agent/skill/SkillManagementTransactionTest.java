@@ -937,6 +937,8 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         var store=new cn.jia.agent.position.PositionSkillStore(jdbc);var codec=new com.fasterxml.jackson.databind.ObjectMapper();
         String original=codec.writeValueAsString(state),revoked=codec.writeValueAsString(new cn.jia.agent.position.PositionSkillState(1,state.skills(),Map.of(),Map.of(),Map.of()));
         tx.executeWithoutResult(t->store.lock(positionScope,original));
+        var before=store.read(positionScope);
+        assertEquals(codec.readTree(original),codec.readTree(before.json()));
         var realPositions=new cn.jia.agent.position.PositionSkillService(store,identityLocks,market,manager);
         assertEquals("POSITION_TRANSACTION_REQUIRED",assertThrows(cn.jia.agent.position.PositionSkillException.class,
                 ()->realPositions.currentState(positionScope)).getMessage());
@@ -948,7 +950,7 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         assertFalse(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());
         assertEquals(Set.of(expected),service.quoteCapabilities(scope(),runtime.getRuntimeInstallationId(),runtime.getRuntimeHostId()));
         assertEquals(Set.of(slot),costBindings(scope(),List.of(slot)));
-        assertEquals(original,store.read(positionScope).json(),"preparation cannot materialize or rewrite position policy");
+        assertEquals(before,store.read(positionScope),"preparation cannot materialize or rewrite position policy");
         assertEquals(0L,store.read(positionScope).revision());
         assertThrows(SkillMarketplaceException.class,()->service.lockQuoteCapabilities(scope(),runtime.getRuntimeInstallationId(),runtime.getRuntimeHostId()));
         runtime.setBindingId(8L);
