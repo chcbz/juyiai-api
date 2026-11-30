@@ -917,6 +917,71 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         assertEquals(0,count("economy_skill_order"));assertEquals(0,count("agent_outbox_event"));
         return read(db.findChange("0",ACTOR.clientId(),changeId).getDtoJson().getBytes(java.nio.charset.StandardCharsets.UTF_8),"SkillChange");
     }
+    @Test void positionQuotePreparationReadsWithoutTransactionAndFinishLocksRevocation() throws Exception {
+        // Unlike the lifecycle fixture's policy stub, this is the real position reader and MySQL root.
+        var positionScope=new PositionAuthority.Scope("0",ACTOR.clientId(),ACTOR.ownerJiacn());
+        var spec=new cn.jia.agent.skill.quote.CapabilityQuoteSpec("CAPABILITY_QUOTE_SPEC_V1","repo.check","1",Map.of(),
+                List.of(new cn.jia.agent.skill.quote.CapabilityQuoteSpec.CostDimension("inputs",cn.jia.agent.skill.quote.CapabilityQuoteSpec.Source.INPUT_COUNT,
+                        null,cn.jia.agent.requirement.ConfirmedScope.ValueType.INTEGER,"unit/items",null,Set.of())),
+                List.of(new cn.jia.agent.skill.quote.CapabilityQuoteSpec.Bucket("all",Map.of("inputs",new cn.jia.agent.skill.quote.CapabilityQuoteSpec.Range("0",null,Set.of())))));
+        tx.executeWithoutResult(t->new CapabilityQuotePublication(sql.getMapper(CapabilityQuoteSpecMapper.class))
+                .bindWithinPublication(positionScope,"spv_repo_test_1_0_0",CapabilityQuotePublication.prepare(List.of(spec)),false));
+        var change=nativePositionInstall();finishInstall(change);change=current(change);
+        var target=object(change.get("target"));String installation=text(target,"skillInstallationId");
+        var skill=new cn.jia.agent.position.PositionSkillState.Skill("repo-test",cn.jia.agent.position.PositionSkillState.SkillType.POSITION,"spv_repo_test_1_0_0");
+        var grant=new cn.jia.agent.position.PositionSkillState.Installation("grant-fixture",AGENT,runtime.getBindingId(),skill.key(),true,true,1,
+                cn.jia.agent.position.PositionSkillState.InstallState.INSTALLED,"fixture-receipt","sha256:"+target.get("packageSha256"),
+                text(target,"manifestSha256"),runtime.getRuntimeInstallationId(),runtime.getRuntimeHostId(),null,installation);
+        var state=new cn.jia.agent.position.PositionSkillState(1,Map.of(skill.key(),skill),Map.of(),Map.of(),Map.of(grant.id(),grant));
+        new ResourceDatabasePopulator(new ClassPathResource("db/agent-position-skills.sql")).execute(jdbc.getDataSource());
+        var store=new cn.jia.agent.position.PositionSkillStore(jdbc);var codec=new com.fasterxml.jackson.databind.ObjectMapper();
+        String original=codec.writeValueAsString(state),revoked=codec.writeValueAsString(new cn.jia.agent.position.PositionSkillState(1,state.skills(),Map.of(),Map.of(),Map.of()));
+        tx.executeWithoutResult(t->store.lock(positionScope,original));
+        var realPositions=new cn.jia.agent.position.PositionSkillService(store,identityLocks,market,manager);
+        assertEquals("POSITION_TRANSACTION_REQUIRED",assertThrows(cn.jia.agent.position.PositionSkillException.class,
+                ()->realPositions.currentState(positionScope)).code());
+        service.setPositionProvider(provider(realPositions));
+        var expected=new SkillManagementService.QuoteCapability(spec.capabilityId(),spec.version(),spec.specSha(),skill.key(),
+                text(target,"skillVersion"),text(target,"packageSha256"),installation);
+        var slot=new Slot(0,spec.capabilityId(),spec.version(),spec.specSha(),List.of(),skill.key(),expected.skillVersion(),expected.packageSha(),installation);
+        clearInvocations(packages,sessions,capabilities);
+        assertFalse(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());
+        assertEquals(Set.of(expected),service.quoteCapabilities(scope(),runtime.getRuntimeInstallationId(),runtime.getRuntimeHostId()));
+        assertEquals(Set.of(slot),costBindings(scope(),List.of(slot)));
+        assertEquals(original,store.read(positionScope).json(),"preparation cannot materialize or rewrite position policy");
+        assertEquals(0L,store.read(positionScope).revision());
+        assertThrows(SkillMarketplaceException.class,()->service.lockQuoteCapabilities(scope(),runtime.getRuntimeInstallationId(),runtime.getRuntimeHostId()));
+        runtime.setBindingId(8L);
+        try {assertTrue(service.quoteCapabilities(scope(),runtime.getRuntimeInstallationId(),runtime.getRuntimeHostId()).isEmpty());}
+        finally {runtime.setBindingId(7L);}
+        var pool=Executors.newSingleThreadExecutor();var connection=new java.util.concurrent.atomic.AtomicLong();
+        var entered=new CountDownLatch(1);var pending=new java.util.concurrent.atomic.AtomicReference<Future<Integer>>();
+        try {
+            tx.executeWithoutResult(t->{
+                assertEquals(Set.of(expected),service.lockQuoteCapabilities(scope(),runtime.getRuntimeInstallationId(),runtime.getRuntimeHostId()));
+                pending.set(pool.submit(()->tx.execute(writer->{
+                    connection.set(jdbc.queryForObject("SELECT CONNECTION_ID()",Long.class));entered.countDown();
+                    return store.save(positionScope,0,revoked);
+                })));
+                try {
+                    assertTrue(entered.await(5,TimeUnit.SECONDS));boolean waiting=false;
+                    long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+                    while(System.nanoTime()<deadline){
+                        int locks=jdbc.queryForObject("SELECT COUNT(*) FROM performance_schema.data_lock_waits w "
+                            +"JOIN performance_schema.threads t ON t.THREAD_ID=w.REQUESTING_THREAD_ID WHERE t.PROCESSLIST_ID=?",Integer.class,connection.get());
+                        if(locks>0){waiting=true;break;}if(pending.get().isDone())break;Thread.sleep(10);
+                    }
+                    assertTrue(waiting,"position revocation must wait for the quote finish transaction");
+                }catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new AssertionError(interrupted);}
+            });
+            assertEquals(1,pending.get().get(5,TimeUnit.SECONDS));
+        } finally {pool.shutdownNow();}
+        assertTrue(service.quoteCapabilities(scope(),runtime.getRuntimeInstallationId(),runtime.getRuntimeHostId()).isEmpty());
+        assertTrue(costBindings(scope(),List.of(slot)).isEmpty());
+        assertTrue(tx.execute(t->service.lockQuoteCapabilities(scope(),runtime.getRuntimeInstallationId(),runtime.getRuntimeHostId())).isEmpty(),
+                "the finish recheck must not revive revoked position authority");
+        verifyNoInteractions(packages,sessions,capabilities);
+    }
     @Test void originalFailedPositionResultTerminatesWithoutOrderOrWalletMutation() {
         var c=nativePositionInstall();report(c,"FAILED","DEPENDENCY_MISSING");var stopped=stoppedHandover();
         var before=businessSnapshot();String receipt=db.findCommand("0",ACTOR.clientId(),text(command(c),"commandId")).getEvidenceJson();

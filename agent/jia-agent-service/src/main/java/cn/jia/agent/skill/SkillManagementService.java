@@ -111,10 +111,17 @@ public final class SkillManagementService {
         return currentPositionSource(scope,auth,relationship(scope));
     }
     private boolean currentPositionSource(SkillCapabilityLookup.Scope scope,SkillInstallationAuthorizationEntity auth,SkillRelationshipAuthorizations.Relationship relationship) {
+        return currentPositionSource(scope,auth,relationship,true);
+    }
+    private boolean currentPositionSource(SkillCapabilityLookup.Scope scope,SkillInstallationAuthorizationEntity auth,
+            SkillRelationshipAuthorizations.Relationship relationship,boolean locking) {
         if(retained(auth,relationship))return true;
         var c=db.findChange(scope.tenantId(),scope.clientId(),auth.getChangeId());if(!positionChange(c))return true;
         var runtime=runtimes.findInScope(scope.tenantId(),scope.clientId(),scope.agentId());if(runtime==null)return false;
-        var state=positions().currentState(new PositionAuthority.Scope(scope.tenantId(),scope.clientId(),scope.ownerJiacn()));
+        var positionScope=new PositionAuthority.Scope(scope.tenantId(),scope.clientId(),scope.ownerJiacn());
+        // Quote preparation is deliberately outside the finish transaction. Observe grants here;
+        // the locking recheck must still retain the owner root through quote/assignment commit.
+        var state=locking?positions().currentState(positionScope):positions().read(positionScope).state();
         return state.installations().values().stream().anyMatch(i->i.agentId().equals(scope.agentId())&&i.skillKey().equals(c.getSkillKey())
                 &&Objects.equals(runtime.getBindingId(),i.bindingId())&&i.desired()&&auth.getInstallationId().equals(i.managedInstallationId()))
                 || otherMarketSource(scope,ref(auth));
@@ -1368,7 +1375,7 @@ public final class SkillManagementService {
             if(state==null||!auth.getInstallationId().equals(state.getActiveInstallationId())
                     ||!Boolean.TRUE.equals(state.getDesiredEnabled())||state.getPendingChangeId()!=null
                     ||!"INSTRUCTION".equals(target.get("kind"))&&!Boolean.TRUE.equals(state.getAdmissionEnabled())
-                    ||!currentPositionSource(scope,auth,relationship))continue;
+                    ||!currentPositionSource(scope,auth,relationship,locking))continue;
             var delivered=target.get("quoteSpecBindings");if(delivered==null)continue;
             require(delivered instanceof List<?>,503,"CAPABILITY_QUOTE_SPEC_CORRUPT");
             eligible.add(new Eligible(auth.getInstallationId(),installed,(List<?>)delivered));
