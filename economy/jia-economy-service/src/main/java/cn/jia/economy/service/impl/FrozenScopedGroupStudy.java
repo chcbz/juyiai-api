@@ -5,6 +5,7 @@ import cn.jia.economy.service.EconomyScope;
 import cn.jia.economy.task.*;
 import cn.jia.economy.usage.*;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.*;
 import java.util.function.Function;
 import tools.jackson.databind.*;
@@ -28,7 +29,9 @@ public final class FrozenScopedGroupStudy {
     public record Outcomes(String schema,String forecastSha,List<Outcome> members) {}
     /** Errors are descriptive. Retaining these bytes is not a study approval or permission to publish. */
     public record Report(String schema,String planSha,String forecastSha,String outcomesSha,long eligible,long measured,
-            BigDecimal actualSum,BigDecimal absoluteErrorSum,TaskEstimateEvaluation.Scores errors) {}
+            BigDecimal actualSum,BigDecimal absoluteErrorSum,TaskEstimateEvaluation.Scores errors,
+            TaskEstimateEvaluation.Ratio absoluteErrorExact,TaskEstimateEvaluation.Ratio zeroAbsoluteErrorExact,
+            BigDecimal quoteAbsoluteErrorSum,TaskEstimateEvaluation.Scores quoteErrors) {}
     public static TaskCalibrationObservations.Frozen freeze(Object value){String raw=JSON.writeValueAsString(value);return new TaskCalibrationObservations.Frozen(TaskTariffBook.sha(raw),raw);}
     public static TaskCalibrationObservations.Frozen freezeReference(MeasuredTaskRepricing.ResourceReference book){
         String raw=TaskTariffBook.encodeScoped(book);return new TaskCalibrationObservations.Frozen(TaskTariffBook.sha(raw),raw);
@@ -94,6 +97,13 @@ public final class FrozenScopedGroupStudy {
         predictions.sort(Comparator.comparing(Prediction::manifestSha));
         return freeze(new Forecast("scoped-group-forecast-v1",planSha,p.referenceSha(),p.tariffSha(),predictions));
     }
+    /** Exact terminating decimals stay exact; recurring divisions expose their rational alongside
+     * a conservative upper decimal for existing approval consumers. Never round an error downward. */
+    static BigDecimal conservativeDecimal(TaskEstimateEvaluation.Ratio value){
+        try{return value.numerator().divide(value.denominator());}
+        catch(ArithmeticException recurring){return value.numerator().divide(value.denominator(),
+                Math.max(30,value.numerator().scale()+30),RoundingMode.CEILING);}
+    }
     public TaskCalibrationObservations.Frozen compare(EconomyScope scope,String operator,String planSha,String forecastSha,String outcomesSha,Function<String,String> objects){
         // Reproduction corroborates the separately retained prospective forecast; it does not prove when it was obtained.
         require(forecast(scope,operator,planSha,objects).sha256().equals(forecastSha));
@@ -102,14 +112,30 @@ public final class FrozenScopedGroupStudy {
         require("scoped-group-outcomes-v1".equals(outcomes.schema())&&forecastSha.equals(outcomes.forecastSha()));
         var expected=new HashMap<String,Held>();for(var h:p.held())expected.put(h.manifestSha(),h);
         var amounts=new HashMap<String,Long>();for(var q:prediction.predictions())amounts.put(q.manifestSha(),q.wen());
-        var points=new ArrayList<TaskEstimateEvaluation.Prediction>();var samples=new HashSet<String>();BigDecimal actual=BigDecimal.ZERO,error=BigDecimal.ZERO;
+        var points=new ArrayList<TaskEstimateEvaluation.Prediction>();var samples=new HashSet<String>();BigDecimal actual=BigDecimal.ZERO,quoteError=BigDecimal.ZERO;
+        // The prospective plan binds the exact whole-task mean, including every revision cost.
+        // WEN rounding is only a quote diagnostic, never the cost-estimation accuracy gate.
+        BigDecimal trainSum=BigDecimal.ZERO;
+        for(var row:p.train())trainSum=trainSum.add(cost(observation(objects,row.observationSha()),b));
+        var count=BigDecimal.valueOf(p.train().size());BigDecimal costErrorNumerator=BigDecimal.ZERO,zeroErrorNumerator=BigDecimal.ZERO;
+        long under=0,zero=0;var relative=new ArrayList<TaskEstimateEvaluation.Ratio>();
         for(var row:outcomes.members()){
             var h=expected.remove(row.manifestSha());require(h!=null);var o=observation(objects,row.observationSha());
             require(row.manifestSha().equals(o.pin().manifestSha())&&h.featuresAt()==o.featuresAt()&&samples.add(o.source().sampleId()));
             var m=TaskBenchmarkAdmissionService.decodeScoped(o.manifest(),o.pin().manifestSha());group(p,m);require(m.purpose()==ScopedBenchmarkManifest.Purpose.HOLDOUT);
             var measured=cost(o,b);long wen=amounts.get(row.manifestSha());
-            points.add(new TaskEstimateEvaluation.Prediction(row.manifestSha(),measured,wen));actual=actual.add(measured);error=error.add(BigDecimal.valueOf(wen,2).subtract(measured).abs());
+            points.add(new TaskEstimateEvaluation.Prediction(row.manifestSha(),measured,wen));actual=actual.add(measured);quoteError=quoteError.add(BigDecimal.valueOf(wen,2).subtract(measured).abs());
+            var scaledActual=measured.multiply(count);var delta=trainSum.subtract(scaledActual);
+            costErrorNumerator=costErrorNumerator.add(delta.abs());if(delta.signum()<0)under++;
+            if(measured.signum()==0){zero++;zeroErrorNumerator=zeroErrorNumerator.add(delta.abs());}
+            else relative.add(new TaskEstimateEvaluation.Ratio(delta.abs(),scaledActual));
         }
-        require(expected.isEmpty());return freeze(new Report("scoped-group-report-v1",planSha,forecastSha,outcomesSha,p.held().size(),points.size(),actual,error,TaskEstimateEvaluation.pairedErrors(points)));
+        require(expected.isEmpty());relative.sort(Comparator.naturalOrder());
+        var exact=new TaskEstimateEvaluation.Ratio(costErrorNumerator,count);var zeroExact=new TaskEstimateEvaluation.Ratio(zeroErrorNumerator,count);
+        var errors=new TaskEstimateEvaluation.Scores(points.size(),points.size(),under,relative.size(),zero,
+                conservativeDecimal(zeroExact),actual.signum()==0?null:new TaskEstimateEvaluation.Ratio(costErrorNumerator,actual.multiply(count)),
+                relative.isEmpty()?null:relative.get(relative.size()-relative.size()/10-1));
+        return freeze(new Report("scoped-group-report-v2",planSha,forecastSha,outcomesSha,p.held().size(),points.size(),actual,
+                conservativeDecimal(exact),errors,exact,zeroExact,quoteError,TaskEstimateEvaluation.pairedErrors(points)));
     }
 }

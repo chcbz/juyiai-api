@@ -75,6 +75,30 @@ class FrozenScopedGroupStudyTest {
         var report=json.readValue(study.compare(domain,"operator",f.plan(),forecast,outcomes(forecast,List.of(new FrozenScopedGroupStudy.Outcome(f.held().manifest(),f.held().observation()))),objects::get).json(),FrozenScopedGroupStudy.Report.class);
         assertNull(report.errors().wape());assertNull(report.errors().p90Relative());assertEquals(0,report.absoluteErrorSum().signum());
     }
+    @Test void costAccuracyDoesNotChargeWenRoundingToThePredictionError(){
+        var f=fixture("text.summary","0.041",1000000,1000000);String forecast=forecast(f);
+        var report=json.readValue(study.compare(domain,"operator",f.plan(),forecast,outcomes(forecast,List.of(new FrozenScopedGroupStudy.Outcome(f.held().manifest(),f.held().observation()))),objects::get).json(),FrozenScopedGroupStudy.Report.class);
+        assertEquals("scoped-group-report-v2",report.schema());assertEquals(0,report.absoluteErrorSum().signum());
+        assertEquals(0,report.errors().wape().numerator().signum());assertEquals(0,report.errors().p90Relative().numerator().signum());
+        assertEquals(0,new BigDecimal("0.009").compareTo(report.quoteAbsoluteErrorSum()));
+        assertTrue(report.quoteErrors().wape().numerator().signum()>0);
+        assertEquals(5,json.readValue(objects.get(forecast),FrozenScopedGroupStudy.Forecast.class).predictions().getFirst().wen());
+    }
+    @Test void recurringMeanUsesExactRatioAndConservativeDecimalWithoutDroppingMembers(){
+        var f=fixture("text.summary","0.01",1000000,1000000);var p=json.readValue(objects.get(f.plan()),FrozenScopedGroupStudy.Plan.class);
+        var second=source("second",ScopedBenchmarkManifest.Purpose.TRAIN,10,20,"text.summary",1,1000000);
+        var third=source("third",ScopedBenchmarkManifest.Purpose.TRAIN,10,20,"text.summary",1,2000000);
+        String plan=keep(new FrozenScopedGroupStudy.Plan(p.schema(),p.scope(),p.operator(),p.referenceSha(),p.tariffSha(),p.groupSha(),
+                List.of(p.train().getFirst(),new FrozenScopedGroupStudy.Training(second.observation(),"second"),new FrozenScopedGroupStudy.Training(third.observation(),"third")),p.held()));
+        String forecast=keep(study.forecast(domain,"operator",plan,objects::get));
+        var report=json.readValue(study.compare(domain,"operator",plan,forecast,outcomes(forecast,List.of(new FrozenScopedGroupStudy.Outcome(f.held().manifest(),f.held().observation()))),objects::get).json(),FrozenScopedGroupStudy.Report.class);
+        assertEquals(0,report.absoluteErrorExact().compareTo(new TaskEstimateEvaluation.Ratio(new BigDecimal("0.01"),new BigDecimal("3"))));
+        assertEquals(0,report.errors().wape().compareTo(new TaskEstimateEvaluation.Ratio(BigDecimal.ONE,new BigDecimal("3"))));
+        assertEquals(0,report.errors().p90Relative().compareTo(report.errors().wape()));
+        assertTrue(report.absoluteErrorSum().multiply(new BigDecimal("3")).compareTo(new BigDecimal("0.01"))>0);
+        assertTrue(report.absoluteErrorSum().multiply(new BigDecimal("3")).subtract(new BigDecimal("0.01")).compareTo(new BigDecimal("1e-30"))<0);
+        assertEquals(0,FrozenScopedGroupStudy.conservativeDecimal(new TaskEstimateEvaluation.Ratio(BigDecimal.ONE,new BigDecimal("4"))).compareTo(new BigDecimal("0.25")));
+    }
     @Test void incompleteDuplicateChangedAndWrongDomainEvidenceIsNotAStudy(){
         var f=fixture("text.summary","1",1000000,2000000);String forecast=forecast(f);
         assertThrows(IllegalArgumentException.class,()->study.forecast(new EconomyScope("foreign","client"),"operator",f.plan(),objects::get));
