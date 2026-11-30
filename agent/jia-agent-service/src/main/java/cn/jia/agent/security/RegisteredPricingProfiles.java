@@ -75,8 +75,10 @@ public class RegisteredPricingProfiles implements NativePricingProfiles {
     }
     @Override @Transactional(propagation=Propagation.MANDATORY)
     public cn.jia.agent.skill.quote.CostConfigurationObservation discussionAtAssignment(cn.jia.agent.service.TaskAssigneeAuthorityService.Target target) {
-        Observed observed;
-        try { observed=atAssignment(target); } catch(PreparedRuntimeEpochFence.Busy busy) { return null; }
+        // Contention is not an absent configuration. Let the original admission
+        // transaction roll back/retry; never persist an unmetered member merely
+        // because a concurrent registration holds the authoritative row lock.
+        Observed observed=atAssignment(target);
         if(observed==null)return null;
         cn.jia.agent.skill.quote.CostConfigurationObservation selected=null;
         for(var profile:CostProfileReportJson.read(observed.canonical()).profiles()) {

@@ -1725,7 +1725,15 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         dispatch.setPricingProfiles(measuredDiscussion);
         var discussionPolicy=new cn.jia.agent.skill.quote.CostConfigurationObservation("discussion","context","a".repeat(64),"b".repeat(64),"TASK_DISCUSSION_TEXT_V1",
                 List.of(new cn.jia.economy.pricing.CostRouteReference("MODEL_RESPONSE","INFERENCE","provider","model","RESPONSES_TEXT_TOKENS_V1")));
-        when(measuredDiscussion.discussionAtAssignment(any())).thenReturn(discussionPolicy);
+        if (!conflictOnDiscussionRetry) {
+            // Same original intent, real admission transaction: a busy registration
+            // must not commit a permanently unmetered discussion or any partial rows.
+            when(measuredDiscussion.discussionAtAssignment(any())).thenThrow(new cn.jia.agent.security.PreparedRuntimeEpochFence.Busy());
+            assertThrows(cn.jia.agent.security.PreparedRuntimeEpochFence.Busy.class,()->tx.execute(status->entry.admit(intent)));
+            for(String table:List.of("chat_request","chat_message","chat_turn","chat_dispatch_outbox","chat_context_snapshot","chat_typed_admission"))assertEquals(0,count(table),table);
+            assertEquals(0,independent.queryForObject("SELECT COUNT(*) FROM agent_task_execution_member WHERE task_id=?",Integer.class,intent.taskId()));
+            org.mockito.Mockito.doReturn(discussionPolicy).when(measuredDiscussion).discussionAtAssignment(any());
+        } else when(measuredDiscussion.discussionAtAssignment(any())).thenReturn(discussionPolicy);
         tx.executeWithoutResult(status -> {
             var admitted=entry.admit(intent);assertFalse(admitted.replay());
             var data=new ObjectMapper().readTree(jdbc.queryForObject("SELECT payload_json FROM chat_dispatch_outbox WHERE event_type='DISPATCH'",String.class));

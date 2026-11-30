@@ -34,11 +34,18 @@ class RegisteredDiscussionConfigurationTest {
         report(profile(0,d),profile(1,null));assertNull(profiles.discussionAtAssignment(target));
         report();assertNull(profiles.discussionAtAssignment(target));
     }
-    @Test void absentBusyAndCorruptReportsDoNotInventCoverage() {
+    @Test void absentAndCorruptReportsDoNotInventCoverage() {
         doReturn(null).when(profiles).atAssignment(target);assertNull(profiles.discussionAtAssignment(target));
-        doThrow(new PreparedRuntimeEpochFence.Busy()).when(profiles).atAssignment(target);assertNull(profiles.discussionAtAssignment(target));
         doReturn(new RegisteredPricingProfiles.Observed("agent","provider",7,"installation","host","instance",1,1,h,"{}"))
             .when(profiles).atAssignment(target);
         assertThrows(IllegalArgumentException.class,()->profiles.discussionAtAssignment(target));
     }
+    @Test void registrationContentionIsRetryableNotAnAbsentDiscussionConfiguration() {
+        var busy=new PreparedRuntimeEpochFence.Busy();
+        doThrow(busy).when(profiles).atAssignment(target);
+        assertSame(busy,assertThrows(PreparedRuntimeEpochFence.Busy.class,()->profiles.discussionAtAssignment(target)));
+        var policy=discussion("chat");report(profile(0,policy));
+        assertEquals(policy,profiles.discussionAtAssignment(target));
+    }
+
 }
