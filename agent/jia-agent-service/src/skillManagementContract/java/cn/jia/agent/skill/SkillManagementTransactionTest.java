@@ -939,7 +939,7 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         tx.executeWithoutResult(t->store.lock(positionScope,original));
         var realPositions=new cn.jia.agent.position.PositionSkillService(store,identityLocks,market,manager);
         assertEquals("POSITION_TRANSACTION_REQUIRED",assertThrows(cn.jia.agent.position.PositionSkillException.class,
-                ()->realPositions.currentState(positionScope)).code());
+                ()->realPositions.currentState(positionScope)).getMessage());
         service.setPositionProvider(provider(realPositions));
         var expected=new SkillManagementService.QuoteCapability(spec.capabilityId(),spec.version(),spec.specSha(),skill.key(),
                 text(target,"skillVersion"),text(target,"packageSha256"),installation);
