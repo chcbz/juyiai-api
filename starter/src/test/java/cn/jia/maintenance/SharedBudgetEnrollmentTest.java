@@ -67,7 +67,7 @@ class SharedBudgetEnrollmentTest {
         String raw="{\"task\":{\"scope\":{\"tenantId\":\"t\",\"clientId\":\"c\"},\"ownerJiacn\":\"o\",\"taskId\":\"t1\"},\"caseId\":\"case\",\"manifestSha\":\""+"a".repeat(64)+"\",\"terminalFactId\":\""+"b".repeat(64)+"\"}";
         assertEquals("case",SharedBudgetEnrollment.parseClosure(raw).caseId());
         for(String bad:new String[]{raw+"{}",raw.replace("\"caseId\":\"case\"","\"caseId\":\"\""),raw.replace("\"caseId\":","\"approved\":true,\"caseId\":"),raw.replace("\"taskId\":\"t1\"","\"taskId\":1"),raw.replace("a".repeat(64),"bad"),raw.replace("\"caseId\":\"case\"","\"caseId\":\"case\",\"caseId\":\"other\""),raw.replace("\"terminalFactId\":\""+"b".repeat(64)+"\"","\"terminalFactId\":null")})
-            assertThrows(RuntimeException.class,()->SharedBudgetEnrollment.parseClosure(bad));
+            assertThrows(RuntimeException.class,()->SharedBudgetEnrollment.parseClosure(bad),bad);
     }
     @Test void isolatedGraphRegistersTransactionalDelegateButNoDdlOrWorkers(){
         var app=new ApplicationContextRunner().withUserConfiguration(SharedBudgetEnrollment.Context.class);

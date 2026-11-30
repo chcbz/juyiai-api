@@ -79,7 +79,12 @@ public final class SharedBudgetEnrollment {
                     tools.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
                     tools.jackson.databind.DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
                     tools.jackson.databind.DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES)
-                .disable(tools.jackson.databind.MapperFeature.ALLOW_COERCION_OF_SCALARS).build();
+                .disable(tools.jackson.databind.MapperFeature.ALLOW_COERCION_OF_SCALARS)
+                .withCoercionConfig(tools.jackson.databind.type.LogicalType.Textual, config -> {
+                    for(var shape:java.util.List.of(tools.jackson.databind.cfg.CoercionInputShape.Integer,
+                            tools.jackson.databind.cfg.CoercionInputShape.Float,tools.jackson.databind.cfg.CoercionInputShape.Boolean))
+                        config.setCoercion(shape,tools.jackson.databind.cfg.CoercionAction.Fail);
+                }).build();
         return json;
     }
     static ExportRequest parseExport(String body){
