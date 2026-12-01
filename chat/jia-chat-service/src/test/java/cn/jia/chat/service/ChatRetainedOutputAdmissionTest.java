@@ -81,6 +81,25 @@ class ChatRetainedOutputAdmissionTest {
         when(store.insertAdmission(any())).thenReturn(1);
     }
 
+    @Test void versionedTxtReferenceCanMeterTextOnlyWhenItsBytesBelongToTheSeparateNativeChild() {
+        var ref=new ChatTypedDeliberationWire.SourceSelector("TASK_LINKED_WORKSPACE_VERSION","minutes","2","INPUT",null,null);
+        var source=new java.util.HashMap<String,Object>(Map.of("sourceKind","TASK_WORKSPACE_FILE","selector",ChatTypedDeliberationWire.selectorMap(ref),
+                "contentMimeType","text/plain","contentHash","b".repeat(64),"byteLength","4096","sourceRefId","source-minutes"));
+        Map<String,Object> declaration=Map.of("discussionCaptureRoute",cn.jia.chat.handler.TypedDeliberationDeclaration.TEXT_BOOTSTRAP_CAPTURE);
+        Map<String,Object> facts=Map.of("availableActions",List.of(Map.of("operation","EXECUTE_NATIVE","skill",Map.of("skillKey","fixture"),"inputMimeTypes",List.of("text/plain"))));
+        var rows=List.of((Map<String,Object>)source);
+        java.util.function.Supplier<ChatTypedDeliberationContextService.Context> context=()->new ChatTypedDeliberationContextService.Context(facts,CanonicalContextJson.write(rows),List.of(ref),declaration);
+        java.util.function.Predicate<Map<String,Object>> eligible=registration->ChatTypedDiscussionAdmissionService.canMeterTextTurn(context.get(),Map.of("nativeMaterials",ChatMaterialsInputContract.candidates(registration,rows)));
+        assertTrue(eligible.test(declaration));
+        for(var carrier:List.of(Map.of("mediaKind","text","mimeType","text/plain","carrier","DIRECT_TEXT"), Map.of("mediaKind","file","mimeType","*/*","carrier","LOCAL_FILE"))){
+            var c=new java.util.HashMap<>(carrier);c.put("carrierContractDigest","sha256:"+"a".repeat(64));
+            assertFalse(eligible.test(Map.of("materialsInput",Map.of("schemaVersion",1,"supportedInputs",List.of(c)))));
+        }
+        for(var n:List.of("0","4097")){source.put("byteLength",n);assertFalse(eligible.test(declaration));}
+        source.put("byteLength","1");source.put("selector",Map.of("fileId","minutes","version","3"));assertFalse(eligible.test(declaration));
+        assertEquals("2",ref.version());
+    }
+
     @Test void discoversBeforeFreezingPersistsExactCatalogAndReplaysWithoutRediscovery() {
         assertFalse(service.admit("0", sender, "42", "key", command).replay());
         var order = inOrder(contexts, deliberation, store);

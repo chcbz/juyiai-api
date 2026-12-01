@@ -376,7 +376,7 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
                 taskMaterials, trustedTypedFacts, trustedTypedAdmission, null, null, null,false);
     }
 
-    // Package-internal: only the already locked, source-free typed discussion can request this source.
+    // Package-internal: only the locked typed admission may request this text-phase source; actual material carriers remain excluded.
     Admission admitTextDiscussion(String tenant,ServerResolvedSender sender,String conversation,long generation,
             JuyitingConversationScope scope,ChatMessageDTO input,Map<String,Object> typed,Map<String,Object> admission) {
         return admitTrusted(tenant,sender,conversation,generation,scope,InteractionRoute.CHAT,input,null,typed,admission,null,null,null,true);

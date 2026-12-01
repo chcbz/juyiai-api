@@ -170,13 +170,7 @@ public class ChatTypedDiscussionAdmissionService {
             input.setTargetAgentId(targets.getFirst());input.setTargetAgentIds(List.copyOf(targets));
             var scope=new JuyitingConversationScope("bounty","task:"+command.taskId(),command.taskId(),targets.getFirst(),List.copyOf(targets),List.copyOf(targets));
             var admissionFacts = nativeAdmissionFacts(command,context,deliveryBasis,deliveryTargets);
-            // Only source-free typed bounty discussions. Device support is from the selected current registration,
-            // not discussion input. No package, retained output or attached source is covered by this route.
-            // Package preflight is not a metering boundary: subsequent text-only requests use the
-            // same measured owner, with a separate capture for each original turn/dispatch.
-            boolean capture = context.selectors().isEmpty()
-                    && deliveryTargets.isEmpty() && ChatTypedDeliberationContextService.parseCatalog(context.sourceCatalogJson()).isEmpty()
-                    && cn.jia.chat.handler.TypedDeliberationDeclaration.TEXT_BOOTSTRAP_CAPTURE.equals(context.frozenDeclaration().get("discussionCaptureRoute"));
+            boolean capture = deliveryTargets.isEmpty() && canMeterTextTurn(context,admissionFacts);
             var admitted = capture ? deliberation.admitTextDiscussion(tenantId,sender,conversationId,generation,scope,input,context.facts(),admissionFacts)
                     : deliberation.admit(tenantId,sender,conversationId,generation,scope,InteractionRoute.CHAT,input,null,context.facts(),admissionFacts);
             List<String> turnIds=admitted.dispatches().stream().map(ChatDeliberationService.Dispatch::turnId).toList();
@@ -258,6 +252,25 @@ public class ChatTypedDiscussionAdmissionService {
         if("SUBMISSION_REQUEST".equals(row.kind())) { finals.deliveryTargets(scope,basis); return basis; }
         if(inherited!=null&&!Boolean.TRUE.equals(view.get("deliverable")))throw unavailable();
         return Boolean.TRUE.equals(view.get("deliverable"))?basis:null;
+    }
+
+    // Captures this text turn only. If the device has no carrier for the versioned TXT,
+    // the model selects a source reference; only the separate native child may read its bytes.
+    // Do not suppress a selected carrier, mutate selectors, or claim the child has run.
+    static boolean canMeterTextTurn(ChatTypedDeliberationContextService.Context context,Map<String,Object> admission) {
+        if (!cn.jia.chat.handler.TypedDeliberationDeclaration.TEXT_BOOTSTRAP_CAPTURE.equals(context.frozenDeclaration().get("discussionCaptureRoute"))) return false;
+        var catalog=ChatTypedDeliberationContextService.parseCatalog(context.sourceCatalogJson());
+        if (context.selectors().isEmpty()) return catalog.isEmpty();
+        if (catalog.size()!=1 || context.selectors().size()!=1 || !(admission.get("nativeMaterials") instanceof Map<?,?> carriers)
+                || !List.of().equals(carriers.get("sources"))) return false;
+        var ref=context.selectors().getFirst(); var source=catalog.getFirst();
+        if (!"TASK_LINKED_WORKSPACE_VERSION".equals(ref.kind()) || !"TASK_WORKSPACE_FILE".equals(source.get("sourceKind"))
+                || !ChatTypedDeliberationWire.selectorMap(ref).equals(source.get("selector")) || !"text/plain".equals(source.get("contentMimeType"))
+                || !(source.get("byteLength") instanceof String size) || !size.matches("[1-9][0-9]{0,3}") || Integer.parseInt(size)>4096) return false;
+        // availableActions were computed for the original grant, catalogue and current installation.
+        return context.facts().get("availableActions") instanceof List<?> actions && actions.stream().anyMatch(a -> a instanceof Map<?,?> m
+                && "EXECUTE_NATIVE".equals(m.get("operation")) && m.get("skill") instanceof Map<?,?>
+                && m.get("inputMimeTypes") instanceof List<?> types && types.contains("text/plain"));
     }
 
     private static Map<String,Object> nativeAdmissionFacts(ChatTypedDeliberationWire.DiscussionCommand command,
