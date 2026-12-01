@@ -13,6 +13,17 @@ import javax.sql.DataSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SharedBudgetEnrollmentTest {
+    @Test void explicitMaintenanceSequencePrevalidatesEveryCommandAndPreservesCas() throws Exception {
+        String a="a".repeat(64),b="b".repeat(64);String[] pair={"--register-approved",a,"--next","--select-approved",b,"--expected-approval",a};
+        var parsed=SharedBudgetEnrollment.prepare(pair);assertEquals(2,parsed.size());assertFalse(parsed.get(0).command().select());
+        assertEquals(a,parsed.get(1).command().expectedApprovalSha());assertEquals(b,parsed.get(1).command().approvalSha());
+        for(String[] bad:new String[][]{ {"--next"},{"--register-approved",a,"--next"},{"--register-approved",a,"--next","--select-approved",b},
+                {"--register-approved",a,"--next","--next","--register-approved",b} })
+            assertThrows(IllegalArgumentException.class,()->SharedBudgetEnrollment.prepare(bad));
+        var many=new java.util.ArrayList<String>();for(int i=0;i<13;i++){if(i>0)many.add("--next");many.add("--register-approved");many.add(a);}
+        assertThrows(IllegalArgumentException.class,()->SharedBudgetEnrollment.prepare(many.toArray(String[]::new)));
+    }
+
     @Test void commandAcceptsOnlyAnExistingReceiptReferenceNotAuthorityBytes(){
         assertThrows(IllegalArgumentException.class,()->SharedBudgetEnrollment.main(new String[]{"--register-approved","{}"}));
         assertThrows(IllegalArgumentException.class,()->SharedBudgetEnrollment.main(new String[]{"--approve","a".repeat(64)}));

@@ -114,7 +114,19 @@ public final class SharedBudgetEnrollment {
         } finally {Files.deleteIfExists(tmp);}
         try(var dir=java.nio.channels.FileChannel.open(root,StandardOpenOption.READ)){dir.force(true);}
     }
-    public static void main(String[] args) throws IOException {
+    // Explicit finite sequence of the same maintenance commands. No listener, implicit operations,
+    // or shared transaction. A failure preserves earlier receipts and stops before the next command.
+    record Operation(boolean closing,boolean exporting,boolean reference,boolean importing,ImportCommand original,
+            String body,ClosureRequest closure,ExportRequest request,Command command) {}
+    static java.util.List<Operation> prepare(String[] args) throws IOException {
+        int first=0;var operations=new java.util.ArrayList<Operation>();
+        for(int i=0;i<=args.length;i++) if(i==args.length || "--next".equals(args[i])) {
+            if(first==i || operations.size()>=12)throw new IllegalArgumentException("Expected 1 to 12 explicit maintenance commands");
+            operations.add(prepareOne(java.util.Arrays.copyOfRange(args,first,i)));first=i+1;
+        }
+        return java.util.List.copyOf(operations);
+    }
+    private static Operation prepareOne(String[] args) throws IOException {
         boolean closing=args.length>0 && "--reconcile-benchmark".equals(args[0]);
         boolean reference=args.length>0 && "--export-scoped-reference".equals(args[0]);
         boolean exporting=reference || args.length>0 && "--export-reviewed".equals(args[0]);
@@ -127,23 +139,38 @@ public final class SharedBudgetEnrollment {
         ExportRequest request=null;
         if(exporting)try {request=parseExport(body);}catch(RuntimeException rejected){throw new IllegalArgumentException("Invalid scoped observation request");}
         var command=importing||exporting||closing?null:parse(args);
+        return new Operation(closing,exporting,reference,importing,original,body,closure,request,command);
+    }
+    public static void main(String[] args) throws IOException {
+        var operations=prepare(args);
         var app=new SpringApplication(Context.class);app.setWebApplicationType(WebApplicationType.NONE);
         app.setAdditionalProfiles("shared-budget-enrollment");
         try(var ctx=app.run()){
             var scope=ctx.getBean(FixedTenantAdmissionPolicy.class);
             if(scope.clientId()==null)throw new IllegalStateException("A fixed maintenance client is required");
             var domain=new EconomyScope(scope.businessTenantId(),scope.clientId());
-            if(closing){
+            int ordinal=0;
+            for(var op:operations) {
+                var pin=op.original()==null?op.command().approvalSha():op.original().sha();
+                System.out.println("BEGIN_MAINTENANCE "+(++ordinal)+" "+pin);
+                apply(ctx,domain,op);
+                System.out.println("COMPLETED_MAINTENANCE "+ordinal+" "+pin);
+            }
+        }
+    }
+    private static void apply(org.springframework.context.ConfigurableApplicationContext ctx,EconomyScope domain,Operation op) throws IOException {
+            var original=op.original();var closure=op.closure();var request=op.request();var command=op.command();
+            if(op.closing()){
                 try {
                     if(!domain.equals(closure.task().scope()))throw new IllegalArgumentException("Closure domain differs");
                     var step=ctx.getBean(cn.jia.economy.task.TaskBenchmarkClosure.class).reconcile(
                             closure.task(),closure.caseId(),closure.manifestSha(),closure.terminalFactId());
                     System.out.println("BENCHMARK_CLOSURE "+step);
                 }catch(RuntimeException rejected){throw new IllegalStateException("Benchmark closure rejected: "+rejected.getClass().getSimpleName());}
-            }else if(exporting){
+            }else if(op.exporting()){
                 try {
                     if(!domain.equals(request.task().scope()))throw new IllegalArgumentException("Observation domain differs");
-                    if(reference){
+                    if(op.reference()){
                         var result=ctx.getBean(cn.jia.economy.service.impl.ScopedBenchmarkReferenceExport.class).freeze(request.task(),request.source(),request.pin(),
                                 ctx.getBean(cn.jia.economy.usage.ConfirmedSampleEvidence.Decoder.class));
                         writeObservation(original.objects().toRealPath(),result.observation());writeObservation(original.objects().toRealPath(),result.reference());
@@ -156,9 +183,9 @@ public final class SharedBudgetEnrollment {
                     System.out.println("EXPORTED_REVIEWED_OBSERVATION "+observation.sha256());
                     }
                 }catch(RuntimeException rejected){throw new IllegalStateException("Scoped observation export rejected: "+rejected.getClass().getSimpleName());}
-            }else if(importing){
+            }else if(op.importing()){
                 try {
-                    var kind=ctx.getBean(BudgetOriginalImport.class).importApproved(domain,original.sha(),body);
+                    var kind=ctx.getBean(BudgetOriginalImport.class).importApproved(domain,original.sha(),op.body());
                     System.out.println("IMPORTED_OR_IDENTICAL_REPLAY "+kind+" "+original.sha());
                 }catch(RuntimeException rejected){
                     // JSON/SQL exceptions may contain private original bytes. Do not propagate them to CLI logs.
@@ -171,7 +198,6 @@ public final class SharedBudgetEnrollment {
                 ctx.getBean(GroupPublicationEnrollment.class).register(domain,command.approvalSha());
                 System.out.println("REGISTERED_OR_IDENTICAL_REPLAY "+command.approvalSha());
             }
-        }
     }
     @Configuration(proxyBeanMethods=false) @Profile("shared-budget-enrollment")
     @EnableTransactionManagement(proxyTargetClass=true) @ImportAutoConfiguration(DataSourceAutoConfiguration.class)
