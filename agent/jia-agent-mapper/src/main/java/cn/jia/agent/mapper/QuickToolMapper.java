@@ -1,0 +1,21 @@
+package cn.jia.agent.mapper;
+
+import org.apache.ibatis.annotations.*;
+import java.util.List;
+
+public interface QuickToolMapper {
+    record Owner(String tenant,String client,String owner) {}
+    record Item(String code,String title) {}
+    record Draft(String code,long revision,String document,boolean published,boolean listed) {}
+    String OWN="tenant_id=#{s.tenant} AND client_id=#{s.client} AND owner_jiacn=#{s.owner}";
+    String CURRENT="SELECT code,revision,CAST(draft_json AS CHAR) AS document,(published_json IS NOT NULL) AS published,listed FROM agent_quick_tool WHERE "+OWN;
+    @Select("SELECT code,JSON_UNQUOTE(JSON_EXTRACT(published_json,'$.title')) AS title FROM agent_quick_tool WHERE listed=true AND published_json IS NOT NULL ORDER BY changed_at DESC,code LIMIT 100") List<Item> catalog();
+    @Select("SELECT CAST(published_json AS CHAR) FROM agent_quick_tool WHERE code=#{code} AND published_json IS NOT NULL") String published(@Param("code") String code);
+    @Select(CURRENT+" ORDER BY changed_at DESC,code LIMIT 100") List<Draft> mine(@Param("s") Owner s);
+    @Select(CURRENT+" AND code=#{code}") Draft owned(@Param("s") Owner s,@Param("code") String code);
+    @Insert("INSERT INTO agent_quick_tool(code,tenant_id,client_id,owner_jiacn,revision,draft_json,changed_at) VALUES(#{code},#{s.tenant},#{s.client},#{s.owner},1,#{doc},#{now})") int create(@Param("s") Owner s,@Param("code") String code,@Param("doc") String doc,@Param("now") long now);
+    String CAS=" WHERE "+OWN+" AND code=#{code} AND revision=#{rev}";
+    @Update("UPDATE agent_quick_tool SET draft_json=#{doc},revision=revision+1,changed_at=#{now}"+CAS) int edit(@Param("s") Owner s,@Param("code") String code,@Param("rev") long rev,@Param("doc") String doc,@Param("now") long now);
+    @Update("UPDATE agent_quick_tool SET published_json=draft_json,listed=#{list},revision=revision+1,changed_at=#{now}"+CAS) int publish(@Param("s") Owner s,@Param("code") String code,@Param("rev") long rev,@Param("list") boolean list,@Param("now") long now);
+    @Update("UPDATE agent_quick_tool SET published_json=NULL,listed=false,revision=revision+1,changed_at=#{now}"+CAS) int withdraw(@Param("s") Owner s,@Param("code") String code,@Param("rev") long rev,@Param("now") long now);
+}

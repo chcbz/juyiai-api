@@ -34,8 +34,11 @@ public final class PrivateNativeCapabilitiesImpl implements PrivateNativeCapabil
         var keys=new HashSet<String>();for(var a:state.appointments().values())if(a.active()&&a.bindingId()==identity.getBindingId()&&s.agentId().equals(a.agentId())){var p=state.positions().get(a.positionId());if(p!=null)keys.addAll(p.skillKeys());}
         var grants=new HashMap<String,PositionSkillState.Installation>();for(var i:state.installations().values())if(i.usable()&&keys.contains(i.skillKey())&&i.bindingId()==identity.getBindingId()&&s.agentId().equals(i.agentId())&&v.fence().runtimeInstallationId().equals(i.runtimeInstallationId())&&v.fence().hostId().equals(i.runtimeHostId()))grants.put(i.managedInstallationId(),i);
         var pointers=new HashSet<String>();for(var m:managed.statesForPrivateAdmission(s.tenantId(),s.clientId(),s.agentId()))if(Boolean.TRUE.equals(m.getDesiredEnabled())&&m.getPendingChangeId()==null)pointers.add(m.getActiveInstallationId());
+        var makers=new HashMap<String,String>();
+        if(domainSupported && v.catalog().skills().stream().anyMatch(f->ToolMakerInstallation.KEY.equals(f.skillKey())))
+            for(var d:installed.readCurrent(s).skills())if(ToolMakerInstallation.KEY.equals(d.skillKey()) && d.domainApi() && d.isInstructionOn(v.fence().runtimeInstallationId(),v.fence().hostId()))makers.put(d.installationId(),d.packageSha256());
         var byKey=new TreeMap<String,List<Map<String,Object>>>();for(var f:v.catalog().skills()){
-            var g=grants.get(f.skillInstallationId());if(!f.enabled()||!"INSTRUCTION".equals(f.kind())||f.manifestSha256()!=null||!pointers.contains(f.skillInstallationId())||g==null||!g.skillKey().equals(f.skillKey())||!("sha256:"+f.packageSha256()).equals(g.packageDigest()))continue;
+            var g=grants.get(f.skillInstallationId());if(!f.enabled()||!"INSTRUCTION".equals(f.kind())||f.manifestSha256()!=null||!pointers.contains(f.skillInstallationId())||!(g!=null && g.skillKey().equals(f.skillKey()) && ("sha256:"+f.packageSha256()).equals(g.packageDigest()) || ToolMakerInstallation.KEY.equals(f.skillKey()) && f.packageSha256()!=null && f.packageSha256().equals(makers.get(f.skillInstallationId()))))continue;
             var skill=new LinkedHashMap<String,Object>();skill.put("key",f.skillKey());skill.put("version",f.skillVersion());skill.put("packageSha256",f.packageSha256());skill.put("manifestSha256",null);skill.put("installationId",f.skillInstallationId());
             byKey.computeIfAbsent(f.skillKey(),unused->new ArrayList<>()).add(Map.of("skill",skill));
         }

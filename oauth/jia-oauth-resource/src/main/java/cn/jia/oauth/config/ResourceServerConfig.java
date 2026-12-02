@@ -102,6 +102,7 @@ public class ResourceServerConfig {
         http
                 .authorizeHttpRequests(authorize -> authorize
                         .requestMatchers(WX_MP_CHECK_SIGNATURE_PATH).permitAll()
+                        .requestMatchers(HttpMethod.GET,"/agent/public-tools","/agent/public-tools/*").permitAll()
                         .requestMatchers("/dwz/view/**").permitAll()
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()))

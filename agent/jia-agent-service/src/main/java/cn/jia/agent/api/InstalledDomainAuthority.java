@@ -17,9 +17,13 @@ final class InstalledDomainAuthority {
     InstalledDomainAuthority(PositionSkillService positions,AgentIdentityService identities,SkillManagementMapper managed) {
         this.positions=positions;this.identities=identities;this.managed=managed;
     }
+    @org.springframework.beans.factory.annotation.Autowired private ToolMakerInstallation makers;
     /** Recheck a frozen candidate under the execution transaction before mounting any package. */
     void requireCurrentChoice(PositionAuthority.Scope scope,String agent,String installation,String host,Map<String,Object> row){
         var skill=(Map<?,?>)row.get("skill");var key=(String)skill.get("key");var id=(String)skill.get("installationId");
+        if(ToolMakerInstallation.KEY.equals(key)) {
+            makers.verify(new cn.jia.agent.service.SkillCapabilityLookup.Scope(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),agent),installation,host,skill);return;
+        }
         var identity=identities.requireRegistrationIdentityInScope(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),agent);
         require(agent.equals(identity.getCanonicalAgentId()) && identity.getBindingId()!=null,403,"SKILL_SELECTION_REVOKED");
         var state=positions.currentState(scope);long binding=identity.getBindingId();

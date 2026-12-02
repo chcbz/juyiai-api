@@ -1667,7 +1667,7 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
             var snapshot=skillMap(skill.getSnapshotJson());
             if(!NATIVE_DOMAIN_API_POLICY.equals(snapshot.get("toolPolicyRef")))throw failure(Reason.NOT_FOUND);
             requireCommandCapabilities(scope,execution,skill);
-            return operation.apply(new RunningSkills(scope,proof.installationId(),proof.hostId(),nativeSelections(snapshot)));
+            return operation.apply(new RunningSkills(scope,proof.installationId(),proof.hostId(),nativeSelections(snapshot),"PRIVATE".equals(execution.getBusinessScope()) && execution.getTaskId()==null));
         }));
     }
     private void requireCommandCapabilities(RuntimeScope scope,PersonalWorkspaceExecutionEntity execution,cn.jia.agent.entity.SkillExecutionEntity skill) {

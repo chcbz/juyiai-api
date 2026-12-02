@@ -1,0 +1,43 @@
+package cn.jia.agent.api;
+
+import cn.jia.agent.mapper.QuickToolMapper;
+import cn.jia.agent.position.PositionSkillException;
+import cn.jia.agent.security.*;
+import cn.jia.agent.service.*;
+import cn.jia.agent.service.PersonalWorkspaceExecutionService.RuntimeScope;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+class ExecutionQuickToolsTest {
+    @Test void definitionIsDataNotCode(){
+        var page=new HashMap<String,Object>(Map.of("operation","divide","title","均摊","description","输入总额和人数","leftLabel","元","rightLabel","人数","digits",2));
+        assertTrue(ExecutionQuickToolsController.document(page).contains("divide"));
+        page.put("html","<script>");assertThrows(PositionSkillException.class,()->ExecutionQuickToolsController.document(page));
+        page.remove("html");page.put("digits",9);assertThrows(PositionSkillException.class,()->ExecutionQuickToolsController.document(page));
+    }
+    @Test void cannotMintWithoutPublishedCodeOrConfiguredMiniProgram(){
+        assertThrows(PositionSkillException.class,()->new QuickToolWeChatCode("").image("t_"+"0".repeat(22)));
+        var repo=mock(QuickToolMapper.class);var api=new PublicQuickToolsController(repo);
+        assertEquals(404,api.read("bad").getStatusCode().value());verifyNoInteractions(repo);
+        assertEquals(404,api.read("t_"+"0".repeat(22)).getStatusCode().value());verify(repo).published("t_"+"0".repeat(22));verifyNoMoreInteractions(repo);
+    }
+    @Test void privateRunAndMatchingOwnerAreNecessaryEvenWithASelectedSkill() throws Exception {
+        var exec=mock(SkillExecutionService.class);var tools=mock(QuickToolMapper.class);var makers=mock(ToolMakerInstallation.class);
+        var mvc=MockMvcBuilders.standaloneSetup(new ExecutionQuickToolsController(exec,tools,makers,mock(PrivateToolCallReceipts.class),new QuickToolWeChatCode(""))).build();
+        var identity=new AgentRuntimeAuthentication.Scope("tenant","client","owner","agent","instance");var principal=mock(AgentRuntimeAuthentication.class);when(principal.isAuthenticated()).thenReturn(true);when(principal.getPrincipal()).thenReturn(identity);when(principal.getDetails()).thenReturn(new AgentRuntimeAuthenticationService.Proof(identity,"install","host",1,"digest",1,1));
+        var actor=new RuntimeScope("tenant","client","owner","agent","instance");List<Map<String,Object>> rows=List.of(Map.of("skill",Map.of("key","tool-maker","installationId","one")));
+        var live=new AtomicReference<>(new SkillExecutionService.RunningSkills(actor,"install","host",rows,true));
+        doAnswer(i->i.<Function<SkillExecutionService.RunningSkills,Object>>getArgument(5).apply(live.get())).when(exec).withRunningSkills(eq(actor),eq("e"),eq("r"),any(),anyString(),any());
+        var req=post("/internal/agent/executions/e/runs/r/business/quick-tools/lookup").principal(principal).contentType("application/json").content("{\"protocolVersion\":1,\"requestId\":\"r\",\"data\":{\"snapshotSha256\":\""+"a".repeat(64)+"\",\"fence\":{\"version\":\"1\",\"token\":\"fixture\"},\"payload\":{}}}");
+        mvc.perform(req).andExpect(status().isOk());verify(tools).mine(new QuickToolMapper.Owner("tenant","client","owner"));
+        live.set(new SkillExecutionService.RunningSkills(actor,"install","host",rows,false));mvc.perform(req).andExpect(status().isForbidden());
+        live.set(new SkillExecutionService.RunningSkills(new RuntimeScope("tenant","client","other","agent","instance","owner"),"install","host",rows,true));mvc.perform(req).andExpect(status().isForbidden());verifyNoMoreInteractions(tools);
+    }
+}

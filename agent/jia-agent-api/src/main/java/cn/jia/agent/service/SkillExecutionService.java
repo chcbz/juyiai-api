@@ -45,7 +45,9 @@ public interface SkillExecutionService {
             String snapshotDigest,Map<String,Object> parameters,String instruction,List<String> inputRefs,
             Map<String,Object> outputs,String toolPolicyRef,String usageMode,String captureProtocol) implements ConversationCommandView { }
     /** Server-owned execution context, not a caller-supplied skill identity. */
-    record RunningSkills(RuntimeScope subject,String installation,String host,List<Map<String,Object>> selections) {}
+    record RunningSkills(RuntimeScope subject,String installation,String host,List<Map<String,Object>> selections,boolean privateConversation) {
+        public RunningSkills(RuntimeScope subject,String installation,String host,List<Map<String,Object>> selections){this(subject,installation,host,selections,false);}
+    }
     <T> T withRunningSkills(RuntimeScope subject,String execution,String run,ConversationFence fence,String snapshotDigest,
             java.util.function.Function<RunningSkills,T> operation);
     record EffectStart(String executionId,String snapshotDigest,ConversationFence fence,
