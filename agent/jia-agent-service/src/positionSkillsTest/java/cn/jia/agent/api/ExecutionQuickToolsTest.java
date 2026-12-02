@@ -28,6 +28,14 @@ class ExecutionQuickToolsTest {
         assertEquals(404,api.read("bad").getStatusCode().value());verifyNoInteractions(repo);
         assertEquals(404,api.read("t_"+"0".repeat(22)).getStatusCode().value());verify(repo).published("t_"+"0".repeat(22));verifyNoMoreInteractions(repo);
     }
+    @Test void publishedDocumentIsAnObjectOnTheHttpWire() throws Exception {
+        var repo=mock(QuickToolMapper.class);var code="t_"+"x".repeat(22);
+        when(repo.published(code)).thenReturn("{\"title\":\"split\",\"operation\":\"divide\",\"digits\":2}");
+        MockMvcBuilders.standaloneSetup(new PublicQuickToolsController(repo)).build()
+                .perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/agent/public-tools/"+code))
+                .andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.title").value("split"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.digits").value(2));
+    }
     @Test void privateRunAndMatchingOwnerAreNecessaryEvenWithASelectedSkill() throws Exception {
         var exec=mock(SkillExecutionService.class);var tools=mock(QuickToolMapper.class);var makers=mock(ToolMakerInstallation.class);
         var mvc=MockMvcBuilders.standaloneSetup(new ExecutionQuickToolsController(exec,tools,makers,mock(PrivateToolCallReceipts.class),new QuickToolWeChatCode(""))).build();
