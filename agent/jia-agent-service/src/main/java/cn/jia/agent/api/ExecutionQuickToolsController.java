@@ -8,7 +8,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 import java.util.*;
-import tools.jackson.databind.json.JsonMapper;
 import java.security.SecureRandom;
 import static cn.jia.agent.position.PositionSkillException.require;
 
@@ -18,12 +17,12 @@ public final class ExecutionQuickToolsController extends RunningExecutionEndpoin
     private final QuickToolMapper tools;
     private final QuickToolWeChatCode wechat;
     private final ToolMakerInstallation makers;
-    private final QuickToolPublicationCheck publication;
+    private final QuickToolLifecycle lifecycle;
     @org.springframework.beans.factory.annotation.Value("${jia.agent.quick-tools.task-orders-enabled:false}") private boolean taskOrders;
     private final PrivateToolCallReceipts receipts;
-    private static final JsonMapper JSON=JsonMapper.builder().build();
+
     private static final SecureRandom RANDOM=new SecureRandom();
-    ExecutionQuickToolsController(SkillExecutionService executions,QuickToolMapper tools,ToolMakerInstallation makers,PrivateToolCallReceipts receipts,QuickToolWeChatCode wechat,QuickToolPublicationCheck publication){super(executions);this.publication=publication;this.wechat=wechat;this.tools=tools;this.makers=makers;this.receipts=receipts;}
+    ExecutionQuickToolsController(SkillExecutionService executions,QuickToolMapper tools,ToolMakerInstallation makers,PrivateToolCallReceipts receipts,QuickToolWeChatCode wechat,QuickToolLifecycle lifecycle){super(executions);this.lifecycle=lifecycle;this.wechat=wechat;this.tools=tools;this.makers=makers;this.receipts=receipts;}
     public record Input(Map<String,Object> payload,String snapshotSha256,Fence fence) implements BoundInput {}
     @PostMapping("/{verb:lookup|commit|receipt}") public ResponseEntity<?> invoke(@PathVariable String e,@PathVariable String r,@PathVariable String verb,@RequestBody JsonRequest<Input> request,Authentication auth){
         var c=call(auth,e,r,request);var p=c.input().payload();require(p!=null,400,"INVALID_TOOL_INPUT");
@@ -60,17 +59,8 @@ public final class ExecutionQuickToolsController extends RunningExecutionEndpoin
         else {code=code(p);require(p.get("revision") instanceof Number n && n.longValue()>0 && n.longValue()==n.doubleValue(),400,"INVALID_REVISION");rev=((Number)p.get("revision")).longValue();int updated;
             switch((String)op){
                 case "edit" -> {require(p.keySet().equals(Set.of("op","code","revision","document")),400,"INVALID_TOOL_INPUT");updated=tools.edit(owner,code,rev,document(p.get("document")),now);}
-                case "publish" -> {require(p.keySet().equals(Set.of("op","code","revision","listed")) && p.get("listed") instanceof Boolean,400,"INVALID_TOOL_INPUT");var row=tools.owned(owner,code);require(row!=null && row.revision()==rev,409,"TOOL_CHANGED_OR_UNAVAILABLE");
-                    var doc=JSON.readValue(row.document(),Map.class);var operation=doc.get("operation");
-                    if("task".equals(operation)){
-                        require(taskOrders,409,"TASK_PUBLICATION_NOT_READY");var pin=publication.requireCandidate(owner,doc);
-                        var snapshot=new PublishedToolOrders.Publication((String)doc.get("title"),(String)doc.get("delivery"),(String)doc.get("agentId"),"image".equals(doc.get("output"))?"image/png":"application/octet-stream",((Number)doc.get("priceWen")).longValue(),pin,rev+1);
-                        updated=tools.publishTask(owner,code,rev,(Boolean)p.get("listed"),JSON.writeValueAsString(snapshot),now);
-                    }else{
-                        require(operation!=null && QuickToolContract.LOCAL.contains(operation),409,"UNKNOWN_PUBLISHED_OPERATION");
-                        updated=tools.publish(owner,code,rev,(Boolean)p.get("listed"),now);
-                    }}
-                case "withdraw" -> {require(p.keySet().equals(Set.of("op","code","revision")),400,"INVALID_TOOL_INPUT");updated=tools.withdraw(owner,code,rev,now);}
+                case "publish" -> {require(p.keySet().equals(Set.of("op","code","revision","listed")) && p.get("listed") instanceof Boolean,400,"INVALID_TOOL_INPUT");updated=lifecycle.publish(owner,code,rev,(Boolean)p.get("listed"));}
+                case "withdraw" -> {require(p.keySet().equals(Set.of("op","code","revision")),400,"INVALID_TOOL_INPUT");updated=lifecycle.withdraw(owner,code,rev);}
                 default -> throw new cn.jia.agent.position.PositionSkillException(400,"INVALID_TOOL_ACTION");
             }
             require(updated==1,409,"TOOL_CHANGED_OR_UNAVAILABLE");rev++;

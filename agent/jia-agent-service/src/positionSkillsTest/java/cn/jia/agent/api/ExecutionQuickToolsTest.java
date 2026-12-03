@@ -20,7 +20,7 @@ class ExecutionQuickToolsTest {
         String code="t_"+"x".repeat(22);
         var repo=mock(QuickToolMapper.class);
         var wx=mock(cn.jia.wx.service.MiniProgramCodes.class);
-        var mvc=MockMvcBuilders.standaloneSetup(new MyQuickToolsController(repo,new QuickToolWeChatCode(wx))).build();
+        var mvc=MockMvcBuilders.standaloneSetup(new MyQuickToolsController(repo,new QuickToolWeChatCode(wx),mock(QuickToolLifecycle.class))).build();
         var jwt=org.springframework.security.oauth2.jwt.Jwt.withTokenValue("fixture").header("alg","none")
                 .claim("tenant_id","t").claim("client_id","c").claim("jiacn","me").build();
         var auth=new org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken(jwt,List.of());
@@ -34,6 +34,29 @@ class ExecutionQuickToolsTest {
         when(repo.owned(owner,code)).thenReturn(new QuickToolMapper.Draft(code,2,"{}",true,false));
         when(wx.generate("wx3dabdf50e487e770","pages/index/index",code)).thenReturn(new cn.jia.wx.service.MiniProgramCodes.Image("image/png",new byte[]{1}));
         mvc.perform(qr).andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.code").value(code));
+    }
+    @Test void armoryPreviewsDraftAndMutatesOnlyItsReviewedRevision() throws Exception {
+        var repo=mock(QuickToolMapper.class); var checks=mock(QuickToolPublicationCheck.class);
+        var lifecycle=new QuickToolLifecycle(repo,checks,false);
+        var mvc=MockMvcBuilders.standaloneSetup(new MyQuickToolsController(repo,mock(QuickToolWeChatCode.class),lifecycle)).build();
+        var jwt=org.springframework.security.oauth2.jwt.Jwt.withTokenValue("fixture").header("alg","none")
+                .claim("tenant_id","t").claim("client_id","c").claim("jiacn","me").build();
+        var auth=new org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken(jwt,List.of());
+        var who=new QuickToolMapper.Owner("t","c","me");var code="t_"+"x".repeat(22);var base="/agent/my-tools/"+code;
+        var preview=org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(base+"/draft").principal(auth);
+        mvc.perform(preview).andExpect(status().isNotFound());
+        var draft="{\"title\":\"sample\",\"operation\":\"none\"}";
+        when(repo.owned(who,code)).thenReturn(new QuickToolMapper.Draft(code,2,draft,false,false));
+        mvc.perform(preview).andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.document.title").value("sample"));
+        var publish=post(base+"/publish").principal(auth).contentType("application/json").content("{\"protocolVersion\":1,\"requestId\":\"p\",\"data\":{\"revision\":2,\"listed\":false}}");
+        when(repo.publish(eq(who),eq(code),eq(2L),eq(false),anyLong())).thenReturn(1);
+        mvc.perform(publish).andExpect(status().isOk());
+        when(repo.owned(who,code)).thenReturn(new QuickToolMapper.Draft(code,3,draft,true,false));
+        mvc.perform(publish).andExpect(status().isConflict());
+        when(repo.withdraw(eq(who),eq(code),eq(3L),anyLong())).thenReturn(1);
+        mvc.perform(post(base+"/withdraw").principal(auth).contentType("application/json").content("{\"protocolVersion\":1,\"requestId\":\"w\",\"data\":{\"revision\":3}}"))
+                .andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.published").value(false));
+        verifyNoInteractions(checks);
     }
     @Test void definitionIsDataNotCode(){
         var page=new HashMap<String,Object>(Map.of("operation","divide","title","均摊","description","输入总额和人数","leftLabel","元","rightLabel","人数","digits",2));
@@ -82,7 +105,7 @@ class ExecutionQuickToolsTest {
     }
     @Test void privateRunAndMatchingOwnerAreNecessaryEvenWithASelectedSkill() throws Exception {
         var exec=mock(SkillExecutionService.class);var tools=mock(QuickToolMapper.class);var makers=mock(ToolMakerInstallation.class);
-        var mvc=MockMvcBuilders.standaloneSetup(new ExecutionQuickToolsController(exec,tools,makers,mock(PrivateToolCallReceipts.class),new QuickToolWeChatCode((app,page,scene)->{throw new cn.jia.wx.service.MiniProgramCodes.Unavailable("WECHAT_MINIPROGRAM_NOT_CONFIGURED");}), mock(QuickToolPublicationCheck.class))).build();
+        var mvc=MockMvcBuilders.standaloneSetup(new ExecutionQuickToolsController(exec,tools,makers,mock(PrivateToolCallReceipts.class),new QuickToolWeChatCode((app,page,scene)->{throw new cn.jia.wx.service.MiniProgramCodes.Unavailable("WECHAT_MINIPROGRAM_NOT_CONFIGURED");}), mock(QuickToolLifecycle.class))).build();
         var identity=new AgentRuntimeAuthentication.Scope("tenant","client","owner","agent","instance");var principal=mock(AgentRuntimeAuthentication.class);when(principal.isAuthenticated()).thenReturn(true);when(principal.getPrincipal()).thenReturn(identity);when(principal.getDetails()).thenReturn(new AgentRuntimeAuthenticationService.Proof(identity,"install","host",1,"digest",1,1));
         var actor=new RuntimeScope("tenant","client","owner","agent","instance");List<Map<String,Object>> rows=List.of(Map.of("skill",Map.of("key","tool-maker","installationId","one")));
         var live=new AtomicReference<>(new SkillExecutionService.RunningSkills(actor,"install","host",rows,true));

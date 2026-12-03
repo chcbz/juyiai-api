@@ -7,13 +7,16 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 import java.util.Map;
+import tools.jackson.databind.json.JsonMapper;
 
 @RestController
 @RequestMapping("/agent/my-tools")
 public final class MyQuickToolsController {
+    private static final JsonMapper JSON = JsonMapper.builder().build();
     private final QuickToolMapper tools;
     private final QuickToolWeChatCode codes;
-    MyQuickToolsController(QuickToolMapper tools, QuickToolWeChatCode codes) { this.tools=tools; this.codes=codes; }
+    private final QuickToolLifecycle lifecycle;
+    MyQuickToolsController(QuickToolMapper tools, QuickToolWeChatCode codes, QuickToolLifecycle lifecycle) { this.tools=tools; this.codes=codes; this.lifecycle=lifecycle; }
 
     private static QuickToolMapper.Owner owner(Authentication auth) {
         var s=AgentController.requireJwtScope(auth);
@@ -23,6 +26,18 @@ public final class MyQuickToolsController {
         var rows=tools.summaries(owner(auth),after);
         var page=rows.subList(0,Math.min(rows.size(),50));
         return RunningExecutionEndpoint.ok(Map.of("items",page,"next",rows.size()>50?page.getLast().code():""));
+    }
+    @GetMapping("/{code}/draft") public ResponseEntity<?> draft(Authentication auth,@PathVariable String code){
+        var row=tools.owned(owner(auth),code); PositionSkillException.require(row!=null,404,"TOOL_NOT_FOUND");
+        return RunningExecutionEndpoint.ok(Map.of("revision",row.revision(),"published",row.published(),"listed",row.listed(),"document",JSON.readValue(row.document(),Map.class)));
+    }
+    record Change(Long revision,Boolean listed) {}
+    @PostMapping("/{code}/{action:publish|withdraw}") public ResponseEntity<?> change(Authentication auth,@PathVariable String code,@PathVariable String action,@RequestBody cn.jia.core.entity.JsonRequest<Change> body){
+        var scope=owner(auth);var d=body==null?null:body.data();boolean publish="publish".equals(action);
+        PositionSkillException.require(d!=null && d.revision()!=null && d.revision()>0 && publish==(d.listed()!=null),400,"INVALID_TOOL_INPUT");
+        int count=publish?lifecycle.publish(scope,code,d.revision(),d.listed()):lifecycle.withdraw(scope,code,d.revision());
+        PositionSkillException.require(count==1,409,"TOOL_CHANGED_OR_UNAVAILABLE");
+        return RunningExecutionEndpoint.ok(Map.of("revision",d.revision()+1,"published",publish,"listed",publish && d.listed()));
     }
     @GetMapping("/{code}/wxacode") public ResponseEntity<?> qr(Authentication auth,@PathVariable String code) {
         var tool=tools.owned(owner(auth),code);

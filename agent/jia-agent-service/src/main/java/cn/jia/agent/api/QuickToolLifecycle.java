@@ -1,0 +1,34 @@
+package cn.jia.agent.api;
+
+import cn.jia.agent.mapper.QuickToolMapper;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.json.JsonMapper;
+import java.util.Map;
+import static cn.jia.agent.position.PositionSkillException.require;
+
+@Service
+class QuickToolLifecycle {
+    private static final JsonMapper JSON=JsonMapper.builder().build();
+    private final QuickToolMapper tools;
+    private final QuickToolPublicationCheck publication;
+    private final boolean taskOrders;
+    QuickToolLifecycle(QuickToolMapper tools,QuickToolPublicationCheck publication,@Value("${jia.agent.quick-tools.task-orders-enabled:false}") boolean taskOrders){this.tools=tools;this.publication=publication;this.taskOrders=taskOrders;}
+    @Transactional public int publish(QuickToolMapper.Owner owner,String code,long rev,boolean listed){
+        long now=System.currentTimeMillis();var row=tools.owned(owner,code);require(row!=null,404,"TOOL_NOT_FOUND");require(row.revision()==rev,409,"TOOL_CHANGED_OR_UNAVAILABLE");
+        var doc=JSON.readValue(row.document(),Map.class);var operation=doc.get("operation");
+        if("task".equals(operation)){
+            require(taskOrders,409,"TASK_PUBLICATION_NOT_READY");var pin=publication.requireCandidate(owner,doc);
+            var snapshot=new PublishedToolOrders.Publication((String)doc.get("title"),(String)doc.get("delivery"),(String)doc.get("agentId"),"image".equals(doc.get("output"))?"image/png":"application/octet-stream",((Number)doc.get("priceWen")).longValue(),pin,rev+1);
+            return tools.publishTask(owner,code,rev,listed,JSON.writeValueAsString(snapshot),now);
+        }else{
+            require(operation!=null && QuickToolContract.LOCAL.contains(operation),409,"UNKNOWN_PUBLISHED_OPERATION");
+            return tools.publish(owner,code,rev,listed,now);
+        }
+    }
+    @Transactional public int withdraw(QuickToolMapper.Owner owner,String code,long rev){
+        var row=tools.owned(owner,code);require(row!=null,404,"TOOL_NOT_FOUND");require(row.published() && row.revision()==rev,409,"TOOL_CHANGED_OR_UNAVAILABLE");
+        return tools.withdraw(owner,code,rev,System.currentTimeMillis());
+    }
+}
