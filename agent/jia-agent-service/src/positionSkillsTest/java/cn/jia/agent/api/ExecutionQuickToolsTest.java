@@ -49,6 +49,15 @@ class ExecutionQuickToolsTest {
         assertFalse(QuickToolContract.LOCAL.contains("task"));
         assertEquals("draftOnly",((Map<?,?>)QuickToolContract.describe().get("task")).get("mode"));
     }
+    @Test void beingTheAuthorsOwnAgentDoesNotConferPublicAvailability(){
+        var agents=mock(cn.jia.agent.dao.AgentExternalServicePolicyDao.class);var installs=mock(InstalledSkillDescriptorLookup.class);
+        when(agents.selected("t","c","me",List.of("a"),true)).thenReturn(List.of(new cn.jia.agent.dao.AgentExternalServicePolicyDao.QuoteIdentity("a","me",42,0L)));
+        var check=new QuickToolPublicationCheck(agents,installs);var owner=new QuickToolMapper.Owner("t","c","me");var doc=Map.of("agentId","a","skillKey","s");
+        assertEquals("EXECUTOR_NOT_PUBLIC",assertThrows(PositionSkillException.class,()->check.requireCandidate(owner,doc)).getMessage());verifyNoInteractions(installs);
+        when(agents.latestForUpdate("t","c","a",42)).thenReturn(new cn.jia.agent.entity.AgentExternalServicePolicyEntity().setEnabled(true).setProviderOwnerJiacn("me"));
+        when(installs.readCurrent(new SkillCapabilityLookup.Scope("t","c","me","a"))).thenReturn(new InstalledSkillDescriptorLookup.Snapshot(List.of()));
+        assertEquals("PUBLISHED_SKILL_UNAVAILABLE",assertThrows(PositionSkillException.class,()->check.requireCandidate(owner,doc)).getMessage());
+    }
     @Test void cannotMintWithoutPublishedCodeOrConfiguredMiniProgram(){
         assertThrows(PositionSkillException.class,()->new QuickToolWeChatCode((app,page,scene)->{throw new cn.jia.wx.service.MiniProgramCodes.Unavailable("WECHAT_MINIPROGRAM_NOT_CONFIGURED");}).image("t_"+"0".repeat(22)));
         var repo=mock(QuickToolMapper.class);var api=new PublicQuickToolsController(repo);
@@ -65,7 +74,7 @@ class ExecutionQuickToolsTest {
     }
     @Test void privateRunAndMatchingOwnerAreNecessaryEvenWithASelectedSkill() throws Exception {
         var exec=mock(SkillExecutionService.class);var tools=mock(QuickToolMapper.class);var makers=mock(ToolMakerInstallation.class);
-        var mvc=MockMvcBuilders.standaloneSetup(new ExecutionQuickToolsController(exec,tools,makers,mock(PrivateToolCallReceipts.class),new QuickToolWeChatCode((app,page,scene)->{throw new cn.jia.wx.service.MiniProgramCodes.Unavailable("WECHAT_MINIPROGRAM_NOT_CONFIGURED");}))).build();
+        var mvc=MockMvcBuilders.standaloneSetup(new ExecutionQuickToolsController(exec,tools,makers,mock(PrivateToolCallReceipts.class),new QuickToolWeChatCode((app,page,scene)->{throw new cn.jia.wx.service.MiniProgramCodes.Unavailable("WECHAT_MINIPROGRAM_NOT_CONFIGURED");}), mock(QuickToolPublicationCheck.class))).build();
         var identity=new AgentRuntimeAuthentication.Scope("tenant","client","owner","agent","instance");var principal=mock(AgentRuntimeAuthentication.class);when(principal.isAuthenticated()).thenReturn(true);when(principal.getPrincipal()).thenReturn(identity);when(principal.getDetails()).thenReturn(new AgentRuntimeAuthenticationService.Proof(identity,"install","host",1,"digest",1,1));
         var actor=new RuntimeScope("tenant","client","owner","agent","instance");List<Map<String,Object>> rows=List.of(Map.of("skill",Map.of("key","tool-maker","installationId","one")));
         var live=new AtomicReference<>(new SkillExecutionService.RunningSkills(actor,"install","host",rows,true));

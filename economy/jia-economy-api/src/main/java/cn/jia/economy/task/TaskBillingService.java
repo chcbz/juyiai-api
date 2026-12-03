@@ -59,7 +59,15 @@ public interface TaskBillingService {
     InitialCommitment heldInitialCommitment(Task task,String agentId);
     default String heldInitialIntent(Task task,String agentId){var held=heldInitialCommitment(task,agentId);return held==null?null:held.intentSha256();}
     StoredQuote storeFixedFallback(Task task, Binding binding, String payer, TaskQuoteBatches.Reason reason);
-    sealed interface OfferWrite permits MeanWrite,FixedWrite,ScopedWrite { Binding binding(); }
+    sealed interface OfferWrite permits MeanWrite,FixedWrite,ScopedWrite,PublishedOfferWrite { Binding binding(); }
+    /** Internal terms from an authorized immutable publication, never an HTTP price or a model estimate. */
+    record PublishedOfferWrite(Binding binding,String publicationSha256,long amountWen) implements OfferWrite {
+        public PublishedOfferWrite {
+            Objects.requireNonNull(binding);
+            if(publicationSha256==null || !publicationSha256.matches("[0-9a-f]{64}") || amountWen<0)
+                throw new IllegalArgumentException("Invalid published offer");
+        }
+    }
     record LocalQuoteFacts(String version,String operation,String bucketId) {}
     record MeanWrite(Binding binding,GroupBudgetQuotes.Mean price,LocalQuoteFacts facts,MeasuredGroup observedGroup,
                      String initialIntentSha256) implements OfferWrite {

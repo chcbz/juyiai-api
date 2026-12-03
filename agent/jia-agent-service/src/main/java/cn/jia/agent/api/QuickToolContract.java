@@ -22,7 +22,7 @@ final class QuickToolContract {
     static String taskDraft(Map<?,?> doc) {
         require(doc.keySet().equals(Set.of("title","description","operation","agentId","skillKey","inputLabel","delivery","output","priceWen")),400,"INVALID_TASK_TEMPLATE_FIELDS");
         for (var key: List.of("title","description","agentId","skillKey","inputLabel","delivery")) {
-            int limit = switch(key) {case "description", "delivery" -> 1200; case "agentId", "skillKey" -> 128; default -> 80;};
+            int limit = switch(key) {case "description", "delivery" -> 1200; case "agentId" -> 100; case "skillKey" -> 64; default -> 80;};
             require(doc.get(key) instanceof String s && !s.isBlank() && s.length()<=limit,400,"INVALID_TASK_TEMPLATE_TEXT");
         }
         require(doc.get("output") instanceof String s && OUTPUT.contains(s),400,"INVALID_DELIVERY_TYPE");

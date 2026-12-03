@@ -214,6 +214,10 @@ public class TaskBillingServiceImpl implements TaskBillingService {
                 var snapshot=scoped.snapshot();
                 return quoteRow("tq_s1_"+UUID.randomUUID(),task,bindingHash(snapshot.binding()),payer,snapshot.amountWen(),encode(snapshot));
             }
+            if(write instanceof PublishedOfferWrite offer){
+                var snapshot=Map.of("schema","PUBLISHED_FIXED_V1","binding",offer.binding(),"publicationSha256",offer.publicationSha256(),"amountWen",offer.amountWen());
+                return quoteRow("tq_p1_"+UUID.randomUUID(),task,bindingHash(offer.binding()),payer,offer.amountWen(),encode(snapshot));
+            }
             if(write instanceof FixedWrite fixed)return fixedRow(task,payer,fixed.binding(),fixed.price().reason());
             var mean=(MeanWrite)write; var pin=mean.price().pin(); var binding=mean.binding(); var facts=mean.facts();
             var digest=cn.jia.economy.pricing.GroupMeanPricing.featureDigest(facts.version(),facts.operation(),facts.bucketId(),binding.requirementSha256(),binding.inputSnapshotDigest());
@@ -432,6 +436,14 @@ public class TaskBillingServiceImpl implements TaskBillingService {
         // Selection still follows the stored schema; this does not grant semantics to a client prefix.
         if(row.getQuoteId().startsWith("tq_s1_")&&!ScopedTaskQuoteSnapshot.SCHEMA.equals(schema))
             throw new IllegalStateException("Scoped quote schema is missing or changed");
+        if(row.getQuoteId().startsWith("tq_p1_") || "PUBLISHED_FIXED_V1".equals(schema)){
+            if(!row.getQuoteId().startsWith("tq_p1_") || !"PUBLISHED_FIXED_V1".equals(schema)
+                || !root.path("publicationSha256").asText("").matches("[0-9a-f]{64}")
+                || !root.path("amountWen").isIntegralNumber() || !root.path("amountWen").canConvertToLong()
+                || root.path("amountWen").asLong()<0 || root.path("amountWen").asLong()!=row.getAmountWen()
+                || !row.getBindingSha256().equals(bindingHash(json.treeToValue(root.path("binding"),Binding.class))))
+                throw new IllegalStateException("Published offer storage differs from snapshot");
+        }
         if(ScopedTaskQuoteSnapshot.SCHEMA.equals(schema)){
             final ScopedTaskQuoteSnapshot scoped;
             try {scoped=json.readValue(row.getSnapshotJson(),ScopedTaskQuoteSnapshot.class);}

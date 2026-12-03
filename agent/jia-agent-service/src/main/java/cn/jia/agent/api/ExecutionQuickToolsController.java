@@ -18,10 +18,11 @@ public final class ExecutionQuickToolsController extends RunningExecutionEndpoin
     private final QuickToolMapper tools;
     private final QuickToolWeChatCode wechat;
     private final ToolMakerInstallation makers;
+    private final QuickToolPublicationCheck publication;
     private final PrivateToolCallReceipts receipts;
     private static final JsonMapper JSON=JsonMapper.builder().build();
     private static final SecureRandom RANDOM=new SecureRandom();
-    ExecutionQuickToolsController(SkillExecutionService executions,QuickToolMapper tools,ToolMakerInstallation makers,PrivateToolCallReceipts receipts,QuickToolWeChatCode wechat){super(executions);this.wechat=wechat;this.tools=tools;this.makers=makers;this.receipts=receipts;}
+    ExecutionQuickToolsController(SkillExecutionService executions,QuickToolMapper tools,ToolMakerInstallation makers,PrivateToolCallReceipts receipts,QuickToolWeChatCode wechat,QuickToolPublicationCheck publication){super(executions);this.publication=publication;this.wechat=wechat;this.tools=tools;this.makers=makers;this.receipts=receipts;}
     public record Input(Map<String,Object> payload,String snapshotSha256,Fence fence) implements BoundInput {}
     @PostMapping("/{verb:lookup|commit|receipt}") public ResponseEntity<?> invoke(@PathVariable String e,@PathVariable String r,@PathVariable String verb,@RequestBody JsonRequest<Input> request,Authentication auth){
         var c=call(auth,e,r,request);var p=c.input().payload();require(p!=null,400,"INVALID_TOOL_INPUT");
@@ -59,7 +60,8 @@ public final class ExecutionQuickToolsController extends RunningExecutionEndpoin
             switch((String)op){
                 case "edit" -> {require(p.keySet().equals(Set.of("op","code","revision","document")),400,"INVALID_TOOL_INPUT");updated=tools.edit(owner,code,rev,document(p.get("document")),now);}
                 case "publish" -> {require(p.keySet().equals(Set.of("op","code","revision","listed")) && p.get("listed") instanceof Boolean,400,"INVALID_TOOL_INPUT");var row=tools.owned(owner,code);require(row!=null && row.revision()==rev,409,"TOOL_CHANGED_OR_UNAVAILABLE");
-                    var operation=JSON.readValue(row.document(),Map.class).get("operation");
+                    var doc=JSON.readValue(row.document(),Map.class);var operation=doc.get("operation");
+                    if("task".equals(operation))publication.requireCandidate(owner,doc);
                     require(operation!=null && QuickToolContract.LOCAL.contains(operation),409,"TASK_PUBLICATION_NOT_READY");
                     updated=tools.publish(owner,code,rev,(Boolean)p.get("listed"),now);}
                 case "withdraw" -> {require(p.keySet().equals(Set.of("op","code","revision")),400,"INVALID_TOOL_INPUT");updated=tools.withdraw(owner,code,rev,now);}
