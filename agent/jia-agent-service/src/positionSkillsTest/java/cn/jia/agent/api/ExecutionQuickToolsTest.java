@@ -23,7 +23,7 @@ class ExecutionQuickToolsTest {
         page.remove("html");page.put("digits",9);assertThrows(PositionSkillException.class,()->ExecutionQuickToolsController.document(page));
     }
     @Test void cannotMintWithoutPublishedCodeOrConfiguredMiniProgram(){
-        assertThrows(PositionSkillException.class,()->new QuickToolWeChatCode("").image("t_"+"0".repeat(22)));
+        assertThrows(PositionSkillException.class,()->new QuickToolWeChatCode((app,page,scene)->{throw new cn.jia.wx.service.MiniProgramCodes.Unavailable("WECHAT_MINIPROGRAM_NOT_CONFIGURED");}).image("t_"+"0".repeat(22)));
         var repo=mock(QuickToolMapper.class);var api=new PublicQuickToolsController(repo);
         assertEquals(404,api.read("bad").getStatusCode().value());verifyNoInteractions(repo);
         assertEquals(404,api.read("t_"+"0".repeat(22)).getStatusCode().value());verify(repo).published("t_"+"0".repeat(22));verifyNoMoreInteractions(repo);
@@ -38,7 +38,7 @@ class ExecutionQuickToolsTest {
     }
     @Test void privateRunAndMatchingOwnerAreNecessaryEvenWithASelectedSkill() throws Exception {
         var exec=mock(SkillExecutionService.class);var tools=mock(QuickToolMapper.class);var makers=mock(ToolMakerInstallation.class);
-        var mvc=MockMvcBuilders.standaloneSetup(new ExecutionQuickToolsController(exec,tools,makers,mock(PrivateToolCallReceipts.class),new QuickToolWeChatCode(""))).build();
+        var mvc=MockMvcBuilders.standaloneSetup(new ExecutionQuickToolsController(exec,tools,makers,mock(PrivateToolCallReceipts.class),new QuickToolWeChatCode((app,page,scene)->{throw new cn.jia.wx.service.MiniProgramCodes.Unavailable("WECHAT_MINIPROGRAM_NOT_CONFIGURED");}))).build();
         var identity=new AgentRuntimeAuthentication.Scope("tenant","client","owner","agent","instance");var principal=mock(AgentRuntimeAuthentication.class);when(principal.isAuthenticated()).thenReturn(true);when(principal.getPrincipal()).thenReturn(identity);when(principal.getDetails()).thenReturn(new AgentRuntimeAuthenticationService.Proof(identity,"install","host",1,"digest",1,1));
         var actor=new RuntimeScope("tenant","client","owner","agent","instance");List<Map<String,Object>> rows=List.of(Map.of("skill",Map.of("key","tool-maker","installationId","one")));
         var live=new AtomicReference<>(new SkillExecutionService.RunningSkills(actor,"install","host",rows,true));

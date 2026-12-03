@@ -1,4 +1,5 @@
 dependencies {
+    implementation libs.jackson.databind
     api project(':base:jia-base-api')
     api project(':wx:jia-wx-api')
     api project(':user:jia-user-api')

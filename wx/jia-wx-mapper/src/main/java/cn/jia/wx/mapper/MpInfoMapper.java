@@ -13,4 +13,6 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
  */
 public interface MpInfoMapper extends BaseMapper<MpInfoEntity> {
 
+    @org.apache.ibatis.annotations.Select("SELECT secret FROM wx_mp_info WHERE BINARY appid = BINARY #{appId} AND status=1")
+    String activeMiniProgramSecret(@org.apache.ibatis.annotations.Param("appId") String appId);
 }
