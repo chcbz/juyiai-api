@@ -8,6 +8,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 import java.util.*;
+import tools.jackson.databind.json.JsonMapper;
 import java.security.SecureRandom;
 import static cn.jia.agent.position.PositionSkillException.require;
 
@@ -18,6 +19,7 @@ public final class ExecutionQuickToolsController extends RunningExecutionEndpoin
     private final QuickToolWeChatCode wechat;
     private final ToolMakerInstallation makers;
     private final PrivateToolCallReceipts receipts;
+    private static final JsonMapper JSON=JsonMapper.builder().build();
     private static final SecureRandom RANDOM=new SecureRandom();
     ExecutionQuickToolsController(SkillExecutionService executions,QuickToolMapper tools,ToolMakerInstallation makers,PrivateToolCallReceipts receipts,QuickToolWeChatCode wechat){super(executions);this.wechat=wechat;this.tools=tools;this.makers=makers;this.receipts=receipts;}
     public record Input(Map<String,Object> payload,String snapshotSha256,Fence fence) implements BoundInput {}
@@ -31,6 +33,7 @@ public final class ExecutionQuickToolsController extends RunningExecutionEndpoin
             var owner=new QuickToolMapper.Owner(a.tenantId(),a.clientId(),a.ownerJiacn());
             if(verb.equals("lookup")){
                 if(qr){var row=tools.owned(owner,code(p));require(row!=null && row.published(),404,"PUBLISHED_TOOL_REQUIRED");return row.code();}
+                if(p.equals(Map.of("format","capabilities")))return QuickToolContract.describe();
                 if(p.isEmpty())return tools.mine(owner);
                 require(p.keySet().equals(Set.of("code")),400,"INVALID_TOOL_INPUT");var row=tools.owned(owner,code(p));require(row!=null,404,"TOOL_NOT_FOUND");return row;
             }
@@ -43,7 +46,8 @@ public final class ExecutionQuickToolsController extends RunningExecutionEndpoin
     private static String code(Map<String,Object> p){var code=p.get("code");require(code instanceof String && ((String)code).matches("t_[A-Za-z0-9_-]{22}"),400,"INVALID_TOOL_CODE");return (String)code;}
     static String document(Object value){
         require(value instanceof Map,400,"INVALID_TOOL_DOCUMENT");var doc=(Map<?,?>)value;
-        require(doc.get("operation") instanceof String && Set.of("none","add","subtract","multiply","divide").contains(doc.get("operation")),400,"INVALID_OPERATION");
+        if("task".equals(doc.get("operation")))return QuickToolContract.taskDraft(doc);
+        require(doc.get("operation") instanceof String && QuickToolContract.LOCAL.contains(doc.get("operation")),400,"INVALID_OPERATION");
         var calc=!"none".equals(doc.get("operation"));require(doc.keySet().equals(calc?Set.of("title","description","operation","leftLabel","rightLabel","digits"):Set.of("title","description","operation")),400,"INVALID_FIELDS");
         for(var key:calc?List.of("title","description","leftLabel","rightLabel"):List.of("title","description"))require(doc.get(key) instanceof String s && !s.isBlank() && s.length()<=(key.equals("description")?1200:80),400,"INVALID_TEXT");
         if(calc)require(doc.get("digits") instanceof Integer n && n>=0 && n<=6,400,"INVALID_PRECISION");return SkillCanonicalJson.write(doc);
@@ -54,7 +58,10 @@ public final class ExecutionQuickToolsController extends RunningExecutionEndpoin
         else {code=code(p);require(p.get("revision") instanceof Number n && n.longValue()>0 && n.longValue()==n.doubleValue(),400,"INVALID_REVISION");rev=((Number)p.get("revision")).longValue();int updated;
             switch((String)op){
                 case "edit" -> {require(p.keySet().equals(Set.of("op","code","revision","document")),400,"INVALID_TOOL_INPUT");updated=tools.edit(owner,code,rev,document(p.get("document")),now);}
-                case "publish" -> {require(p.keySet().equals(Set.of("op","code","revision","listed")) && p.get("listed") instanceof Boolean,400,"INVALID_TOOL_INPUT");updated=tools.publish(owner,code,rev,(Boolean)p.get("listed"),now);}
+                case "publish" -> {require(p.keySet().equals(Set.of("op","code","revision","listed")) && p.get("listed") instanceof Boolean,400,"INVALID_TOOL_INPUT");var row=tools.owned(owner,code);require(row!=null && row.revision()==rev,409,"TOOL_CHANGED_OR_UNAVAILABLE");
+                    var operation=JSON.readValue(row.document(),Map.class).get("operation");
+                    require(operation!=null && QuickToolContract.LOCAL.contains(operation),409,"TASK_PUBLICATION_NOT_READY");
+                    updated=tools.publish(owner,code,rev,(Boolean)p.get("listed"),now);}
                 case "withdraw" -> {require(p.keySet().equals(Set.of("op","code","revision")),400,"INVALID_TOOL_INPUT");updated=tools.withdraw(owner,code,rev,now);}
                 default -> throw new cn.jia.agent.position.PositionSkillException(400,"INVALID_TOOL_ACTION");
             }

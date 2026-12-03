@@ -1,0 +1,33 @@
+package cn.jia.agent.api;
+
+import cn.jia.agent.service.SkillCanonicalJson;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import static cn.jia.agent.position.PositionSkillException.require;
+
+/** The installed maker asks the running domain for its actual authoring surface. */
+final class QuickToolContract {
+    private QuickToolContract() {}
+    static final List<String> LOCAL = List.of("none", "add", "subtract", "multiply", "divide");
+    static final List<String> OUTPUT = List.of("image", "file");
+    static Map<String,Object> describe() {
+        return Map.of("version", 1, "localPublishable", LOCAL,
+            "task", Map.of("mode", "draftOnly", "inputs", List.of("text"), "outputs", OUTPUT,
+                "required", List.of("agentId", "skillKey", "inputLabel", "delivery", "output", "priceWen")),
+            "wechat", Map.of("fileDownload", "hostBridgeOnly", "downloadMaxBytes", 8*1024*1024,
+                "saveToAlbum", false, "pickChatFile", false, "pickExistingMaterial", false,
+                "return", "sameToolAndOwnedTaskReadOnly"));
+    }
+    static String taskDraft(Map<?,?> doc) {
+        require(doc.keySet().equals(Set.of("title","description","operation","agentId","skillKey","inputLabel","delivery","output","priceWen")),400,"INVALID_TASK_TEMPLATE_FIELDS");
+        for (var key: List.of("title","description","agentId","skillKey","inputLabel","delivery")) {
+            int limit = switch(key) {case "description", "delivery" -> 1200; case "agentId", "skillKey" -> 128; default -> 80;};
+            require(doc.get(key) instanceof String s && !s.isBlank() && s.length()<=limit,400,"INVALID_TASK_TEMPLATE_TEXT");
+        }
+        require(doc.get("output") instanceof String s && OUTPUT.contains(s),400,"INVALID_DELIVERY_TYPE");
+        Object price=doc.get("priceWen");
+        require((price instanceof Integer || price instanceof Long) && ((Number)price).longValue()>=0 && ((Number)price).longValue()<=9007199254740991L,400,"INVALID_FIXED_PRICE_WEN");
+        return SkillCanonicalJson.write(doc);
+    }
+}

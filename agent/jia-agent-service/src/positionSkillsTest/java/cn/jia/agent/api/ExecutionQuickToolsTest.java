@@ -41,6 +41,14 @@ class ExecutionQuickToolsTest {
         page.put("html","<script>");assertThrows(PositionSkillException.class,()->ExecutionQuickToolsController.document(page));
         page.remove("html");page.put("digits",9);assertThrows(PositionSkillException.class,()->ExecutionQuickToolsController.document(page));
     }
+    @Test void taskDraftPinsAuthorTermsWithoutIntroducingExecutableOrProviderFields(){
+        var page=new HashMap<String,Object>(Map.of("operation","task","title","交付","description","填入要求","agentId","agent-id","skillKey","installed-skill","inputLabel","要求","delivery","一个结果文件","output","file","priceWen",30));
+        assertTrue(ExecutionQuickToolsController.document(page).contains("\"priceWen\":30"));
+        for(var invalid:List.of(-1,1.5,"30")){page.put("priceWen",invalid);assertThrows(PositionSkillException.class,()->ExecutionQuickToolsController.document(page));}
+        page.put("priceWen",0);page.put("endpoint","external");assertThrows(PositionSkillException.class,()->ExecutionQuickToolsController.document(page));
+        assertFalse(QuickToolContract.LOCAL.contains("task"));
+        assertEquals("draftOnly",((Map<?,?>)QuickToolContract.describe().get("task")).get("mode"));
+    }
     @Test void cannotMintWithoutPublishedCodeOrConfiguredMiniProgram(){
         assertThrows(PositionSkillException.class,()->new QuickToolWeChatCode((app,page,scene)->{throw new cn.jia.wx.service.MiniProgramCodes.Unavailable("WECHAT_MINIPROGRAM_NOT_CONFIGURED");}).image("t_"+"0".repeat(22)));
         var repo=mock(QuickToolMapper.class);var api=new PublicQuickToolsController(repo);
