@@ -12,6 +12,9 @@ public interface QuickToolMapper {
     @Select("SELECT code,JSON_UNQUOTE(JSON_EXTRACT(published_json,'$.title')) AS title FROM agent_quick_tool WHERE listed=true AND published_json IS NOT NULL ORDER BY changed_at DESC,code LIMIT 100") List<Item> catalog();
     @Select("SELECT CAST(published_json AS CHAR) FROM agent_quick_tool WHERE code=#{code} AND published_json IS NOT NULL") String published(@Param("code") String code);
     @Select(CURRENT+" ORDER BY changed_at DESC,code LIMIT 100") List<Draft> mine(@Param("s") Owner s);
+    record Summary(String code,String title,boolean published,boolean listed) {}
+    @Select("SELECT code,JSON_UNQUOTE(JSON_EXTRACT(draft_json,'$.title')) AS title,(published_json IS NOT NULL) AS published,listed FROM agent_quick_tool WHERE "+OWN+" AND code>#{after} ORDER BY code LIMIT 51")
+    List<Summary> summaries(@Param("s") Owner s,@Param("after") String after);
     @Select(CURRENT+" AND code=#{code}") Draft owned(@Param("s") Owner s,@Param("code") String code);
     @Insert("INSERT INTO agent_quick_tool(code,tenant_id,client_id,owner_jiacn,revision,draft_json,changed_at) VALUES(#{code},#{s.tenant},#{s.client},#{s.owner},1,#{doc},#{now})") int create(@Param("s") Owner s,@Param("code") String code,@Param("doc") String doc,@Param("now") long now);
     String CAS=" WHERE "+OWN+" AND code=#{code} AND revision=#{rev}";

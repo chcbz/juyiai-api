@@ -16,6 +16,25 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class ExecutionQuickToolsTest {
+    @Test void armoryScopesListAndQrToJwtOwnerAndPublishedTool() throws Exception {
+        String code="t_"+"x".repeat(22);
+        var repo=mock(QuickToolMapper.class);
+        var wx=mock(cn.jia.wx.service.MiniProgramCodes.class);
+        var mvc=MockMvcBuilders.standaloneSetup(new MyQuickToolsController(repo,new QuickToolWeChatCode(wx))).build();
+        var jwt=org.springframework.security.oauth2.jwt.Jwt.withTokenValue("fixture").header("alg","none")
+                .claim("tenant_id","t").claim("client_id","c").claim("jiacn","me").build();
+        var auth=new org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken(jwt,List.of());
+        var owner=new QuickToolMapper.Owner("t","c","me");
+        var qr=org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/agent/my-tools/"+code+"/wxacode").principal(auth);
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/agent/my-tools").principal(auth).param("owner","other")).andExpect(status().isOk());
+        verify(repo).summaries(owner,"");
+        mvc.perform(qr).andExpect(status().isNotFound());
+        when(repo.owned(owner,code)).thenReturn(new QuickToolMapper.Draft(code,1,"{}",false,false));
+        mvc.perform(qr).andExpect(status().isNotFound()); verifyNoInteractions(wx);
+        when(repo.owned(owner,code)).thenReturn(new QuickToolMapper.Draft(code,2,"{}",true,false));
+        when(wx.generate("wx3dabdf50e487e770","pages/index/index",code)).thenReturn(new cn.jia.wx.service.MiniProgramCodes.Image("image/png",new byte[]{1}));
+        mvc.perform(qr).andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.code").value(code));
+    }
     @Test void definitionIsDataNotCode(){
         var page=new HashMap<String,Object>(Map.of("operation","divide","title","均摊","description","输入总额和人数","leftLabel","元","rightLabel","人数","digits",2));
         assertTrue(ExecutionQuickToolsController.document(page).contains("divide"));
