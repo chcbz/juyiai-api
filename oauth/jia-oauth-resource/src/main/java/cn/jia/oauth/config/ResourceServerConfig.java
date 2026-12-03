@@ -102,7 +102,6 @@ public class ResourceServerConfig {
         http
                 .authorizeHttpRequests(authorize -> authorize
                         .requestMatchers(WX_MP_CHECK_SIGNATURE_PATH).permitAll()
-                        .requestMatchers(HttpMethod.GET,"/media/bilibili-subtitles").permitAll()
                         .requestMatchers(HttpMethod.GET,"/agent/public-tools","/agent/public-tools/*").permitAll()
                         .requestMatchers("/dwz/view/**").permitAll()
                         .anyRequest().authenticated())
