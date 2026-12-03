@@ -140,7 +140,7 @@ public class TaskBillingServiceImpl implements TaskBillingService {
 
     @Override public InitialCommitment heldInitialCommitment(Task task,String agentId){
         var row=mapper.heldInitialCommitment(task.scope().tenantId(),task.scope().clientId(),task.ownerJiacn(),task.taskId(),agentId);
-        return row==null?null:new InitialCommitment(row.intent(),json.readValue(row.groupJson(),MeasuredGroup.class));
+        return row==null?null:new InitialCommitment(row.intent(),row.groupJson()==null?null:json.readValue(row.groupJson(),MeasuredGroup.class));
     }
 
     @Override public Quote storeMeasured(Task task, Binding binding, String payer, MeasuredPreparation p) {
@@ -215,7 +215,7 @@ public class TaskBillingServiceImpl implements TaskBillingService {
                 return quoteRow("tq_s1_"+UUID.randomUUID(),task,bindingHash(snapshot.binding()),payer,snapshot.amountWen(),encode(snapshot));
             }
             if(write instanceof PublishedOfferWrite offer){
-                var snapshot=Map.of("schema","PUBLISHED_FIXED_V1","binding",offer.binding(),"publicationSha256",offer.publicationSha256(),"amountWen",offer.amountWen());
+                var snapshot=Map.of("schema","PUBLISHED_FIXED_V1","binding",offer.binding(),"publicationSha256",offer.publicationSha256(),"initialIntentSha256",offer.initialIntentSha256(),"amountWen",offer.amountWen());
                 return quoteRow("tq_p1_"+UUID.randomUUID(),task,bindingHash(offer.binding()),payer,offer.amountWen(),encode(snapshot));
             }
             if(write instanceof FixedWrite fixed)return fixedRow(task,payer,fixed.binding(),fixed.price().reason());
@@ -438,6 +438,7 @@ public class TaskBillingServiceImpl implements TaskBillingService {
             throw new IllegalStateException("Scoped quote schema is missing or changed");
         if(row.getQuoteId().startsWith("tq_p1_") || "PUBLISHED_FIXED_V1".equals(schema)){
             if(!row.getQuoteId().startsWith("tq_p1_") || !"PUBLISHED_FIXED_V1".equals(schema)
+                || !root.path("initialIntentSha256").asText("").matches("[0-9a-f]{64}")
                 || !root.path("publicationSha256").asText("").matches("[0-9a-f]{64}")
                 || !root.path("amountWen").isIntegralNumber() || !root.path("amountWen").canConvertToLong()
                 || root.path("amountWen").asLong()<0 || root.path("amountWen").asLong()!=row.getAmountWen()

@@ -61,10 +61,10 @@ public interface TaskBillingService {
     StoredQuote storeFixedFallback(Task task, Binding binding, String payer, TaskQuoteBatches.Reason reason);
     sealed interface OfferWrite permits MeanWrite,FixedWrite,ScopedWrite,PublishedOfferWrite { Binding binding(); }
     /** Internal terms from an authorized immutable publication, never an HTTP price or a model estimate. */
-    record PublishedOfferWrite(Binding binding,String publicationSha256,long amountWen) implements OfferWrite {
+    record PublishedOfferWrite(Binding binding,String publicationSha256,long amountWen,String initialIntentSha256) implements OfferWrite {
         public PublishedOfferWrite {
             Objects.requireNonNull(binding);
-            if(publicationSha256==null || !publicationSha256.matches("[0-9a-f]{64}") || amountWen<0)
+            if(initialIntentSha256==null || !initialIntentSha256.matches("[0-9a-f]{64}") || publicationSha256==null || !publicationSha256.matches("[0-9a-f]{64}") || amountWen<0)
                 throw new IllegalArgumentException("Invalid published offer");
         }
     }

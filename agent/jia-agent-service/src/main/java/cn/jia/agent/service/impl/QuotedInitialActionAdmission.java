@@ -19,7 +19,7 @@ public class QuotedInitialActionAdmission implements cn.jia.agent.service.TaskIn
     public String admit(Scope scope,String task,Target target,String execution,String policy,java.util.List<Map<String,Object>> selections,Map<String,Object> outputs){
         var held=commitment(scope,task,target.agentId());
         if(held==null||!decisions.consumeFirst(scope,task,target,held.intentSha256(),execution,policy,selections,outputs))return null;
-        var g=held.group();if(!"NATIVE_PINNED_IMAGE_V1".equals(g.capturePolicyVersion()))return null;
+        var g=held.group();if(g==null || !"NATIVE_PINNED_IMAGE_V1".equals(g.capturePolicyVersion()))return null;
         if(selections.size()!=1||!cn.jia.agent.service.SkillExecutionService.NATIVE_SKILL_SCRIPT_POLICY.equals(policy))throw new IllegalStateException("Image commitment is not the authorized initial skill");
         return cn.jia.agent.service.usage.NativeCaptureEvidence.imageProfile(g.dispatchGroupVersion(),g.executionConfigSha256(),g.localRouteSha256(),g.toolConfigSha256());
     }

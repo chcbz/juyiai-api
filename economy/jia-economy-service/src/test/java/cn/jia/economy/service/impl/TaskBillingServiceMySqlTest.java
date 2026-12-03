@@ -758,7 +758,7 @@ class TaskBillingServiceMySqlTest {
     }
     @Test void publishedPriceIsNotFallbackAndUserPaysOnceOrGetsFullRelease() {
         var binding=scopedSnapshot("agent",true,true).binding();
-        var offer=new TaskBillingService.PublishedOfferWrite(binding,"c".repeat(64),27);
+        var offer=new TaskBillingService.PublishedOfferWrite(binding,"c".repeat(64),27,"a".repeat(64));
         for(boolean deliver:List.of(false,true)){
             var task=deliver?new Task(SCOPE,"owner-1","task-2"):TASK;
             var stored=inTask(task,()->billing.storeOffersBatch(task,"payer-1",List.of(offer))).getFirst();
@@ -766,6 +766,8 @@ class TaskBillingServiceMySqlTest {
             assertThrows(TaskBillingException.class,()->inTask(task,()->billing.reserve(task,stored.quoteId(),binding,"not-payer")));
             var held=inTask(task,()->billing.reserve(task,stored.quoteId(),binding,"payer-1"));
             assertEquals(held,inTask(task,()->billing.reserve(task,stored.quoteId(),binding,"payer-1")));assertEquals(73,wallet());
+            assertEquals(new TaskBillingService.InitialCommitment("a".repeat(64),null),inTask(task,()->billing.heldInitialCommitment(task,"agent")));
+            assertNull(inTask(task,()->billing.heldInitialCommitment(task,"other")));
             if(deliver){assertEquals(State.CAPTURED,inTask(task,()->billing.capture(task)).state());assertEquals(73,wallet());}
             else {assertEquals(State.RELEASED,inTask(task,()->billing.release(task,true)).state());assertEquals(100,wallet());}
         }
