@@ -8,6 +8,7 @@ dependencies {
     implementation project(':common:jia-common-service')
     implementation project(':material:jia-material-mapper')
     implementation(libs.thumbnailator)
+    implementation libs.jackson.databind
     implementation(libs.commons.fileupload)
     compileOnly(libs.elasticsearch)
     testImplementation project(':common:jia-common-test')
