@@ -11,9 +11,10 @@ final class QuickToolContract {
     private QuickToolContract() {}
     static final List<String> LOCAL = List.of("none", "add", "subtract", "multiply", "divide");
     static final List<String> OUTPUT = List.of("image", "file");
-    static Map<String,Object> describe() {
+    static Map<String,Object> describe() {return describe(false);}
+    static Map<String,Object> describe(boolean taskOrders) {
         return Map.of("version", 1, "localPublishable", LOCAL,
-            "task", Map.of("mode", "draftOnly", "inputs", List.of("text"), "outputs", OUTPUT,
+            "task", Map.of("mode", taskOrders?"fixedTask":"draftOnly", "inputs", List.of("text"), "outputs", OUTPUT,
                 "required", List.of("agentId", "skillKey", "inputLabel", "delivery", "output", "priceWen")),
             "wechat", Map.of("fileDownload", "hostBridgeOnly", "downloadMaxBytes", 8*1024*1024,
                 "saveToAlbum", false, "pickChatFile", false, "pickExistingMaterial", false,

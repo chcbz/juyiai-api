@@ -16,6 +16,9 @@ public final class PublicQuickToolsController {
     @GetMapping("/{code}") public ResponseEntity<?> read(@PathVariable String code){
         var text=code.matches("t_[A-Za-z0-9_-]{22}")?tools.published(code):null;
         if(text==null)return ResponseEntity.status(404).header("Cache-Control","no-store").body(JsonResult.failure("TOOL_NOT_FOUND","工具不存在或已下架"));
-        return RunningExecutionEndpoint.ok(JSON.readValue(text, java.util.Map.class));
+        var document=JSON.readValue(text,java.util.LinkedHashMap.class);
+        var snapshot=document.remove("publication");
+        if(snapshot!=null)document.put("publicationSha",cn.jia.agent.position.PositionSkillService.hash(cn.jia.agent.service.SkillCanonicalJson.write(snapshot)));
+        return RunningExecutionEndpoint.ok(document);
     }
 }

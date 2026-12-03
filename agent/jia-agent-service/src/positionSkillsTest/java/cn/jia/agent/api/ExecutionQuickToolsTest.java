@@ -72,6 +72,14 @@ class ExecutionQuickToolsTest {
                 .andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.title").value("split"))
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.digits").value(2));
     }
+    @Test void publicPageProvidesConfirmationDigestButNotPrivateInstallation() throws Exception {
+        var repo=mock(QuickToolMapper.class);var code="t_"+"x".repeat(22);
+        when(repo.published(code)).thenReturn("{\"priceWen\":12,\"publication\":{\"instruction\":{\"installationId\":\"private\"}}}");
+        MockMvcBuilders.standaloneSetup(new PublicQuickToolsController(repo)).build()
+            .perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/agent/public-tools/"+code))
+            .andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.publication").doesNotExist())
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.publicationSha").isString());
+    }
     @Test void privateRunAndMatchingOwnerAreNecessaryEvenWithASelectedSkill() throws Exception {
         var exec=mock(SkillExecutionService.class);var tools=mock(QuickToolMapper.class);var makers=mock(ToolMakerInstallation.class);
         var mvc=MockMvcBuilders.standaloneSetup(new ExecutionQuickToolsController(exec,tools,makers,mock(PrivateToolCallReceipts.class),new QuickToolWeChatCode((app,page,scene)->{throw new cn.jia.wx.service.MiniProgramCodes.Unavailable("WECHAT_MINIPROGRAM_NOT_CONFIGURED");}), mock(QuickToolPublicationCheck.class))).build();

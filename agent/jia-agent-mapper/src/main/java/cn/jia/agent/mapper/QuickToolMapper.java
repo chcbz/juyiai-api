@@ -20,5 +20,6 @@ public interface QuickToolMapper {
     String CAS=" WHERE "+OWN+" AND code=#{code} AND revision=#{rev}";
     @Update("UPDATE agent_quick_tool SET draft_json=#{doc},revision=revision+1,changed_at=#{now}"+CAS) int edit(@Param("s") Owner s,@Param("code") String code,@Param("rev") long rev,@Param("doc") String doc,@Param("now") long now);
     @Update("UPDATE agent_quick_tool SET published_json=draft_json,listed=#{list},revision=revision+1,changed_at=#{now}"+CAS) int publish(@Param("s") Owner s,@Param("code") String code,@Param("rev") long rev,@Param("list") boolean list,@Param("now") long now);
+    @Update("UPDATE agent_quick_tool SET published_json=JSON_SET(draft_json,'$.publication',CAST(#{snapshot} AS JSON)),listed=#{list},revision=revision+1,changed_at=#{now}"+CAS) int publishTask(@Param("s") Owner s,@Param("code") String code,@Param("rev") long rev,@Param("list") boolean list,@Param("snapshot") String snapshot,@Param("now") long now);
     @Update("UPDATE agent_quick_tool SET published_json=NULL,listed=false,revision=revision+1,changed_at=#{now}"+CAS) int withdraw(@Param("s") Owner s,@Param("code") String code,@Param("rev") long rev,@Param("now") long now);
 }

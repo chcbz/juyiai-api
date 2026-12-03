@@ -1,0 +1,55 @@
+package cn.jia.agent.api;
+
+import cn.jia.agent.hosting.HostingRentHttp.Actor;
+import cn.jia.agent.position.PositionSkillService;
+import cn.jia.agent.service.AgentTaskCreationOperationService;
+import cn.jia.agent.service.NativeTaskPreparation;
+import cn.jia.agent.service.SkillCanonicalJson;
+import java.util.List;
+import java.util.Map;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.json.JsonMapper;
+import static cn.jia.agent.position.PositionSkillException.require;
+
+/** Receipt and ordinary task/quote/assignment commit together. Reading a receipt never dispatches. */
+@Service
+public class PublishedToolOrders {
+    private final JdbcTemplate db;
+    private final AgentTaskCreationOperationService creation;
+    private final PublishedToolAssignment assignment;
+    private final JsonMapper json=JsonMapper.builder().build();
+    public PublishedToolOrders(JdbcTemplate db,AgentTaskCreationOperationService creation,PublishedToolAssignment assignment){
+        this.db=db;this.creation=creation;this.assignment=assignment;
+    }
+    public record Publication(String title,String delivery,String agentId,String mime,long priceWen,NativeTaskPreparation.Instruction instruction,long revision) {}
+    public record Receipt(String code,String taskId,String publicationSha,long priceWen) {}
+    private static String digest(Object value){return PositionSkillService.hash(SkillCanonicalJson.write(value));}
+    @Transactional(rollbackFor=Exception.class)
+    public Receipt confirm(Actor actor,String code,String key,String expected,String text){
+        require(code!=null && code.matches("t_[A-Za-z0-9_-]{22}") && key!=null && key.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}") && expected!=null && expected.matches("[0-9a-f]{64}") && text!=null && !text.isBlank() && text.length()<=4000,400,"INVALID_TOOL_CONFIRMATION");
+        var operation=digest(List.of("tool-order-v1",actor.tenantId(),actor.clientId(),actor.ownerJiacn(),actor.actorId(),code,key));
+        var request=digest(List.of(expected,text));
+        db.update("INSERT INTO agent_quick_tool_order(operation_sha,request_sha,tenant_id,client_id,owner_jiacn,payer,code,publication_sha) VALUES(?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE operation_sha=operation_sha",operation,request,actor.tenantId(),actor.clientId(),actor.ownerJiacn(),actor.actorId(),code,expected);
+        var row=db.queryForMap("SELECT request_sha,task_id,price_wen FROM agent_quick_tool_order WHERE operation_sha=? FOR UPDATE",operation);
+        require(request.equals(row.get("request_sha")),409,"TOOL_CONFIRMATION_CHANGED");
+        if(row.get("task_id")!=null)return new Receipt(code,(String)row.get("task_id"),expected,((Number)row.get("price_wen")).longValue());
+        // Cleared when withdrawn; local-only documents do not carry a server-sealed publication.
+        var snapshots=db.query("SELECT CAST(JSON_EXTRACT(published_json,'$.publication') AS CHAR) FROM agent_quick_tool WHERE code=? AND tenant_id=? AND client_id=? AND published_json IS NOT NULL FOR SHARE",(rs,n)->rs.getString(1),code,actor.tenantId(),actor.clientId());
+        require(snapshots.size()==1 && snapshots.getFirst()!=null,409,"TOOL_PUBLICATION_UNAVAILABLE");
+        var snapshot=snapshots.getFirst();require(expected.equals(digest(json.readValue(snapshot,Map.class))),409,"TOOL_PUBLICATION_CHANGED");
+        var pub=json.readValue(snapshot,Publication.class);
+        var scope=new AgentTaskCreationOperationService.Scope(actor.tenantId(),actor.clientId(),actor.ownerJiacn());
+        var cmd=new AgentTaskCreationOperationService.CreateCommand(2,pub.title(),true,pub.delivery()+"\n\n"+text,false,null,false,null,List.of());
+        var task=creation.create(scope,"tool-"+operation,cmd);require(!task.replay(),409,"MISSING_ORIGINAL_TOOL_RECEIPT");
+        String taskId=task.receipt().taskId();assignment.assign(actor,taskId,"tool-"+operation,new PublishedToolAssignment.Terms(expected,pub.agentId(),pub.instruction(),pub.mime(),pub.priceWen()));
+        require(db.update("UPDATE agent_quick_tool_order SET task_id=?,price_wen=? WHERE operation_sha=? AND task_id IS NULL",taskId,pub.priceWen(),operation)==1,409,"TOOL_ORDER_CHANGED");
+        return new Receipt(code,taskId,expected,pub.priceWen());
+    }
+    @Transactional(readOnly=true)
+    public Receipt read(Actor actor,String code,String taskId){
+        var rows=db.query("SELECT publication_sha,price_wen FROM agent_quick_tool_order WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND payer=? AND code=? AND task_id=?",(rs,n)->new Receipt(code,taskId,rs.getString(1),rs.getLong(2)),actor.tenantId(),actor.clientId(),actor.ownerJiacn(),actor.actorId(),code,taskId);
+        require(rows.size()==1,404,"TOOL_ORDER_NOT_FOUND");return rows.getFirst();
+    }
+}

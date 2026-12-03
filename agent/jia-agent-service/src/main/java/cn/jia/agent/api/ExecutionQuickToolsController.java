@@ -19,6 +19,7 @@ public final class ExecutionQuickToolsController extends RunningExecutionEndpoin
     private final QuickToolWeChatCode wechat;
     private final ToolMakerInstallation makers;
     private final QuickToolPublicationCheck publication;
+    @org.springframework.beans.factory.annotation.Value("${jia.agent.quick-tools.task-orders-enabled:false}") private boolean taskOrders;
     private final PrivateToolCallReceipts receipts;
     private static final JsonMapper JSON=JsonMapper.builder().build();
     private static final SecureRandom RANDOM=new SecureRandom();
@@ -34,7 +35,7 @@ public final class ExecutionQuickToolsController extends RunningExecutionEndpoin
             var owner=new QuickToolMapper.Owner(a.tenantId(),a.clientId(),a.ownerJiacn());
             if(verb.equals("lookup")){
                 if(qr){var row=tools.owned(owner,code(p));require(row!=null && row.published(),404,"PUBLISHED_TOOL_REQUIRED");return row.code();}
-                if(p.equals(Map.of("format","capabilities")))return QuickToolContract.describe();
+                if(p.equals(Map.of("format","capabilities")))return QuickToolContract.describe(taskOrders);
                 if(p.isEmpty())return tools.mine(owner);
                 require(p.keySet().equals(Set.of("code")),400,"INVALID_TOOL_INPUT");var row=tools.owned(owner,code(p));require(row!=null,404,"TOOL_NOT_FOUND");return row;
             }
@@ -61,9 +62,14 @@ public final class ExecutionQuickToolsController extends RunningExecutionEndpoin
                 case "edit" -> {require(p.keySet().equals(Set.of("op","code","revision","document")),400,"INVALID_TOOL_INPUT");updated=tools.edit(owner,code,rev,document(p.get("document")),now);}
                 case "publish" -> {require(p.keySet().equals(Set.of("op","code","revision","listed")) && p.get("listed") instanceof Boolean,400,"INVALID_TOOL_INPUT");var row=tools.owned(owner,code);require(row!=null && row.revision()==rev,409,"TOOL_CHANGED_OR_UNAVAILABLE");
                     var doc=JSON.readValue(row.document(),Map.class);var operation=doc.get("operation");
-                    if("task".equals(operation))publication.requireCandidate(owner,doc);
-                    require(operation!=null && QuickToolContract.LOCAL.contains(operation),409,"TASK_PUBLICATION_NOT_READY");
-                    updated=tools.publish(owner,code,rev,(Boolean)p.get("listed"),now);}
+                    if("task".equals(operation)){
+                        require(taskOrders,409,"TASK_PUBLICATION_NOT_READY");var pin=publication.requireCandidate(owner,doc);
+                        var snapshot=new PublishedToolOrders.Publication((String)doc.get("title"),(String)doc.get("delivery"),(String)doc.get("agentId"),"image".equals(doc.get("output"))?"image/png":"application/octet-stream",((Number)doc.get("priceWen")).longValue(),pin,rev+1);
+                        updated=tools.publishTask(owner,code,rev,(Boolean)p.get("listed"),JSON.writeValueAsString(snapshot),now);
+                    }else{
+                        require(operation!=null && QuickToolContract.LOCAL.contains(operation),409,"UNKNOWN_PUBLISHED_OPERATION");
+                        updated=tools.publish(owner,code,rev,(Boolean)p.get("listed"),now);
+                    }}
                 case "withdraw" -> {require(p.keySet().equals(Set.of("op","code","revision")),400,"INVALID_TOOL_INPUT");updated=tools.withdraw(owner,code,rev,now);}
                 default -> throw new cn.jia.agent.position.PositionSkillException(400,"INVALID_TOOL_ACTION");
             }
