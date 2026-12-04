@@ -20,6 +20,11 @@ class QuickToolLifecycle {
         require(tools.editBasics(owner,code,revision,title,description,System.currentTimeMillis())==1,409,"TOOL_CHANGED_OR_UNAVAILABLE");
         return tools.authorDraft(owner,code);
     }
+    @Transactional public QuickToolMapper.AuthorDraft editDraft(QuickToolMapper.Owner owner,String code,long revision,Map<String,Object> draft){
+        var document=QuickToolContract.document(draft);
+        require(tools.edit(owner,code,revision,document,System.currentTimeMillis())==1,409,"TOOL_CHANGED_OR_UNAVAILABLE");
+        return tools.authorDraft(owner,code);
+    }
     @Transactional public int publish(QuickToolMapper.Owner owner,String code,long rev,boolean listed){
         long now=System.currentTimeMillis();var row=tools.owned(owner,code);require(row!=null,404,"TOOL_NOT_FOUND");require(row.revision()==rev,409,"TOOL_CHANGED_OR_UNAVAILABLE");
         var doc=JSON.readValue(row.document(),Map.class);var operation=doc.get("operation");

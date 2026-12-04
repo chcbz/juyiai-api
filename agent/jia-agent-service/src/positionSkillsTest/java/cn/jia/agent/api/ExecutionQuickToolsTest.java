@@ -49,6 +49,15 @@ class ExecutionQuickToolsTest {
         when(repo.owned(who,code)).thenReturn(new QuickToolMapper.Draft(code,2,draft,false,false));
         when(repo.authorDraft(who,code)).thenReturn(new QuickToolMapper.AuthorDraft(2,draft,false,false,false));
         mvc.perform(preview).andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.changed").value(false)).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.document.title").value("sample"));
+        var fullDraft=post(base+"/draft").principal(auth).contentType("application/json").content("""
+                {"protocolVersion":1,"requestId":"edit","data":{"revision":2,"document":{"title":"split","description":"per person","operation":"divide","leftLabel":"sum","rightLabel":"count","digits":2}}}
+                """);
+        mvc.perform(fullDraft).andExpect(status().isConflict());
+        when(repo.edit(eq(who),eq(code),eq(2L),anyString(),anyLong())).thenReturn(1);
+        mvc.perform(fullDraft).andExpect(status().isOk());
+        mvc.perform(post(base+"/draft").principal(auth).contentType("application/json").content("""
+                {"protocolVersion":1,"requestId":"bad","data":{"revision":2,"document":{"title":"x","description":"y","operation":"none","publication":{}}}}
+                """)).andExpect(status().isBadRequest());
         var publish=post(base+"/publish").principal(auth).contentType("application/json").content("{\"protocolVersion\":1,\"requestId\":\"p\",\"data\":{\"revision\":2,\"listed\":false}}");
         when(repo.publish(eq(who),eq(code),eq(2L),eq(false),anyLong())).thenReturn(1);
         mvc.perform(publish).andExpect(status().isOk());

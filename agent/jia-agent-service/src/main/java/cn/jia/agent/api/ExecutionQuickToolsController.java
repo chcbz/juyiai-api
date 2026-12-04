@@ -45,14 +45,7 @@ public final class ExecutionQuickToolsController extends RunningExecutionEndpoin
         return ok(qr?wechat.image((String)result):result);
     }
     private static String code(Map<String,Object> p){var code=p.get("code");require(code instanceof String && ((String)code).matches("t_[A-Za-z0-9_-]{22}"),400,"INVALID_TOOL_CODE");return (String)code;}
-    static String document(Object value){
-        require(value instanceof Map,400,"INVALID_TOOL_DOCUMENT");var doc=(Map<?,?>)value;
-        if("task".equals(doc.get("operation")))return QuickToolContract.taskDraft(doc);
-        require(doc.get("operation") instanceof String && QuickToolContract.LOCAL.contains(doc.get("operation")),400,"INVALID_OPERATION");
-        var calc=!"none".equals(doc.get("operation"));require(doc.keySet().equals(calc?Set.of("title","description","operation","leftLabel","rightLabel","digits"):Set.of("title","description","operation")),400,"INVALID_FIELDS");
-        for(var key:calc?List.of("title","description","leftLabel","rightLabel"):List.of("title","description"))require(doc.get(key) instanceof String s && !s.isBlank() && s.length()<=(key.equals("description")?1200:80),400,"INVALID_TEXT");
-        if(calc)require(doc.get("digits") instanceof Integer n && n>=0 && n<=6,400,"INVALID_PRECISION");return SkillCanonicalJson.write(doc);
-    }
+    static String document(Object value){ return QuickToolContract.document(value); }
     private Map<String,Object> change(QuickToolMapper.Owner owner,Map<String,Object> p){
         var op=p.get("op");require(op instanceof String,400,"INVALID_TOOL_ACTION");long now=System.currentTimeMillis();String code;long rev;
         if("create".equals(op)){require(p.keySet().equals(Set.of("op","document")),400,"INVALID_TOOL_INPUT");byte[] bytes=new byte[16];RANDOM.nextBytes(bytes);code="t_"+Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);require(tools.create(owner,code,document(p.get("document")),now)==1,409,"TOOL_CONFLICT");rev=1;}

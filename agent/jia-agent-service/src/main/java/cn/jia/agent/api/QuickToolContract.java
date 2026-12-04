@@ -20,6 +20,14 @@ final class QuickToolContract {
                 "saveToAlbum", false, "pickChatFile", false, "pickExistingMaterial", false,
                 "return", "sameToolAndOwnedTaskReadOnly"));
     }
+    static String document(Object value){
+        require(value instanceof Map,400,"INVALID_TOOL_DOCUMENT");var doc=(Map<?,?>)value;
+        if("task".equals(doc.get("operation")))return QuickToolContract.taskDraft(doc);
+        require(doc.get("operation") instanceof String && QuickToolContract.LOCAL.contains(doc.get("operation")),400,"INVALID_OPERATION");
+        var calc=!"none".equals(doc.get("operation"));require(doc.keySet().equals(calc?Set.of("title","description","operation","leftLabel","rightLabel","digits"):Set.of("title","description","operation")),400,"INVALID_FIELDS");
+        for(var key:calc?List.of("title","description","leftLabel","rightLabel"):List.of("title","description"))require(doc.get(key) instanceof String s && !s.isBlank() && s.length()<=(key.equals("description")?1200:80),400,"INVALID_TEXT");
+        if(calc)require(doc.get("digits") instanceof Integer n && n>=0 && n<=6,400,"INVALID_PRECISION");return SkillCanonicalJson.write(doc);
+    }
     static String taskDraft(Map<?,?> doc) {
         require(doc.keySet().equals(Set.of("title","description","operation","agentId","skillKey","inputLabel","delivery","output","priceWen")),400,"INVALID_TASK_TEMPLATE_FIELDS");
         for (var key: List.of("title","description","agentId","skillKey","inputLabel","delivery")) {
