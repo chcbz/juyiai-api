@@ -59,6 +59,20 @@ class ExecutionQuickToolsTest {
                 .andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.published").value(false));
         verifyNoInteractions(checks);
     }
+    @Test void deleteRequiresCurrentAuthorsUnpublishedRevision() throws Exception {
+        var repo=mock(QuickToolMapper.class);
+        var mvc=MockMvcBuilders.standaloneSetup(new MyQuickToolsController(repo,mock(QuickToolWeChatCode.class),mock(QuickToolLifecycle.class))).build();
+        var jwt=org.springframework.security.oauth2.jwt.Jwt.withTokenValue("fixture").header("alg","none")
+                .claim("tenant_id","t").claim("client_id","c").claim("jiacn","me").build();
+        var auth=new org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken(jwt,List.of());
+        var owner=new QuickToolMapper.Owner("t","c","me");var code="t_"+"x".repeat(22);
+        var request=post("/agent/my-tools/"+code+"/delete").principal(auth).contentType("application/json")
+                .content("{\"protocolVersion\":1,\"requestId\":\"del\",\"data\":{\"revision\":4}}");
+        when(repo.deleteUnpublished(owner,code,4L)).thenReturn(0,1,0);
+        mvc.perform(request).andExpect(status().isConflict());
+        mvc.perform(request).andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.deleted").value(true));
+        mvc.perform(request).andExpect(status().isConflict());
+    }
     @Test void draftTrialChecksOwnerAndReviewedRevisionBeforeCreatingAnything(){
         var repo=mock(QuickToolMapper.class);var jdbc=mock(org.springframework.jdbc.core.JdbcTemplate.class);
         var create=mock(AgentTaskCreationOperationService.class);var assign=mock(PublishedToolAssignment.class);

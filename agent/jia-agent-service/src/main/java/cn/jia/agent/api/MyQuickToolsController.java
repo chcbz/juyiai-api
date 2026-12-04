@@ -46,6 +46,12 @@ public final class MyQuickToolsController {
         PositionSkillException.require(count==1,409,"TOOL_CHANGED_OR_UNAVAILABLE");
         return RunningExecutionEndpoint.ok(Map.of("revision",d.revision()+1,"published",publish,"listed",publish && d.listed()));
     }
+    @PostMapping("/{code}/delete") public ResponseEntity<?> delete(Authentication auth,@PathVariable String code,@RequestBody cn.jia.core.entity.JsonRequest<Change> body){
+        var scope=owner(auth);var d=body==null?null:body.data();
+        PositionSkillException.require(d!=null && d.revision()!=null && d.revision()>0 && d.listed()==null,400,"INVALID_TOOL_INPUT");
+        PositionSkillException.require(tools.deleteUnpublished(scope,code,d.revision())==1,409,"TOOL_CHANGED_OR_UNAVAILABLE");
+        return RunningExecutionEndpoint.ok(Map.of("deleted",true));
+    }
     @GetMapping("/{code}/wxacode") public ResponseEntity<?> qr(Authentication auth,@PathVariable String code) {
         var tool=tools.owned(owner(auth),code);
         PositionSkillException.require(tool!=null && tool.published(),404,"PUBLISHED_TOOL_REQUIRED");
