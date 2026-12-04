@@ -23,6 +23,12 @@ public final class PublishedToolOrdersController {
         require(d!=null && d.keySet().equals(Set.of("publicationSha","text")) && d.get("publicationSha") instanceof String && d.get("text") instanceof String,400,"INVALID_TOOL_CONFIRMATION");
         return RunningExecutionEndpoint.ok(orders.confirm(actor,code,key,(String)d.get("publicationSha"),(String)d.get("text")));
     }
+    @PostMapping("/draft") public ResponseEntity<?> tryDraft(Authentication auth,@PathVariable String code,
+            @RequestHeader("Idempotency-Key") String key,@RequestBody JsonRequest<Map<String,Object>> request){
+        var actor=HostingRentHttp.actor(auth);var d=request==null?null:request.data();
+        require(d!=null && d.keySet().equals(Set.of("draftSha","text")) && d.get("draftSha") instanceof String && d.get("text") instanceof String,400,"INVALID_TOOL_CONFIRMATION");
+        return RunningExecutionEndpoint.ok(orders.tryDraft(actor,code,key,(String)d.get("draftSha"),(String)d.get("text")));
+    }
     @GetMapping("/{taskId}") public ResponseEntity<?> read(Authentication auth,@PathVariable String code,@PathVariable String taskId){
         return RunningExecutionEndpoint.ok(orders.read(HostingRentHttp.actor(auth),code,taskId));
     }

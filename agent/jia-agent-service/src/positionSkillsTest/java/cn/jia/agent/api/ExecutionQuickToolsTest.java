@@ -47,7 +47,8 @@ class ExecutionQuickToolsTest {
         mvc.perform(preview).andExpect(status().isNotFound());
         var draft="{\"title\":\"sample\",\"operation\":\"none\"}";
         when(repo.owned(who,code)).thenReturn(new QuickToolMapper.Draft(code,2,draft,false,false));
-        mvc.perform(preview).andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.document.title").value("sample"));
+        when(repo.authorDraft(who,code)).thenReturn(new QuickToolMapper.AuthorDraft(2,draft,false,false,false));
+        mvc.perform(preview).andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.changed").value(false)).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.document.title").value("sample"));
         var publish=post(base+"/publish").principal(auth).contentType("application/json").content("{\"protocolVersion\":1,\"requestId\":\"p\",\"data\":{\"revision\":2,\"listed\":false}}");
         when(repo.publish(eq(who),eq(code),eq(2L),eq(false),anyLong())).thenReturn(1);
         mvc.perform(publish).andExpect(status().isOk());
@@ -57,6 +58,21 @@ class ExecutionQuickToolsTest {
         mvc.perform(post(base+"/withdraw").principal(auth).contentType("application/json").content("{\"protocolVersion\":1,\"requestId\":\"w\",\"data\":{\"revision\":3}}"))
                 .andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.published").value(false));
         verifyNoInteractions(checks);
+    }
+    @Test void draftTrialChecksOwnerAndReviewedRevisionBeforeCreatingAnything(){
+        var repo=mock(QuickToolMapper.class);var jdbc=mock(org.springframework.jdbc.core.JdbcTemplate.class);
+        var create=mock(AgentTaskCreationOperationService.class);var assign=mock(PublishedToolAssignment.class);
+        var lifecycle=mock(QuickToolLifecycle.class);var orders=new PublishedToolOrders(jdbc,create,assign,repo,lifecycle);
+        var code="t_"+"x".repeat(22);var document="{\"operation\":\"task\"}";var sha=PublishedToolOrders.draftSha(code,1,document);
+        var owner=new QuickToolMapper.Owner("t","c","me");var actor=new cn.jia.agent.hosting.HostingRentHttp.Actor("payer","t","c","me");
+        var key=UUID.randomUUID().toString();var text="sample";var request=cn.jia.agent.position.PositionSkillService.hash(SkillCanonicalJson.write(List.of(sha,text)));
+        when(jdbc.queryForMap(anyString(),anyString())).thenReturn(Map.of("request_sha",request));
+        assertEquals(404,assertThrows(PositionSkillException.class,()->orders.tryDraft(actor,code,key,sha,text)).status());
+        when(repo.lockOwnedDraft(owner,code)).thenReturn(new QuickToolMapper.Draft(code,2,document,false,false));
+        assertEquals(409,assertThrows(PositionSkillException.class,()->orders.tryDraft(actor,code,key,sha,text)).status());
+        when(jdbc.queryForMap(anyString(),anyString())).thenReturn(Map.of("request_sha",request,"task_id","original","price_wen",12L));
+        assertEquals("original",orders.tryDraft(actor,code,key,sha,text).taskId());
+        verifyNoInteractions(create,assign,lifecycle);
     }
     @Test void definitionIsDataNotCode(){
         var page=new HashMap<String,Object>(Map.of("operation","divide","title","均摊","description","输入总额和人数","leftLabel","元","rightLabel","人数","digits",2));

@@ -16,30 +16,50 @@ import static cn.jia.agent.position.PositionSkillException.require;
 /** Receipt and ordinary task/quote/assignment commit together. Reading a receipt never dispatches. */
 @Service
 public class PublishedToolOrders {
+    private final cn.jia.agent.mapper.QuickToolMapper tools;
+    private final QuickToolLifecycle lifecycle;
     private final JdbcTemplate db;
     private final AgentTaskCreationOperationService creation;
     private final PublishedToolAssignment assignment;
     private final JsonMapper json=JsonMapper.builder().build();
-    public PublishedToolOrders(JdbcTemplate db,AgentTaskCreationOperationService creation,PublishedToolAssignment assignment){
+    public PublishedToolOrders(JdbcTemplate db,AgentTaskCreationOperationService creation,PublishedToolAssignment assignment,cn.jia.agent.mapper.QuickToolMapper tools,QuickToolLifecycle lifecycle){
+        this.tools=tools;this.lifecycle=lifecycle;
         this.db=db;this.creation=creation;this.assignment=assignment;
     }
     public record Publication(String title,String delivery,String agentId,String mime,long priceWen,NativeTaskPreparation.Instruction instruction,long revision) {}
     public record Receipt(String code,String taskId,String publicationSha,long priceWen) {}
     private static String digest(Object value){return PositionSkillService.hash(SkillCanonicalJson.write(value));}
+    static String draftSha(String code,long revision,String document){return digest(List.of("tool-draft-v1",code,revision,document));}
     @Transactional(rollbackFor=Exception.class)
     public Receipt confirm(Actor actor,String code,String key,String expected,String text){
+        return confirm(actor,code,key,expected,text,false);
+    }
+    @Transactional(rollbackFor=Exception.class)
+    public Receipt tryDraft(Actor actor,String code,String key,String expected,String text){
+        return confirm(actor,code,key,expected,text,true);
+    }
+    private Receipt confirm(Actor actor,String code,String key,String expected,String text,boolean draft){
         require(code!=null && code.matches("t_[A-Za-z0-9_-]{22}") && key!=null && key.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}") && expected!=null && expected.matches("[0-9a-f]{64}") && text!=null && !text.isBlank() && text.length()<=4000,400,"INVALID_TOOL_CONFIRMATION");
-        var operation=digest(List.of("tool-order-v1",actor.tenantId(),actor.clientId(),actor.ownerJiacn(),actor.actorId(),code,key));
+        var operation=digest(List.of(draft?"tool-draft-order-v1":"tool-order-v1",actor.tenantId(),actor.clientId(),actor.ownerJiacn(),actor.actorId(),code,key));
         var request=digest(List.of(expected,text));
         db.update("INSERT INTO agent_quick_tool_order(operation_sha,request_sha,tenant_id,client_id,owner_jiacn,payer,code,publication_sha) VALUES(?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE operation_sha=operation_sha",operation,request,actor.tenantId(),actor.clientId(),actor.ownerJiacn(),actor.actorId(),code,expected);
         var row=db.queryForMap("SELECT request_sha,task_id,price_wen FROM agent_quick_tool_order WHERE operation_sha=? FOR UPDATE",operation);
         require(request.equals(row.get("request_sha")),409,"TOOL_CONFIRMATION_CHANGED");
         if(row.get("task_id")!=null)return new Receipt(code,(String)row.get("task_id"),expected,((Number)row.get("price_wen")).longValue());
-        // Cleared when withdrawn; local-only documents do not carry a server-sealed publication.
-        var snapshots=db.query("SELECT CAST(JSON_EXTRACT(published_json,'$.publication') AS CHAR) FROM agent_quick_tool WHERE code=? AND tenant_id=? AND client_id=? AND published_json IS NOT NULL FOR SHARE",(rs,n)->rs.getString(1),code,actor.tenantId(),actor.clientId());
-        require(snapshots.size()==1 && snapshots.getFirst()!=null,409,"TOOL_PUBLICATION_UNAVAILABLE");
-        var snapshot=snapshots.getFirst();require(expected.equals(digest(json.readValue(snapshot,Map.class))),409,"TOOL_PUBLICATION_CHANGED");
-        var pub=json.readValue(snapshot,Publication.class);
+        Publication pub;
+        if(draft){
+            var owner=new cn.jia.agent.mapper.QuickToolMapper.Owner(actor.tenantId(),actor.clientId(),actor.ownerJiacn());
+            var current=tools.lockOwnedDraft(owner,code);
+            require(current!=null,404,"TOOL_NOT_FOUND");
+            require(expected.equals(draftSha(code,current.revision(),current.document())),409,"TOOL_DRAFT_CHANGED");
+            pub=lifecycle.taskTerms(owner,json.readValue(current.document(),Map.class),current.revision());
+        }else{
+            // Cleared when withdrawn; local-only documents do not carry a server-sealed publication.
+            var snapshots=db.query("SELECT CAST(JSON_EXTRACT(published_json,'$.publication') AS CHAR) FROM agent_quick_tool WHERE code=? AND tenant_id=? AND client_id=? AND published_json IS NOT NULL FOR SHARE",(rs,n)->rs.getString(1),code,actor.tenantId(),actor.clientId());
+            require(snapshots.size()==1 && snapshots.getFirst()!=null,409,"TOOL_PUBLICATION_UNAVAILABLE");
+            var snapshot=snapshots.getFirst();require(expected.equals(digest(json.readValue(snapshot,Map.class))),409,"TOOL_PUBLICATION_CHANGED");
+            pub=json.readValue(snapshot,Publication.class);
+        }
         var scope=new AgentTaskCreationOperationService.Scope(actor.tenantId(),actor.clientId(),actor.ownerJiacn());
         var cmd=new AgentTaskCreationOperationService.CreateCommand(2,pub.title(),true,pub.delivery()+"\n\n"+text,false,null,false,null,List.of());
         var task=creation.create(scope,"tool-"+operation,cmd);require(!task.replay(),409,"MISSING_ORIGINAL_TOOL_RECEIPT");

@@ -28,8 +28,15 @@ public final class MyQuickToolsController {
         return RunningExecutionEndpoint.ok(Map.of("items",page,"next",rows.size()>50?page.getLast().code():""));
     }
     @GetMapping("/{code}/draft") public ResponseEntity<?> draft(Authentication auth,@PathVariable String code){
-        var row=tools.owned(owner(auth),code); PositionSkillException.require(row!=null,404,"TOOL_NOT_FOUND");
-        return RunningExecutionEndpoint.ok(Map.of("revision",row.revision(),"published",row.published(),"listed",row.listed(),"document",JSON.readValue(row.document(),Map.class)));
+        var row=tools.authorDraft(owner(auth),code); PositionSkillException.require(row!=null,404,"TOOL_NOT_FOUND");
+        return RunningExecutionEndpoint.ok(Map.of("revision",row.revision(),"draftSha",PublishedToolOrders.draftSha(code,row.revision(),row.document()),"published",row.published(),"listed",row.listed(),"changed",row.changed(),"document",JSON.readValue(row.document(),Map.class)));
+    }
+    record Basics(Long revision,String title,String description) {}
+    @PostMapping("/{code}/basics") public ResponseEntity<?> editBasics(Authentication auth,@PathVariable String code,@RequestBody cn.jia.core.entity.JsonRequest<Basics> body){
+        var scope=owner(auth);var data=body==null?null:body.data();
+        PositionSkillException.require(data!=null && data.revision()!=null && data.revision()>0 && data.title()!=null && data.description()!=null,400,"INVALID_TOOL_INPUT");
+        var updated=lifecycle.editBasics(scope,code,data.revision(),data.title().strip(),data.description().strip());
+        return RunningExecutionEndpoint.ok(Map.of("revision",updated.revision(),"changed",updated.changed()));
     }
     record Change(Long revision,Boolean listed) {}
     @PostMapping("/{code}/{action:publish|withdraw}") public ResponseEntity<?> change(Authentication auth,@PathVariable String code,@PathVariable String action,@RequestBody cn.jia.core.entity.JsonRequest<Change> body){
