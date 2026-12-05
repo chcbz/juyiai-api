@@ -96,6 +96,11 @@ public final class InstalledSkillDescriptorService implements InstalledSkillDesc
                     ? SourceUnavailable.Reason.FORBIDDEN : SourceUnavailable.Reason.UNAVAILABLE;
             throw new SourceUnavailable(reason,failure);
         }
+        catch(SkillMarketplaceException failure) {
+            if ("SKILL_PACKAGE_PREPARE_IN_TRANSACTION".equals(failure.code()))
+                throw new SourceUnavailable(new ColdSkillDescriptions(scope, failure));
+            throw new SourceUnavailable(failure);
+        }
         catch(RuntimeException failure) { throw new SourceUnavailable(failure); }
     }
     @Override public Snapshot readCurrent(SkillCapabilityLookup.Scope scope) {
