@@ -38,15 +38,12 @@ class NativeConversationWorkDiscoveryTest {
         assertDoesNotThrow(()->TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit));
         verify(events).publishEvent(target);
     }
-    @Test void fileHintUsesSameTransactionAndSharedDistinctLaneQuery() {
+    @Test void retiredFileLaneIsNeverQueriedEvenWhenMixedWithAnAdmittedSubscription() {
         var file=new NativeConversationWorkAvailable("0","client","agent","WORKSPACE_FILE");
-        when(mapper.pendingFor("0",List.of(target,file))).thenReturn(List.of(target,file));
-        assertEquals(List.of(target,file),service.pendingFor(List.of(target,file,file)));
-        TransactionSynchronizationManager.setActualTransactionActive(true);
-        TransactionSynchronizationManager.initSynchronization();service.afterCommit(file);
-        verifyNoInteractions(events);
-        TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
-        verify(events).publishEvent(file);
+        assertEquals(List.of(),service.pendingFor(List.of(file)));verifyNoInteractions(mapper);
+        when(mapper.pendingFor("0",List.of(target))).thenReturn(List.of(target));
+        assertEquals(List.of(target),service.pendingFor(List.of(target,file,file)));
+        verify(mapper).pendingFor("0",List.of(target));verifyNoMoreInteractions(mapper);
     }
     @Test void rollbackAndNoTransactionNeverAnnounceUncommittedWork(){
         service.afterCommit(target);verifyNoInteractions(events);

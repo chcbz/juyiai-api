@@ -65,7 +65,7 @@ class AgentWebSocketNativeBountyExecutionTest {
     }
 
     @Test @SuppressWarnings("unchecked")
-    void successfulRegistrationAcknowledgesFileCapabilityIndependentlyAndReplacementCanRemoveIt() throws Exception {
+    void registrationNeverAcknowledgesRetiredFileCapabilityEvenIfRequested() throws Exception {
         var auth=mock(AgentRuntimeAuthenticationService.class);stubFence(auth);
         var service=mock(AgentService.class);
         var provider=(ObjectProvider<AgentService>)mock(ObjectProvider.class);
@@ -91,13 +91,13 @@ class AgentWebSocketNativeBountyExecutionTest {
         var receipt=sent.getAllValues().stream().map(message->json.readTree(message.getPayload()))
                 .filter(value->"agent.registered".equals(value.get("messageType").asString())).findFirst().orElseThrow();
         assertEquals("agent.registered",receipt.get("messageType").asString());
-        assertEquals(1,receipt.get("data").get("workspaceFileWorkNotifications").asInt());
+        assertEquals(false,receipt.get("data").has("workspaceFileWorkNotifications"));
         var shared = json.readTree(new org.springframework.core.io.ClassPathResource("contracts/archive-discovery-registration-v1.json").getInputStream());
         assertEquals(shared.get("data").get("archiveJobDiscovery"),receipt.get("data").get("archiveJobDiscovery"));
         assertEquals(shared.get("messageType"),receipt.get("messageType"));
         assertEquals(shared.get("correlationId"),receipt.get("correlationId"));
         assertEquals(false,receipt.get("data").has("nativeWorkNotifications")); // conversation feature is off
-        assertEquals(java.util.List.of(new cn.jia.agent.entity.NativeConversationWorkAvailable("0","client-a","agent-a","WORKSPACE_FILE")),handler.nativeWorkTargets());
+        assertEquals(java.util.List.of(),handler.nativeWorkTargets());
         registration.put("archiveJobDiscovery",1); // Client cannot re-enable retired execution.
         registration.remove("workspaceFileWorkNotifications");registration.put("messageId","register-file-2");
         handler.handleTextMessage(current,new TextMessage(json.writeValueAsString(cn.jia.agent.common.AgentMessageWire.event("agent.register",registration,null))));
@@ -111,7 +111,7 @@ class AgentWebSocketNativeBountyExecutionTest {
     }
 
     @Test @SuppressWarnings("unchecked")
-    void fileLaneRequiresItsOwnSubscriptionAndUsesSameCurrentFence() throws Exception {
+    void retiredFileLaneNeverUsesCurrentConversationSubscription() throws Exception {
         var auth=mock(AgentRuntimeAuthenticationService.class);var handler=handler(auth);
         var current=session("current","runtime-current");
         bind(handler,current,NativeBountyExecutionDeclaration.parse(NativeBountyExecutionDeclarationTest.candidate(true)));
@@ -119,16 +119,10 @@ class AgentWebSocketNativeBountyExecutionTest {
         var file=new cn.jia.agent.entity.NativeConversationWorkAvailable("0","client-a","agent-a","WORKSPACE_FILE");
         handler.notifyNativeWork(file);
         org.mockito.Mockito.verify(current,org.mockito.Mockito.never()).sendMessage(any());
-        ((Set<String>)field(handler,"workspaceFileWorkNotificationSessions")).add("current");
-        assertEquals(2,handler.nativeWorkTargets().size());
+        assertEquals(java.util.List.of(new cn.jia.agent.entity.NativeConversationWorkAvailable("0","client-a","agent-a")),handler.nativeWorkTargets());
         when(auth.isCurrentBinding(anyString(),anyString(),anyString(),anyString(),anyString(),anyString())).thenReturn(true);
         handler.notifyNativeWork(file);
-        var sent=org.mockito.ArgumentCaptor.forClass(TextMessage.class);
-        org.mockito.Mockito.verify(current).sendMessage(sent.capture());
-        var json=new tools.jackson.databind.ObjectMapper();
-        var wire=json.readTree(sent.getValue().getPayload());
-        var fixture=json.readTree(new org.springframework.core.io.ClassPathResource("contracts/workspace-file-work-hint-v1.json").getInputStream());
-        assertEquals(fixture.get("data"),wire.get("data"));
+        org.mockito.Mockito.verify(current,org.mockito.Mockito.never()).sendMessage(any());
         handler.afterConnectionClosed(current,CloseStatus.NORMAL);
         assertEquals(java.util.List.of(),handler.nativeWorkTargets());
     }
