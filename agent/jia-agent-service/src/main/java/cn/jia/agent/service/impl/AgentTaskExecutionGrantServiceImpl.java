@@ -160,7 +160,7 @@ public final class AgentTaskExecutionGrantServiceImpl implements AgentTaskExecut
         try {
             return transactions.executeWithLockedTaskRootInOwnerScope(scope.tenantId(),scope.clientId(),
                     scope.ownerJiacn(),taskId,root -> {
-                requireCurrentRequirement(scope, taskId, requirementRevision);
+                var requirement = requireCurrentRequirement(scope, taskId, requirementRevision);
                 // A retry reconstructs its ORIGINAL catalogue, not whatever was linked later.
                 // The common request hash still checks task, explicit target and both revisions.
                 AgentTaskExecutionGrantEntity previous=grants.findByActionForUpdate(scope.tenantId(),
@@ -176,7 +176,7 @@ public final class AgentTaskExecutionGrantServiceImpl implements AgentTaskExecut
                 request.setRequestedOperations(List.of("DELIBERATE","EXECUTE_SKILL"));
                 request.setInitialOperation("DELIBERATE"); request.setInputRefs(inputs);
                 ValidAssign valid=validateAssign(scope,taskId,key,request);
-                return assignLocked(scope,valid,canonicalAgent,sponsored?hashAssign(valid,canonicalAgent):validatedAssignmentHash(valid,canonicalAgent),actionId,root,sponsored?null:payment.payerUserId(),sponsored?AdmissionPath.SPONSORED:AdmissionPath.DELIBERATION);
+                return assignWithLockedFacts(scope,valid,canonicalAgent,sponsored?hashAssign(valid,canonicalAgent):validatedAssignmentHash(valid,canonicalAgent),actionId,root,sponsored?null:payment.payerUserId(),sponsored?AdmissionPath.SPONSORED:AdmissionPath.DELIBERATION,requirement,previous);
             });
         } catch (AgentTaskCollaborationException failure) { throw translate(failure); }
     }
@@ -267,6 +267,13 @@ public final class AgentTaskExecutionGrantServiceImpl implements AgentTaskExecut
         var requirement = requireCurrentRequirement(scope, valid.taskId(), valid.requirementRevision());
         AgentTaskExecutionGrantEntity replay = grants.findByActionForUpdate(scope.tenantId(),
                 scope.clientId(),scope.ownerJiacn(),actionId);
+        return assignWithLockedFacts(scope,valid,canonicalAgent,requestHash,actionId,root,payerUserId,path,requirement,replay);
+    }
+
+    // Both reads belong to this same owner-scoped, root-locked transaction. Never reuse across attempts.
+    private AgentTaskExecutionGrantDTO assignWithLockedFacts(Scope scope, ValidAssign valid, String canonicalAgent,
+            String requestHash, String actionId, AgentTaskMetaEntity root, String payerUserId, AdmissionPath path,
+            AgentTaskRequirementSnapshotService.Snapshot requirement, AgentTaskExecutionGrantEntity replay) {
         AgentTaskBountyBootstrapOutboxEntity existingBootstrap =
                 bootstrapOutbox.findByActionForUpdate(scope.tenantId(), scope.clientId(),
                         scope.ownerJiacn(), actionId);

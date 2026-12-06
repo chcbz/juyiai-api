@@ -113,6 +113,8 @@ class AgentTaskExecutionGrantServiceImplTest {
         var replay = service.assignForDeliberation(scope(), "task-1", "external-ready", "agent-1", 0, 1,
                 new AgentTaskExecutionGrantService.Payment("payer-1", "quote-1", "rec-1"));
         assertEquals(original.getGrantId(), replay.getGrantId());
+        // Exactly once for the new assignment and once again for its independent replay.
+        verify(requirementSnapshots, times(2)).freezeCurrent(any(), eq("task-1"), eq(1L));
         verify(billing, times(1)).reserve(any(), anyString(), any(), anyString());
     }
 
