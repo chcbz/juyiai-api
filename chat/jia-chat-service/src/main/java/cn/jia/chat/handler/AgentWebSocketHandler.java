@@ -1942,7 +1942,16 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
                 var envelope=cn.jia.agent.common.AgentMessageWire.event(type,payload,incomingWire.get());
                 // Logging sanitization must never alter transmitted DTO bytes or signatures.
                 String wireJson = STRICT_RAW_COMMAND_JSON.writeValueAsString(envelope);
-                session.sendMessage(new TextMessage(wireJson));
+                if ("runtime.work.available".equals(type)) {
+                    long at = System.currentTimeMillis(), start = System.nanoTime();
+                    boolean returned = false;
+                    try { session.sendMessage(new TextMessage(wireJson)); returned = true; }
+                    finally {
+                        try { log.info("NATIVE_WORK_SEND messageId={} sendAtMs={} sendUs={} returned={}",
+                                envelope.messageId(), at, (System.nanoTime()-start)/1000, returned); }
+                        catch (RuntimeException ignored) { /* observation only */ }
+                    }
+                } else session.sendMessage(new TextMessage(wireJson));
                 if (timing != null) timing.sendReturned = true;
             }
             return true;

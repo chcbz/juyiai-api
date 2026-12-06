@@ -25,12 +25,22 @@ public final class NativeConversationWorkDiscoveryImpl implements NativeConversa
         this.mapper=mapper; this.partition=partition; this.events=events;
     }
     @Override public void afterCommit(NativeConversationWorkAvailable target) {
+        afterCommit(target, null);
+    }
+    @Override public void afterCommit(NativeConversationWorkAvailable target, String executionId) {
         if (!TransactionSynchronizationManager.isActualTransactionActive()
                 || !TransactionSynchronizationManager.isSynchronizationActive()) return;
+        long registered = System.nanoTime();
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override public void afterCommit() {
+                long committedAt = System.currentTimeMillis();
+                long waitUs = (System.nanoTime() - registered) / 1000;
                 try { events.publishEvent(target); }
                 catch (RuntimeException failure) { log.warn("Native work hint unavailable; durable discovery retained", failure); }
+                if (executionId != null && executionId.matches("pwe_[0-9a-f]{60}")) {
+                    try { log.info("NATIVE_WORK_COMMIT executionId={} afterCommitAtMs={} registrationToCallbackUs={}", executionId, committedAt, waitUs); }
+                    catch (RuntimeException ignored) { /* observation only */ }
+                }
             }
         });
     }

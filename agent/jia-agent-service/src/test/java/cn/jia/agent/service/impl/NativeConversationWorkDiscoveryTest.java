@@ -32,7 +32,7 @@ class NativeConversationWorkDiscoveryTest {
     }
     @Test void commitPublishesOnlyAHintAndFailureDoesNotFailCommittedMutation(){
         TransactionSynchronizationManager.setActualTransactionActive(true);
-        TransactionSynchronizationManager.initSynchronization();service.afterCommit(target);
+        TransactionSynchronizationManager.initSynchronization();service.afterCommit(target,"pwe_"+"a".repeat(60));
         verifyNoInteractions(events);
         doThrow(new IllegalStateException("hint lost")).when(events).publishEvent(target);
         assertDoesNotThrow(()->TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit));

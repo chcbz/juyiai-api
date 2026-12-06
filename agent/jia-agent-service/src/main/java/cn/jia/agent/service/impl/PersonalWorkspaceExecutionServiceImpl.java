@@ -1605,7 +1605,7 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
             if(task!=null) executions.registerTaskMember(row,row.getCaptureProtocol()==null?null:
                     cn.jia.agent.service.usage.NativeCaptureEvidence.captureIdentity(executionId,runId));
             if (workDiscovery!=null) workDiscovery.afterCommit(new cn.jia.agent.entity.NativeConversationWorkAvailable(
-                    scope.tenantId(),scope.clientId(),command.targetAgentId()));
+                    scope.tenantId(),scope.clientId(),command.targetAgentId()),executionId);
             for(var input:inputs)verifySkillInput(scope,row,input);
             return skillCreation(row,skillRow(scope,executionId,false));
         };
