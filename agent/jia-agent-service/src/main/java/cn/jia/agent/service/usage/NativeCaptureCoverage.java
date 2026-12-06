@@ -31,7 +31,7 @@ final class NativeCaptureCoverage {
         final Tuples members=new Tuples();final Set<String> refs=new HashSet<>();
     }
     private final Map<Source,Group> groups=new HashMap<>();private final Tuples finals=new Tuples();
-    static final String LOCAL_POLICY="NATIVE_LOCAL_ARTIFACT_TEXT_V1", BASIS="RESPONSES_TEXT_TOKENS_V1", ENGINE="codex-cli-0.167.0";
+    static final String LOCAL_POLICY="NATIVE_LOCAL_ARTIFACT_TEXT_V1", BASIS="RESPONSES_TEXT_TOKENS_V1";
     private final String capture,approved;private final Policy trusted;
     private boolean discussion;private String expectedSnapshot;
     private Row closeRow;private JsonNode plan,close;private String planSha,last="";private boolean waiting,incomplete;
@@ -46,9 +46,9 @@ final class NativeCaptureCoverage {
         return cn.jia.core.util.CanonicalValueEncoding.digest(List.of("ADMITTED_DISCUSSION_COST_CONFIG_V1",configuration.canonical()));
     }
     // Freeze independently of the run-specific config SHA, which cannot be known before the layout exists.
-    static String profileSha(String config,String route,String tools,String channel){return NativeCaptureEvidence.digest(List.of(LOCAL_POLICY,ENGINE,BASIS,config,route,tools,channel));}
+    static String profileSha(String engine,String config,String route,String tools,String channel){return NativeCaptureEvidence.digest(List.of(LOCAL_POLICY,engine,BASIS,config,route,tools,channel));}
     private boolean matchesAdmittedGroup(Group g){
-        var d=dispatchGroup();if(approved==null||d==null||!ENGINE.equals(plan.path("engineVersion").asText())||!plan.hasNonNull("snapshotSha256")||groups.size()!=1
+        var d=dispatchGroup();if(approved==null||d==null||!plan.hasNonNull("snapshotSha256")||groups.size()!=1
             ||g!=groups.get(new Source(plan.path("rootSourceId").asText(),"0"))||g.requests==0||!BASIS.equals(g.source.path("adapterVersion").asText()))return false;
         String channel=g.source.path("channelNamespace").asText();
         var configuration=costConfiguration();
@@ -66,7 +66,7 @@ final class NativeCaptureCoverage {
                 && "openai-images-modalities-v1".equals(actual.normalizationBasis()) && configuration.routeRefs().contains(actual);
         }
         if(discussion)return false;
-        if(LOCAL_POLICY.equals(d.capturePolicyVersion()))return approved.equals(profileSha(d.executionConfigSha256(),d.routeSha256(),d.toolConfigSha256(),channel));
+        if(LOCAL_POLICY.equals(d.capturePolicyVersion()))return approved.equals(profileSha(plan.get("engineVersion").asText(),d.executionConfigSha256(),d.routeSha256(),d.toolConfigSha256(),channel));
         return matchesImageRoute(d,channel) && approved.equals(NativeCaptureEvidence.imageProfile(d.version(),d.executionConfigSha256(),d.routeSha256(),d.toolConfigSha256()));
     }
     private boolean matchesImageRoute(cn.jia.economy.usage.UsageCaptureProjection.DispatchGroup d,String channel){

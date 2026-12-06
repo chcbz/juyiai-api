@@ -203,6 +203,7 @@ class NativeCaptureEvidenceTest {
     @Test void closedTwoRequestProjectionUsesFrozenAdmissionNotReportedProfileOrCurrentRollout(){
         // Associated-head boundary: HTTP codec/journal/recovery are verified independently with MySQL.
         String cap="a".repeat(64),cfg="b".repeat(64),route="c".repeat(64),tool="d".repeat(64),channel="e".repeat(64);
+        for(String engine:List.of("codex-cli-0.167.0", "codex-cli-0.174.0"))
         for(String fault:List.of("none","requestReason","responseReason","image","missingChild","wrongRoute","wrongChild","configuration","foreignConfiguration","generic","genericForeign","genericExtra","genericMissing","genericImage","genericReason","resource","resourceMissingLedger","resourceMissingRef","resourceForeign","resourceExtra")){
         boolean resource=fault.startsWith("resource"),generic=fault.startsWith("generic")||resource;
         boolean image=List.of("image","missingChild","wrongRoute","wrongChild","genericImage").contains(fault)||resource;String child="9".repeat(64);
@@ -213,7 +214,7 @@ class NativeCaptureEvidenceTest {
             heads.put(id,new cn.jia.economy.usage.UsageCaptureProjection.Row(id,1,"1",sha,JSON.writeValueAsString(data)));return sha;}
             String hash(int from,int to){return NativeCaptureEvidence.digest(heads.values().stream().skip(from).limit(to-from).map(r->List.of(r.recordId(),r.sourceRevision(),r.evidenceSha256())).toList());}}
         var f=new Fixture();var group=Map.of("version","NATIVE_DISPATCH_GROUP_V1","executionConfigSha256",cfg,"routeSha256",measuredRoute,"toolConfigSha256",tool);
-        var plan=new HashMap<String,Object>(Map.of("rootSourceId","root","snapshotSha256",cap,"executionConfigSha256","f".repeat(64),"engineVersion","codex-cli-0.167.0","coveragePolicyVersion",image?"NATIVE_PINNED_IMAGE_V1":"NATIVE_LOCAL_ARTIFACT_TEXT_V1","dispatchGroup",group));if(image)plan.put("imageRoute",Map.of("model","parent","childRouteSha256",child));
+        var plan=new HashMap<String,Object>(Map.of("rootSourceId","root","snapshotSha256",cap,"executionConfigSha256","f".repeat(64),"engineVersion",engine,"coveragePolicyVersion",image?"NATIVE_PINNED_IMAGE_V1":"NATIVE_LOCAL_ARTIFACT_TEXT_V1","dispatchGroup",group));if(image)plan.put("imageRoute",Map.of("model","parent","childRouteSha256",child));
         var configuration=new HashMap<String,Object>(Map.of(
             "executionStrategyVersion","native","contextPolicyId","context","contextPolicyVersion",cfg,"toolPolicyVersion",tool,
             "capturePolicyVersion",image?"NATIVE_PINNED_IMAGE_V1":"NATIVE_LOCAL_ARTIFACT_TEXT_V1","routeRefs",List.of(Map.of("kind","MODEL_RESPONSE","component","INFERENCE",
@@ -244,9 +245,9 @@ class NativeCaptureEvidenceTest {
             close.put("imageInvocation",invocation);
         }
         f.add("CAPTURE_FINAL",close);
-        String approved=image?NativeCaptureEvidence.imageProfile("NATIVE_DISPATCH_GROUP_V1",cfg,measuredRoute,tool):NativeCaptureEvidence.digest(List.of("NATIVE_LOCAL_ARTIFACT_TEXT_V1","codex-cli-0.167.0","RESPONSES_TEXT_TOKENS_V1",cfg,route,tool,channel));
+        String approved=image?NativeCaptureEvidence.imageProfile("NATIVE_DISPATCH_GROUP_V1",cfg,measuredRoute,tool):NativeCaptureEvidence.digest(List.of("NATIVE_LOCAL_ARTIFACT_TEXT_V1",engine,"RESPONSES_TEXT_TOKENS_V1",cfg,route,tool,channel));
         if(generic)approved=NativeCaptureEvidence.configurationProfile(NativeCaptureEvidence.costConfiguration(configuration));
-        for(String pin:Arrays.asList(null,approved,NativeCaptureCoverage.profileSha(cfg,route,tool,"other"),NativeCaptureCoverage.profileSha(cfg,route,"other",channel))){
+        for(String pin:Arrays.asList(null,approved,NativeCaptureCoverage.profileSha("different-engine",cfg,route,tool,channel),NativeCaptureCoverage.profileSha(engine,cfg,route,tool,"other"),NativeCaptureCoverage.profileSha(engine,cfg,route,"other",channel))){
             var fold=NativeCaptureCoverage.forAdmission(cap,pin);heads.values().forEach(fold::accept);var result=fold.finish(row->!fault.equals("missingChild")&&!fault.equals("resourceMissingLedger"));boolean match=approved.equals(pin)&&!fault.equals("wrongRoute")&&!fault.equals("wrongChild");
             if(generic){
                 boolean covered=match&&(fault.equals("generic")||fault.equals("genericReason")||fault.equals("resource")||fault.equals("resourceMissingLedger"));
