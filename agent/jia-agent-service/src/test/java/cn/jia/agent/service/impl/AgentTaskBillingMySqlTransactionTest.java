@@ -1889,7 +1889,7 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         var sender=new ServerResolvedSender("user","Owner",OWNER,CLIENT,DisplayNameSource.JIACN);
         var command=new cn.jia.chat.api.ChatTypedDeliberationWire.DiscussionCommand("DISCUSSION",intent.taskId(),intent.assignmentRevision(),
                 "再简要总结一次",null,null,null,null,List.of(),"TASK_DEFAULT");
-        typed.setDispatchAuthority(authority);typed.setPackagePreparation(mock(ChatSkillPackagePreparationService.class));
+        typed.setDispatchAuthority(authority);
         var admitted=typed.admit(TENANT,sender,conversation.conversationId(),"measured-followup",command);
         assertFalse(admitted.replay());assertTrue(typed.admit(TENANT,sender,conversation.conversationId(),"measured-followup",command).replay());
         assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM agent_task_execution_member WHERE task_id=?",Integer.class,intent.taskId()));
@@ -2295,7 +2295,6 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         var runtime=new SkillCapabilityLookup.Scope(TENANT,CLIENT,target.provider(),agent);
         var descriptor=new InstalledSkillDescriptorLookup.Descriptor("drawing","2.0","install-draw","a".repeat(64),null,null,"device","host",null);
         when(installations.readCurrent(runtime)).thenReturn(new InstalledSkillDescriptorLookup.Snapshot(List.of(descriptor)));
-        when(installations.withPreparedRead(eq(runtime),any())).thenAnswer(i->((java.util.function.Supplier<?>)i.getArgument(1)).get());
         service.setInstallations(installations);service.setSelectionEvents(mock(org.springframework.context.ApplicationEventPublisher.class));
         var version=service.view(SCOPE,TASK,agent).selectionVersion();
         var catalog=mock(cn.jia.agent.skill.SkillManagementService.class);service.setSkillCatalog(catalog);

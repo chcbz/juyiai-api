@@ -106,7 +106,7 @@ class SkillMarketplaceMapperH2Test {
         assertEquals(1, mapper.markInstallationInstalling(
                 TENANT, CLIENT, AGENT, "si-1", "cmd-1", 1, 1, 1, 1, 3));
         assertEquals(1, mapper.markInstallationSucceeded(
-                TENANT, CLIENT, AGENT, "si-1", "cmd-1", 1, 1, 1, 2, PACKAGE_HASH, 4));
+                TENANT, CLIENT, AGENT, "si-1", "cmd-1", 1, 1, 1, 2, PACKAGE_HASH, 4,null,null));
         assertEquals(1, mapper.markEntitlementActive(
                 TENANT, CLIENT, AGENT, "se-1", "si-1", 1, 4));
         assertEquals(1, trade.markOrderActive(TENANT, CLIENT, "so-1", 2, null, 4));
@@ -263,6 +263,7 @@ class SkillMarketplaceMapperH2Test {
                 """);
         jdbc.execute("""
                 CREATE TABLE agent_skill_installation(
+                    installed_manifest_sha256 CHAR(64),installed_manifest_json CLOB,
                     id BIGINT AUTO_INCREMENT PRIMARY KEY,installation_id VARCHAR(100),order_id VARCHAR(100),
                     product_version_id VARCHAR(100),target_agent_id VARCHAR(100),schema_version INT,message_type VARCHAR(32),
                     message_id VARCHAR(100),request_id VARCHAR(100),command_type VARCHAR(32),command_id VARCHAR(100),

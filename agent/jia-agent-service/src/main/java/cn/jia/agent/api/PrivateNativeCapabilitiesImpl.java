@@ -24,7 +24,7 @@ public final class PrivateNativeCapabilitiesImpl implements PrivateNativeCapabil
     }
     @Override public <T>T prepared(SkillCapabilityLookup.Scope s,String socket,boolean domainSupported,Function<Supplier<Selection>,T> action){
         var v=current(s,socket);if(v==null||v.catalog().skills().stream().noneMatch(f->f.enabled()&&"INSTRUCTION".equals(f.kind())))return action.apply(Selection::empty);
-        return installed.withPreparedRead(s,()->action.apply(()->freeze(s,socket,v,domainSupported)));
+        return action.apply(()->freeze(s,socket,v,domainSupported));
     }
     private Selection freeze(SkillCapabilityLookup.Scope s,String socket,SkillCapabilityLookup.View v,boolean domainSupported){
         if(!v.sameExecutionFacts(current(s,socket)))throw new IllegalStateException("Private runtime changed");

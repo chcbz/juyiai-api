@@ -794,7 +794,6 @@ class JuyitingWorkflowMySqlTest {
         final ChatDeliberationService deliberation;
         final ChatDeliberationOutboxService outbox;
         final ChatDeliveryRevisionService revisions;
-        final ChatSkillPackagePreparationService packagePreparation=mock(ChatSkillPackagePreparationService.class);
         final ChatDeliveryRevisionService.BoundRevision bound;
         final ChatDispatchOutboxEntity event;
         final ChatDeliberationOutboxService.Claim claim;
@@ -854,7 +853,7 @@ class JuyitingWorkflowMySqlTest {
                     finalProvider.getBeanProvider(ChatActionFinalService.class),context.getBeanProvider(ChatDeliberationService.class),reviews,typed,
                     domain.locks,domain.context.getBean(cn.jia.agent.service.AgentTaskFormalDeliveryReadService.class),domain.decisions,
                     new ChatBountyBindingStore(jdbc),conversations,new JuyitingConversationScopeService(null,agents),contexts,
-                    packagePreparation,context.getBean(ChatDeliberationOutboxService.class),dispatchAuthority));
+                    context.getBean(ChatDeliberationOutboxService.class),dispatchAuthority));
             context.refresh();deliberation=context.getBean(ChatDeliberationService.class);outbox=context.getBean(ChatDeliberationOutboxService.class);
             revisions=context.getBean(ChatDeliveryRevisionService.class);
             assertTrue(AopUtils.isAopProxy(deliberation));assertTrue(AopUtils.isAopProxy(revisions));assertTrue(AopUtils.isAopProxy(outbox));
@@ -917,10 +916,8 @@ class JuyitingWorkflowMySqlTest {
         try(var r=new RevisionHarness()) {
             var authority=r.context.getBean(ChatDispatchAuthorityService.class);
             when(authority.forTurn(any())).thenAnswer(call->new ChatDispatchAuthorityService.Binding(null,call.getArgument(0),"external-owner"));
-            doAnswer(call->{assertFalse(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());return null;})
-                    .when(r.packagePreparation).prepare(any());
             r.consume();r.committedOnce();
-            verify(r.packagePreparation).prepare(new cn.jia.agent.service.SkillCapabilityLookup.Scope("0","client","external-owner","wuyong"));
+            verify(authority,atLeast(2)).forTurn(any());
             assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM chat_request WHERE owner_jiacn <> 'owner'",Integer.class));
         }
     }

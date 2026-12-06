@@ -1211,3 +1211,7 @@ tasks.named('compileTestJava') {
         source file('src/test/java/cn/jia/agent/service/impl/NativeCancellationFixture.java')
     }
 }
+// Exercise package-independent descriptors together with private native capability selection.
+tasks.named('compilePositionSkillsTestJava', JavaCompile) {
+    source file('src/test/java/cn/jia/agent/skill/InstalledSkillDescriptorServiceTest.java')
+}

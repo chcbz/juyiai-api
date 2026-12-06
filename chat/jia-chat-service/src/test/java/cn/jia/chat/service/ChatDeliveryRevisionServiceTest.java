@@ -27,7 +27,6 @@ class ChatDeliveryRevisionServiceTest {
     final ChatConversationDao conversations=mock(ChatConversationDao.class);
     final JuyitingConversationScopeService scopes=mock(JuyitingConversationScopeService.class);
     final ChatTypedDeliberationContextService contexts=mock(ChatTypedDeliberationContextService.class);
-    final ChatSkillPackagePreparationService packages=mock(ChatSkillPackagePreparationService.class);
     final ChatDeliberationOutboxService outbox=mock(ChatDeliberationOutboxService.class);
     final ChatDispatchAuthorityService authority=mock(ChatDispatchAuthorityService.class);
     final ChatFormalDeliveryRetentionService retention=mock(ChatFormalDeliveryRetentionService.class);
@@ -44,7 +43,7 @@ class ChatDeliveryRevisionServiceTest {
     final ChatTaskDeliveryReviewStore.Operation op=new ChatTaskDeliveryReviewStore.Operation("operation","task_fixture",
             event.getEventId(),ChatDeliveryRevisionService.digest(bound),"delivery","PROCESSING",1,null);
     final ChatDeliveryRevisionService service=new ChatDeliveryRevisionService(dao,provider(finals),provider(deliberation),operations,
-            typed,tasks,deliveries,decisions,bindings,conversations,scopes,contexts,packages,outbox,authority);
+            typed,tasks,deliveries,decisions,bindings,conversations,scopes,contexts,outbox,authority);
     boolean inRoot;
     @SuppressWarnings("unchecked") static <T> ObjectProvider<T> provider(T value) {
         ObjectProvider<T> p=mock(ObjectProvider.class);when(p.getObject()).thenReturn(value);return p;
@@ -94,10 +93,10 @@ class ChatDeliveryRevisionServiceTest {
         verify(deliberation,never()).admitDeliveryRevisionContinuation(any(),anyString(),any(),any());
     }
     @Test void crossOwnerUsesSavedExecutorButTaskAndDecisionRemainWithOriginalOwner() {
-        doAnswer(call->{assertFalse(inRoot);assertFalse(TransactionSynchronizationManager.isActualTransactionActive());return null;})
-                .when(packages).prepare(any());
+        doAnswer(call->{assertFalse(inRoot);assertFalse(TransactionSynchronizationManager.isActualTransactionActive());return List.of();})
+                .when(retention).prepareRevisionSources(bound);
         service.consume(claim);
-        verify(packages).prepare(new SkillCapabilityLookup.Scope("0","client","executor-owner","wuyong"));
+        verify(retention).prepareRevisionSources(bound);
         verify(authority,times(2)).forTurn(turn);verify(authority,never()).admissionTarget(any(),any(),any(),any(),any());
         verify(decisions).decide(eq("0"),eq("client"),eq("task_fixture"),eq("owner"),any());
         var receipt=org.mockito.ArgumentCaptor.forClass(ChatDeliveryReviewContract.Receipt.class);
@@ -108,20 +107,20 @@ class ChatDeliveryRevisionServiceTest {
     }
     @Test void sameOwnerUsesTheSameAuthorityPath() {
         when(authority.forTurn(turn)).thenReturn(new ChatDispatchAuthorityService.Binding(event,turn,"owner"));
-        service.consume(claim);verify(packages).prepare(new SkillCapabilityLookup.Scope("0","client","owner","wuyong"));
+        service.consume(claim);verify(authority,times(2)).forTurn(turn);
         verify(typed).insertAdmission(any());
     }
     @Test void revokedParentIsRejectedBeforePackageIO() {
         when(authority.forTurn(turn)).thenThrow(denied());service.consume(claim);
-        rejected("DELIVERY_REVIEW_FORBIDDEN");verifyNoInteractions(packages,retention);
+        rejected("DELIVERY_REVIEW_FORBIDDEN");verifyNoInteractions(retention);
     }
-    @Test void identityRevokedDuringPackageReadIsPermanentNotAnInfiniteRetry() {
+    @Test void identityRevokedDuringSourcePreparationIsPermanentNotAnInfiniteRetry() {
         doThrow(new InstalledSkillDescriptorLookup.SourceUnavailable(InstalledSkillDescriptorLookup.SourceUnavailable.Reason.FORBIDDEN,null))
-                .when(packages).prepare(any());service.consume(claim);rejected("DELIVERY_REVIEW_FORBIDDEN");
+                .when(retention).prepareRevisionSources(bound);service.consume(claim);rejected("DELIVERY_REVIEW_FORBIDDEN");
     }
-    @Test void unavailablePackageDependencyPreservesRetryWithoutInventingAReceipt() {
+    @Test void unavailableSourceDependencyPreservesRetryWithoutInventingAReceipt() {
         var failure=new InstalledSkillDescriptorLookup.SourceUnavailable(new java.io.IOException("transport unavailable"));
-        doThrow(failure).when(packages).prepare(any());assertSame(failure,assertThrows(RuntimeException.class,()->service.consume(claim)));
+        doThrow(failure).when(retention).prepareRevisionSources(bound);assertSame(failure,assertThrows(RuntimeException.class,()->service.consume(claim)));
         verify(operations,never()).admitRevision(any());verify(operations,never()).settle(any(),any(),any());verifyNoInteractions(outbox,decisions);
     }
     @Test void authorityChangedAfterPreparationCannotCreateAChild() {
@@ -129,7 +128,7 @@ class ChatDeliveryRevisionServiceTest {
         service.consume(claim);rejected("DELIVERY_REVIEW_FORBIDDEN");
     }
     @Test void taskVersionChangedDuringPreparationCannotApplyOldDecision() {
-        doAnswer(call->{root.setTaskVersion(8L);return null;}).when(packages).prepare(any());
+        doAnswer(call->{root.setTaskVersion(8L);return List.of();}).when(retention).prepareRevisionSources(bound);
         service.consume(claim);rejected("DELIVERY_REVIEW_CONFLICT");
     }
     @Test void changedAssignmentCannotRouteOldEventToReplacementAgent() {
@@ -137,7 +136,7 @@ class ChatDeliveryRevisionServiceTest {
         verify(authority,never()).admissionTarget(any(),any(),any(),any(),any());
     }
     @Test void forgedParentDispatchCannotReadAnExecutorPackage() {
-        turn.setDispatchId("foreign-dispatch");service.consume(claim);rejected("DELIVERY_REVIEW_FORBIDDEN");verifyNoInteractions(authority,packages);
+        turn.setDispatchId("foreign-dispatch");service.consume(claim);rejected("DELIVERY_REVIEW_FORBIDDEN");verifyNoInteractions(authority,retention);
     }
     @Test void committedDuplicateAcknowledgesOriginalReceiptWithoutRecheckingChangedAuthority() {
         var receipt=new ChatDeliveryReviewContract.Receipt(1,"operation","task_fixture","delivery","REQUEST_CHANGES","COMMITTED","2",
@@ -145,11 +144,11 @@ class ChatDeliveryRevisionServiceTest {
         var prior=new ChatTaskDeliveryReviewStore.Operation(op.operationId(),op.taskId(),op.key(),op.digest(),op.deliveryId(),"COMMITTED",2,
                 ChatDeliveryReviewContract.json(receipt));
         when(operations.byKey(owner,"task_fixture",event.getEventId(),true)).thenReturn(prior);
-        assertNull(service.consume(claim));verifyNoInteractions(authority,packages,retention,decisions,typed);verify(outbox).sent(eq(claim),anyLong());
+        assertNull(service.consume(claim));verifyNoInteractions(authority,retention,decisions,typed);verify(outbox).sent(eq(claim),anyLong());
         verify(deliberation,never()).persistDeliveryReviewChanged(any(),any(),anyLong());
     }
     @Test void transientPreparationCanRecoverOnSameEventWithoutDuplicateExecution() {
-        doThrow(new InstalledSkillDescriptorLookup.SourceUnavailable()).doNothing().when(packages).prepare(any());
+        doThrow(new InstalledSkillDescriptorLookup.SourceUnavailable()).doReturn(List.of()).when(retention).prepareRevisionSources(bound);
         assertThrows(InstalledSkillDescriptorLookup.SourceUnavailable.class,()->service.consume(claim));
         service.consume(claim);verify(typed,times(1)).insertAdmission(any());verify(decisions,times(1)).decide(any(),any(),any(),any(),any());
     }

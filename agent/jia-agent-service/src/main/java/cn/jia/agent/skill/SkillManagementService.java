@@ -1047,7 +1047,7 @@ public final class SkillManagementService {
                 String transaction=order==null?null:marketplace.settle(a,order,app.deliveryBinding(a.tenantId(),a.clientId(),installId),true,System.currentTimeMillis());
                 var i=market.selectInstallationForUpdate(a.tenantId(),a.clientId(),c.getAgentId(),installId);
                 long observed=((Number)evidence.get("observedAt")).longValue();
-                one(market.markInstallationSucceeded(a.tenantId(),a.clientId(),c.getAgentId(),installId,i.getCommandId(),i.getAttempt(),i.getFencingToken(),i.getDeliveryEpoch(),i.getVersion(),i.getPackageSha256(),observed));
+                one(market.markInstallationSucceeded(a.tenantId(),a.clientId(),c.getAgentId(),installId,i.getCommandId(),i.getAttempt(),i.getFencingToken(),i.getDeliveryEpoch(),i.getVersion(),i.getPackageSha256(),observed,prepared.manifest()==null?null:prepared.manifest().manifestSha256(),prepared.manifest()==null?null:prepared.manifest().document().toString()));
                 one(market.markEntitlementActive(a.tenantId(),a.clientId(),c.getAgentId(),ent.getEntitlementId(),installId,ent.getVersion(),observed));
                 if(order!=null) {
                     one(trade.markOrderActive(a.tenantId(),a.clientId(),order.getOrderId(),order.getVersion(),transaction,System.currentTimeMillis()));
@@ -1267,22 +1267,22 @@ public final class SkillManagementService {
     }
     /** Database authorization facts shared by descriptor loading and cost metadata. No package IO here. */
     private record InstalledAuthorization(AuthorizationOrigin origin, Map<String,Object> target,
-            SkillProductVersionEntity approved) {}
+            SkillProductVersionEntity approved,SkillInstallationEntity installation) {}
     private InstalledAuthorization installedAuthorization(SkillCapabilityLookup.Scope scope,
             SkillInstallationAuthorizationEntity auth, SkillRelationshipAuthorizations.Relationship relationship) {
         var context=origin(auth,relationship);
         if(context==null||!scope.ownerJiacn().equals(context.ownerJiacn())||!scope.agentId().equals(context.agentId()))return null;
         var installation=app.installation(scope.tenantId(),scope.clientId(),auth.getInstallationId());
         var entitlement=db.readEntitlement(scope.tenantId(),scope.clientId(),auth.getEntitlementId());
-        if(!validInstallation(scope,auth,installation,entitlement,relationship))return null;
         var target=ref(auth);
+        if(!validInstallation(scope,auth,installation,entitlement,relationship,target,()->context))return null;
         var approved=market.selectApprovedProductVersion(scope.tenantId(),scope.clientId(),text(target,"productVersionId"));
         if(approved==null||!HexFormat.of().formatHex(approved.getPackageSha256()).equals(target.get("packageSha256")))return null;
         if(!retained(auth,relationship)&&installation.getOrderId()!=null) {
             var order=trade.order(scope.tenantId(),scope.clientId(),installation.getOrderId());
             if(order==null||!"ACTIVE".equals(order.getStatus()))return null;
         }
-        return new InstalledAuthorization(context,target,approved);
+        return new InstalledAuthorization(context,target,approved,installation);
     }
 
     public List<InstalledSkillDescriptorLookup.Descriptor> descriptors(SkillCapabilityLookup.Scope scope) {
@@ -1293,12 +1293,12 @@ public final class SkillManagementService {
         for(var auth:authorizations) {
             var installed=installedAuthorization(scope,auth,relationship);if(installed==null)continue;
             var context=installed.origin();var target=installed.target();
-            var pkg=packages.getObject().describe(installed.approved());var manifest=packages.getObject().manifest(pkg);
+            var i=installed.installation();var manifest=i.getInstalledManifestJson();var sha=i.getInstalledManifestSha256();
             if(manifest==null) {
-                if(!"INSTRUCTION".equals(target.get("kind"))||target.get("manifestSha256")!=null)continue;
-            } else if(!"EXECUTABLE".equals(target.get("kind"))||!manifest.manifestSha256().equals(target.get("manifestSha256")))continue;
+                if(sha!=null||!"INSTRUCTION".equals(target.get("kind"))||target.get("manifestSha256")!=null)continue;
+            } else if(sha==null||!"EXECUTABLE".equals(target.get("kind"))||!sha.equals(target.get("manifestSha256")))continue;
             rows.add(new InstalledSkillDescriptorLookup.Descriptor(context.skillKey(),text(target,"skillVersion"),auth.getInstallationId(),
-                    text(target,"packageSha256"),manifest==null?null:manifest.manifestSha256(),manifest==null?null:manifest.document().toString(),runtimeInstallation(auth,relationship),runtimeHost(auth,relationship),null,manifest==null && decodePermissions(auth.getPermissionsJson()).contains("execution:domain-api")));
+                    text(target,"packageSha256"),sha,manifest,runtimeInstallation(auth,relationship),runtimeHost(auth,relationship),null,manifest==null && decodePermissions(auth.getPermissionsJson()).contains("execution:domain-api")));
         }
         return rows;
     }
@@ -1398,7 +1398,9 @@ public final class SkillManagementService {
         return validInstallation(scope,auth,i,e,relationship(scope));
     }
     private boolean validInstallation(SkillCapabilityLookup.Scope scope,SkillInstallationAuthorizationEntity auth,SkillInstallationEntity i,SkillEntitlementEntity e,SkillRelationshipAuthorizations.Relationship relationship) {
-        var target=ref(auth);
+        return validInstallation(scope,auth,i,e,relationship,ref(auth),()->origin(auth,relationship));
+    }
+    private boolean validInstallation(SkillCapabilityLookup.Scope scope,SkillInstallationAuthorizationEntity auth,SkillInstallationEntity i,SkillEntitlementEntity e,SkillRelationshipAuthorizations.Relationship relationship,Map<String,Object> target,java.util.function.Supplier<AuthorizationOrigin> origin) {
         if(retained(auth,relationship)&&(i==null||!relationship.skillKey(auth).equals(i.getSkillKey())))return false;
         if(i==null||e==null||!"SUCCEEDED".equals(i.getStatus())||!retained(auth,relationship)&&!"ACTIVE".equals(e.getStatus())
                 ||!scope.agentId().equals(i.getTargetAgentId())||!scope.agentId().equals(e.getTargetAgentId())
@@ -1410,20 +1412,21 @@ public final class SkillManagementService {
                 ||!i.getPackageSize().toString().equals(target.get("byteLength")))return false;
         var version=market.selectApprovedProductVersion(scope.tenantId(),scope.clientId(),e.getProductVersionId());
         if(version==null||!Objects.equals(version.getApprovedPermissionsManifest(),e.getApprovedPermissionsManifest())
-                ||!Arrays.equals(version.getApprovedPermissionsSha256(),e.getApprovedPermissionsSha256())
-                // The binding hash must describe this entitlement's approved set, not merely
-                // a self-consistent but unrelated authorization row.
-                ||!decodePermissions(auth.getPermissionsJson()).equals(SkillMarketplaceHttp.permissions(e.getApprovedPermissionsManifest()))
-                ||!permissionsHash(decodePermissions(auth.getPermissionsJson())).equals(auth.getPermissionsSha256()))return false;
+                ||!Arrays.equals(version.getApprovedPermissionsSha256(),e.getApprovedPermissionsSha256()))return false;
+        var permissions=decodePermissions(auth.getPermissionsJson());
+        // The binding hash must describe this entitlement's approved set, not merely
+        // a self-consistent but unrelated authorization row.
+        if(!permissions.equals(SkillMarketplaceHttp.permissions(e.getApprovedPermissionsManifest()))
+                ||!permissionsHash(permissions).equals(auth.getPermissionsSha256()))return false;
         var binding=app.deliveryBinding(scope.tenantId(),scope.clientId(),auth.getInstallationId());
         if(binding==null||!scope.agentId().equals(binding.getCanonicalAgentId())||!auth.getRuntimeInstallationId().equals(binding.getRuntimeInstallationId())
                 ||!auth.getRuntimeHostId().equals(binding.getRuntimeHostId()))return false;
         if(auth.getAdoptionEvidenceJson()!=null) {
-            var context=origin(auth,relationship);
+            var context=origin.get();
             return context!=null&&scope.ownerJiacn().equals(context.ownerJiacn())&&scope.agentId().equals(context.agentId())
                     &&i.getSkillKey().equals(context.skillKey());
         }
-        return db.commands(scope.tenantId(),scope.clientId(),auth.getChangeId()).stream().filter(cmd->"RESULT".equals(cmd.getState())&&cmd.getEvidenceJson()!=null)
+        return db.resultEvidence(scope.tenantId(),scope.clientId(),auth.getChangeId()).stream().filter(cmd->"RESULT".equals(cmd.getState())&&cmd.getEvidenceJson()!=null)
                 .map(cmd->decode(cmd.getEvidenceJson(),"InstallEvidence")).anyMatch(ev->"APPLIED".equals(ev.get("outcome"))&&json(target).equals(json(ev.get("actual"))));
     }
     /** W05 task qualification joins its caller's task/runtime transaction and locks this skill
@@ -1510,10 +1513,10 @@ public final class SkillManagementService {
                     &&"ACTIVE".equals(e.getStatus())&&Objects.equals(i.getOrderId(),e.getOrderId())&&Objects.equals(i.getProductVersionId(),e.getProductVersionId())
                     &&Objects.equals(i.getInstalledAt(),e.getActivatedAt())&&Objects.equals(v==null?null:v.getApprovedPermissionsManifest(),e.getApprovedPermissionsManifest())
                     &&app.successfulReceipts(tenant,client,installationId)>0&&binding!=null&&agent.equals(binding.getCanonicalAgentId()),409,"SKILL_STATE_CONFLICT");
-            var prepared=packages.getObject().describe(v);var manifest=packages.getObject().manifest(prepared);
-            require(manifest!=null&&Arrays.equals(i.getPackageSha256(),v.getPackageSha256())&&Objects.equals(i.getPackageSize(),v.getPackageSize()),409,"SKILL_STATE_CONFLICT");
+            var manifestSha=i.getInstalledManifestSha256();
+            require(manifestSha!=null&&i.getInstalledManifestJson()!=null&&Arrays.equals(i.getPackageSha256(),v.getPackageSha256())&&Objects.equals(i.getPackageSize(),v.getPackageSize()),409,"SKILL_STATE_CONFLICT");
             ref=map("skillInstallationId",installationId,"productVersionId",i.getProductVersionId(),"skillVersion",i.getSkillVersion(),
-                    "packageSha256",HexFormat.of().formatHex(i.getPackageSha256()),"manifestSha256",manifest.manifestSha256());
+                    "packageSha256",HexFormat.of().formatHex(i.getPackageSha256()),"manifestSha256",manifestSha);
             key=i.getSkillKey();var approved=new ArrayList<>(SkillMarketplaceHttp.permissions(e.getApprovedPermissionsManifest()));approved.sort(UTF8);permissions=permissionsHash(approved);
         }
         var result=map("executionId",executionId,"agentId",agent,"skillKey",key,

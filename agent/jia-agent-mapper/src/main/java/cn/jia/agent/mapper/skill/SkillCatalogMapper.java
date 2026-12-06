@@ -277,7 +277,7 @@ public interface SkillCatalogMapper {
 
     @Update("""
             UPDATE agent_skill_installation
-            SET status='SUCCEEDED',installed_at=#{installedAt},version=version+1,update_time=#{installedAt}
+            SET status='SUCCEEDED',installed_manifest_sha256=#{manifestSha},installed_manifest_json=#{manifestJson},installed_at=#{installedAt},version=version+1,update_time=#{installedAt}
             WHERE """ + EXACT_SCOPE + """
               AND installation_id=#{installationId} AND target_agent_id=#{targetAgentId}
               AND command_id=#{commandId} AND attempt=#{attempt} AND fencing_token=#{fencingToken}
@@ -298,7 +298,7 @@ public interface SkillCatalogMapper {
             @Param("deliveryEpoch") long deliveryEpoch,
             @Param("expectedVersion") long expectedVersion,
             @Param("packageSha256") byte[] packageSha256,
-            @Param("installedAt") long installedAt);
+            @Param("installedAt") long installedAt, @Param("manifestSha") String manifestSha, @Param("manifestJson") String manifestJson);
 
     @Update("""
             UPDATE agent_skill_installation

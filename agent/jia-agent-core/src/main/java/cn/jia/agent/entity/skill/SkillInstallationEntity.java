@@ -24,6 +24,8 @@ public class SkillInstallationEntity {
     private String skillVersion;
     private Long packageSize;
     private byte[] packageSha256;
+    private String installedManifestSha256;
+    private String installedManifestJson;
     private String downloadPath;
     private String status;
     private String failureCode;

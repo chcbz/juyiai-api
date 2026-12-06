@@ -22,7 +22,6 @@ class PrivateNativeCapabilitiesTest {
         var fence=new AgentManagedSessionLookup.SessionFence("install","host","instance",1);
         when(auth.currentRegisteredProof("t","c","a")).thenReturn(new AgentRuntimeAuthenticationService.Proof(new AgentRuntimeAuthentication.Scope("t","c","o","a","instance"),"install","host",1,"token-sha",1,1));
         when(live.lookup(scope,fence)).thenReturn(new SkillCapabilityLookup.View(SkillCapabilityLookup.State.AVAILABLE,"socket",fence,new SkillCapabilityLookup.Catalog("1",List.of(new SkillCapabilityLookup.RuntimeSkill("skill","1.0.0",pkg,null,null,SkillCapabilityLookup.Readiness.NOT_EXECUTABLE,null,null,null,"si",null,"INSTRUCTION",null,true,1L)))));
-        when(installed.withPreparedRead(eq(scope),any())).thenAnswer(i->i.<Supplier<?>>getArgument(1).get());
         when(identities.requireRegistrationIdentityInScope("t","c","o","a")).thenReturn(new AgentIdentityRegistryEntity().setCanonicalAgentId("a").setBindingId(1L));
         var state=new PositionSkillState(1,Map.of(),Map.of("p",new PositionSkillState.Position("p","P",1,"models:platform",true,List.of("skill"),1)),Map.of("a",new PositionSkillState.Appointment("a","p","a",1,true,1)),Map.of("i",new PositionSkillState.Installation("i","a",1,"skill",false,true,1,PositionSkillState.InstallState.INSTALLED,"digest","sha256:"+pkg,null,"install","host",null,"si")));
         when(positions.currentState(role)).thenReturn(state);

@@ -31,12 +31,11 @@ class ChatBootstrapTransactionBoundaryTest {
         var typed = mock(ChatTypedDeliberationService.class);
         var store = mock(ChatTypedDeliberationStore.class);
         when(typed.store()).thenReturn(store);
-        var packages = mock(ChatSkillPackagePreparationService.class);
+        var contexts = mock(ChatTypedDeliberationContextService.class);
         var service = new ChatTypedDiscussionAdmissionService(mutations, mock(ChatBountyBindingStore.class),
                 conversations, mock(JuyitingConversationScopeService.class), mock(ChatDeliberationService.class),
-                mock(ChatDeliberationDao.class), mock(ChatTypedDeliberationContextService.class), typed,
+                mock(ChatDeliberationDao.class), contexts, typed,
                 mock(ChatActionFinalService.class));
-        service.setPackagePreparation(packages);
         var proxyFactory = new ProxyFactory(service);
         proxyFactory.setProxyTargetClass(true);
         proxyFactory.addAdvice(new TransactionInterceptor(manager, new AnnotationTransactionAttributeSource()));
@@ -53,8 +52,8 @@ class ChatBootstrapTransactionBoundaryTest {
         var command = new ChatTypedDeliberationWire.DiscussionCommand("DISCUSSION", "task-1", 1L,
                 "Inspect the attached image", null, null, null, null, List.of(), "TASK_DEFAULT");
         proxy.prepareBootstrap(new SkillCapabilityLookup.Scope("0", "client", "owner", "agent-1"));
-        verify(packages).prepare(new SkillCapabilityLookup.Scope("0", "client", "owner", "agent-1"));
-        clearInvocations(packages);
+        verify(contexts).requireDiscussionRuntime(new SkillCapabilityLookup.Scope("0", "client", "owner", "agent-1"));
+        clearInvocations(contexts);
         new TransactionTemplate(manager).executeWithoutResult(status -> {
             assertTrue(TransactionSynchronizationManager.isActualTransactionActive());
             // Reproduces the old call: NOT_SUPPORTED hides the just-created conversation.
@@ -70,7 +69,7 @@ class ChatBootstrapTransactionBoundaryTest {
         });
         assertEquals(1, manager.rollbacks);
         assertEquals(0, manager.commits);
-        verifyNoInteractions(packages);
+        verifyNoInteractions(contexts);
         assertThrows(org.springframework.transaction.IllegalTransactionStateException.class,
                 () -> proxy.admitPreparedBootstrap("0", sender, "123", "original-key", command));
     }

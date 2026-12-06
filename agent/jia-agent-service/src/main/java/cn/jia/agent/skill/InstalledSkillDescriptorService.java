@@ -8,25 +8,22 @@ import cn.jia.agent.entity.skill.*;
 import cn.jia.economy.service.skill.*;
 import cn.jia.agent.mapper.skill.SkillInstallationMapper;
 import cn.jia.agent.mapper.skill.SkillCatalogMapper;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
 
-/** Read-only join; package IO outside transactions, no ownership/version CAS or economy writes.
- * Only immutable package bytes are cached by SkillPackages. Entitlement is read on EVERY request. */
+/** Reads installation metadata and live entitlements. Skill package I/O belongs to management. */
 @Service
 public final class InstalledSkillDescriptorService implements InstalledSkillDescriptorLookup {
     private final AgentIdentityService identities;
     private final SkillCatalogMapper market;
     private final SkillInstallationMapper app;
-    private final ObjectProvider<SkillPackages> packages;
     private final SkillTradeService trade;
     public InstalledSkillDescriptorService(AgentIdentityService identities, SkillCatalogMapper market,
-            SkillInstallationMapper app, ObjectProvider<SkillPackages> packages,SkillTradeService trade) {
+            SkillInstallationMapper app, SkillTradeService trade) {
         this.trade=trade;
         this.identities=Objects.requireNonNull(identities);this.market=Objects.requireNonNull(market);
-        this.app=Objects.requireNonNull(app);this.packages=Objects.requireNonNull(packages);
+        this.app=Objects.requireNonNull(app);
     }
     private SkillManagementService management;
     private cn.jia.agent.mapper.skill.SkillManagementMapper managed;
@@ -40,14 +37,6 @@ public final class InstalledSkillDescriptorService implements InstalledSkillDesc
     private SkillCostInfoSource costs;
     @org.springframework.beans.factory.annotation.Autowired
     public void setCostInfoSource(SkillCostInfoSource costs) {this.costs=Objects.requireNonNull(costs);}
-    @Override public <T> T withPreparedRead(SkillCapabilityLookup.Scope scope, java.util.function.Supplier<T> action) {
-        var store=packages.getIfUnique();
-        if(store==null) throw new SourceUnavailable();
-        return store.withPreparedDescriptions(() -> {
-            read(scope); // prepares metadata only; this snapshot is never reused as authorization
-            return action.get();
-        });
-    }
     @Override public Snapshot read(SkillCapabilityLookup.Scope scope) {
         Objects.requireNonNull(scope);
         try {
@@ -95,11 +84,6 @@ public final class InstalledSkillDescriptorService implements InstalledSkillDesc
             var reason=cn.jia.agent.common.AgentErrorConstants.AGENT_FORBIDDEN.equals(failure.getCode())
                     ? SourceUnavailable.Reason.FORBIDDEN : SourceUnavailable.Reason.UNAVAILABLE;
             throw new SourceUnavailable(reason,failure);
-        }
-        catch(SkillMarketplaceException failure) {
-            if ("SKILL_PACKAGE_PREPARE_IN_TRANSACTION".equals(failure.code()))
-                throw new SourceUnavailable(new ColdSkillDescriptions(scope, failure));
-            throw new SourceUnavailable(failure);
         }
         catch(RuntimeException failure) { throw new SourceUnavailable(failure); }
     }
@@ -157,13 +141,9 @@ public final class InstalledSkillDescriptorService implements InstalledSkillDesc
         if(binding==null||!s.agentId().equals(binding.getCanonicalAgentId())
                 || !valid(binding.getRuntimeInstallationId())||!valid(binding.getRuntimeHostId()))
             return unavailable(e,"SKILL_INSTALLATION_BINDING_INVALID");
-        var store=packages.getIfUnique(); if(store==null) throw new SourceUnavailable();
-        final SkillManifestCodec.Manifest manifest;
-        try { manifest=store.manifest(store.describe(v)); }
-        catch(SkillMarketplaceException invalid) { throw new SourceUnavailable(invalid); }
-        if(manifest==null) return unavailable(e,"SKILL_NOT_EXECUTABLE");
+        if(i.getInstalledManifestSha256()==null||i.getInstalledManifestJson()==null) return unavailable(e,"SKILL_NOT_EXECUTABLE");
         return new Descriptor(e.getSkillKey(),e.getSkillVersion(),e.getInstallationId(),
-                HexFormat.of().formatHex(v.getPackageSha256()),manifest.manifestSha256(),manifest.document().toString(),
+                HexFormat.of().formatHex(v.getPackageSha256()),i.getInstalledManifestSha256(),i.getInstalledManifestJson(),
                 binding.getRuntimeInstallationId(),binding.getRuntimeHostId(),null);
     }
     private static boolean exact(SkillCapabilityLookup.Scope s,String t,String c,String a) {

@@ -141,19 +141,26 @@ public class NativeTaskPreparationService implements NativeTaskPreparation,TaskI
     private cn.jia.agent.skill.SkillManagementService skillCatalog;
     @org.springframework.beans.factory.annotation.Autowired public void setSkillCatalog(cn.jia.agent.skill.SkillManagementService source){skillCatalog=Objects.requireNonNull(source);}
     private record Offered(Option option,Instruction pin) {}
+    private record Eligible(cn.jia.agent.skill.SkillManagementService.RecommendationSkill fact,Instruction pin) {}
     private List<Offered> offered(AgentTaskExecutionGrantService.Scope scope,String task,AgentExternalServicePolicyService.QuoteTarget t){
+        return eligible(scope,t,null).stream().map(e->{
+            String ref=hash(json.writeValueAsString(List.of("prepared-skill-option-v1",scope,task,t,e.fact().factDigest(),e.pin())));
+            return new Offered(new Option(ref,e.fact().title()),e.pin());
+        }).toList();
+    }
+    private List<Eligible> eligible(AgentTaskExecutionGrantService.Scope scope,AgentExternalServicePolicyService.QuoteTarget t,Instruction fixed){
         var runtime=new SkillCapabilityLookup.Scope(scope.tenantId(),scope.clientId(),t.provider(),t.agent());
-        var publicFacts=skillCatalog.citableSkillPurposes(scope.tenantId(),scope.clientId(),t.agent());
+        var publicFacts=skillCatalog.citableSkillPurposes(scope.tenantId(),scope.clientId(),t.agent()).stream()
+                .filter(f->f.available()&&"INSTRUCTION".equals(f.kind()))
+                .filter(f->fixed==null||fixed.installationId().equals(f.installationId())).toList();
         if(publicFacts.isEmpty())return List.of();
         var byId=installations.readCurrent(runtime).skills().stream().collect(java.util.stream.Collectors.groupingBy(InstalledSkillDescriptorLookup.Descriptor::installationId));
-        var options=new ArrayList<Offered>();
+        var options=new ArrayList<Eligible>();
         for(var fact:publicFacts){
-            var matches=byId.get(fact.installationId());if(matches==null||matches.size()!=1||!fact.available()||!"INSTRUCTION".equals(fact.kind()))continue;
+            var matches=byId.get(fact.installationId());if(matches==null||matches.size()!=1)continue;
             var d=matches.getFirst();if(!d.verifiedNative()||d.manifestSha256()!=null||d.domainApi()||!d.skillKey().equals(fact.skillKey())||!d.skillVersion().equals(fact.skillVersion()))continue;
             var pin=new Instruction(d.installationId(),d.skillKey(),d.skillVersion(),d.packageSha256(),d.instructionPolicy());
-            // Presentation ordinals and private installation identifiers are not wire selection keys.
-            String ref=hash(json.writeValueAsString(List.of("prepared-skill-option-v1",scope,task,t,fact.factDigest(),pin)));
-            options.add(new Offered(new Option(ref,fact.title()),pin));
+            if(fixed==null||fixed.equals(pin))options.add(new Eligible(fact,pin));
         }return List.copyOf(options);
     }
     public List<Option> skillOptions(AgentTaskExecutionGrantService.Scope scope,String task,String agent){
@@ -161,11 +168,8 @@ public class NativeTaskPreparationService implements NativeTaskPreparation,TaskI
         return offered(scope,task,targets.getFirst()).stream().map(Offered::option).toList();
     }
     public View chooseSkill(AgentTaskExecutionGrantService.Scope scope,String task,String agent,String version,SkillChoice choice,String principal,String key){
-        var targets=candidates.quoteTargets(scope,task,List.of(agent),false);
-        if(targets.size()!=1)throw new Missing();var t=targets.getFirst();
-        var runtime=new SkillCapabilityLookup.Scope(scope.tenantId(),scope.clientId(),t.provider(),t.agent());
-        return installations.withPreparedRead(runtime,()->selection(scope,task,agent,Objects.requireNonNull(version),null,
-                Objects.requireNonNull(principal),Objects.requireNonNull(key),Objects.requireNonNull(choice)));
+        return selection(scope,task,agent,Objects.requireNonNull(version),null,
+                Objects.requireNonNull(principal),Objects.requireNonNull(key),Objects.requireNonNull(choice));
     }
     private static Output output(Choice c){return switch(c){case LOCAL_ANSWER->new Output(Mode.ANSWER,List.of());case LOCAL_TEXT_FILE->new Output(Mode.ARTIFACTS,List.of("text/plain"));};}
     public View view(AgentTaskExecutionGrantService.Scope scope,String task,String agent){return selection(scope,task,agent,null,null,null,null,null);}
@@ -199,7 +203,7 @@ public class NativeTaskPreparationService implements NativeTaskPreparation,TaskI
         var req=requirements.readCurrentWithinLockedTask(scope,b.task(),root);
         if(req.requirementRevision()!=b.requirementRevision()||!req.sha256().equals(b.requirementSha())||!grants.snapshotTaskInputsWithinLockedTask(scope,b.task()).digest().equals(b.inputSha())
            ||!List.of(b.target()).equals(candidates.quoteTargets(scope,b.task(),List.of(b.target().agent()),true)))throw new IllegalStateException("Stale dispatch inputs or candidate");
-        if(intent.instruction()!=null&&offered(scope,b.task(),b.target()).stream().noneMatch(o->intent.instruction().equals(o.pin())))throw new Changed();
+        if(intent.instruction()!=null&&eligible(scope,b.target(),intent.instruction()).isEmpty())throw new Changed();
         var prior=find(b);if(prior!=null){if(!intent.equals(prior.intent()))throw new IllegalStateException("Different initial execution already fixed");return prior;}
         return insert(intent);
     });}

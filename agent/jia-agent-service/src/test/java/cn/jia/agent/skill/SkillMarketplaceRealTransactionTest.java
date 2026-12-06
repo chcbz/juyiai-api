@@ -373,14 +373,14 @@ public class SkillMarketplaceRealTransactionTest {
         assertEquals(0,app.successfulReceipts(ACTOR.tenantId(),ACTOR.clientId(),i.getInstallationId().toUpperCase(Locale.ROOT)));
         var identities=mock(AgentIdentityService.class);
         when(identities.requireCanonicalAgentIdInScope(ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT)).thenReturn(AGENT);
-        var descriptors=new InstalledSkillDescriptorService(identities,market,app,provider(new SkillPackages(packageRoot)),trade);
-        var descriptor=descriptors.read(new SkillCapabilityLookup.Scope(ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT)).skills().getFirst();
-        assertTrue(descriptor.verified()); assertEquals(success.get("manifestSha256"),descriptor.manifestSha256());
-        assertEquals("pdf-export",descriptor.skillKey());
         var tampered=new LinkedHashMap<>(success);tampered.put("manifestSha256","0".repeat(64));
         assertThrows(SkillMarketplaceException.class,()->results.accept(proof(),tampered));
         // New service/process with cold package cache still replays the immutable receipt after object retirement.
         java.nio.file.Files.delete(packageRoot.resolve(HexFormat.of().formatHex(SkillPackageStore.sha256(packageBytes))+".zip"));
+        var descriptors=new InstalledSkillDescriptorService(identities,market,app,trade);
+        var descriptor=descriptors.read(new SkillCapabilityLookup.Scope(ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT)).skills().getFirst();
+        assertTrue(descriptor.verified()); assertEquals(success.get("manifestSha256"),descriptor.manifestSha256());
+        assertEquals("pdf-export",descriptor.skillKey());
         var cold=new SkillInstallResultService(market,app,commandsForResults,service,versions,authentication,
                 provider(new SkillPackages(packageRoot)),transactionManagerForResults,trade);
         assertEquals(results.accept(proof(),success),cold.accept(proof(),success));

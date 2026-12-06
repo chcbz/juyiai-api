@@ -48,7 +48,6 @@ public class ChatDeliveryRevisionService {
     private final ChatConversationDao conversations;
     private final JuyitingConversationScopeService scopes;
     private final ChatTypedDeliberationContextService contexts;
-    private final ChatSkillPackagePreparationService packages;
     private final ChatDeliberationOutboxService outbox;
     private final ChatDispatchAuthorityService dispatchAuthority;
     private ChatFormalDeliveryRetentionService retention;
@@ -58,11 +57,11 @@ public class ChatDeliveryRevisionService {
             ObjectProvider<ChatDeliberationService> deliberation,ChatTaskDeliveryReviewStore operations,ChatTypedDeliberationStore typed,
             AgentTaskMutationTransaction tasks,AgentTaskFormalDeliveryReadService deliveries,AgentTaskFormalDeliveryDecisionService decisions,
             ChatBountyBindingStore bindings,ChatConversationDao conversations,JuyitingConversationScopeService scopes,
-            ChatTypedDeliberationContextService contexts,ChatSkillPackagePreparationService packages,ChatDeliberationOutboxService outbox,
+            ChatTypedDeliberationContextService contexts,ChatDeliberationOutboxService outbox,
             ChatDispatchAuthorityService dispatchAuthority) {
         this.dao=dao;this.finals=finals;this.deliberation=deliberation;this.operations=operations;this.typed=typed;this.tasks=tasks;
         this.deliveries=deliveries;this.decisions=decisions;this.bindings=bindings;this.conversations=conversations;this.scopes=scopes;
-        this.contexts=contexts;this.packages=packages;this.outbox=outbox;this.dispatchAuthority=dispatchAuthority;
+        this.contexts=contexts;this.outbox=outbox;this.dispatchAuthority=dispatchAuthority;
     }
     public static String eventId(ChatTypedDeliberationStore.Outcome row) {
         return "review_"+ChatDeliveryReviewContract.sha(ChatDeliveryReviewContract.json(List.of("hall-message-review-event-v1",
@@ -104,9 +103,6 @@ public class ChatDeliveryRevisionService {
             });
             if(settled)return null;
             var executor=revisionExecutor(bound);
-            // Cold package I/O is strictly outside every task/Chat/outbox lock. The saved
-            // dispatch grant supplies B's identity; A still owns the task and its documents.
-            packages.prepare(new cn.jia.agent.service.SkillCapabilityLookup.Scope(s.tenantId(),s.clientId(),executor.executorOwner(),target));
             if(retention==null)throw new IllegalStateException("Revision source service unavailable");
             var formalSources=retention.prepareRevisionSources(bound);
             return tasks.executeWithLockedTaskRootInOwnerScope(s.tenantId(),s.clientId(),s.ownerJiacn(),row.taskId(),root->{

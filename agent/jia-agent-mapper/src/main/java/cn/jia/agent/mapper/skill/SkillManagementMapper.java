@@ -117,6 +117,9 @@ public interface SkillManagementMapper {
     List<SkillChangeEntity> changes(@Param("tenantId") String t,@Param("clientId") String c,@Param("agentId") String a);
     @Select("SELECT * FROM agent_skill_change_command WHERE "+S+" AND change_id=#{changeId} ORDER BY command_id")
     List<SkillChangeCommandEntity> commands(@Param("tenantId") String t,@Param("clientId") String c,@Param("changeId") String a);
+    // Qualification consumes only finished installation evidence, not commands or transport payloads.
+    @Select("SELECT state,evidence_json FROM agent_skill_change_command WHERE "+S+" AND change_id=#{changeId} AND state='RESULT' AND evidence_json IS NOT NULL ORDER BY command_id")
+    List<SkillChangeCommandEntity> resultEvidence(@Param("tenantId") String t,@Param("clientId") String c,@Param("changeId") String a);
     @Update("UPDATE agent_skill_change_command SET state=#{state},prepared_sha256=#{preparedSha256},evidence_json=#{evidenceJson} WHERE "+S+" AND command_id=#{commandId}")
     int saveCommand(SkillChangeCommandEntity command);
     @Select("SELECT policy FROM agent_skill_upgrade_policy WHERE "+S+" AND source_product_version_id=#{source} AND target_product_version_id=#{target} FOR UPDATE")

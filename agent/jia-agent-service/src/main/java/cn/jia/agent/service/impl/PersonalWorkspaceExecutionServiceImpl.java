@@ -642,8 +642,7 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
                     java.util.function.Supplier<ConversationCommandView> view=()->withConversationRoot(
                             taskScope,candidate.getExecutionId(),candidate.getRunId(),false,
                             execution -> commandView(taskScope,candidate,execution));
-                    boolean needsSkills=Objects.equals(6,candidate.getExecutionProtocolVersion()) && !nativeSelections(skillMap(skillRow(skillOwner(taskScope),candidate.getExecutionId(),false).getSnapshotJson())).isEmpty();
-                    result.add(needsSkills?withPreparedSkillCatalog(skillOwner(taskScope),scope.agentId(),view):view.get());
+                    result.add(view.get());
                 } catch (Failure stale) {
                     if (stale.getReason()!=Reason.NOT_FOUND && stale.getReason()!=Reason.GRANT_REVOKED
                             && stale.getReason()!=Reason.TASK_CONFLICT) throw stale;
@@ -1388,12 +1387,6 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
         if(!skillExecutions.compareAndSet(row,version,expectedPhase))throw failure(Reason.TASK_CONFLICT);
         row.setVersion(Math.addExact(version,1));
     }
-    private <T> T withPreparedSkillCatalog(OwnerScope scope,String agent,java.util.function.Supplier<T> action) {
-        if(installedSkills==null)throw failure(Reason.CAPABILITY_UNAVAILABLE);
-        var executor=assigneeAuthority.resolveForAssignment(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),agent);
-        return installedSkills.withPreparedRead(new cn.jia.agent.service.SkillCapabilityLookup.Scope(
-                scope.tenantId(),scope.clientId(),executor.ownerJiacn(),agent),action);
-    }
     private static boolean resultProtocol(PersonalWorkspaceExecutionEntity row) {
         return Objects.equals(4,row.getExecutionProtocolVersion()) || Objects.equals(5,row.getExecutionProtocolVersion()) || Objects.equals(6,row.getExecutionProtocolVersion());
     }
@@ -1625,8 +1618,7 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
         var runtimeScope=new cn.jia.agent.service.SkillCapabilityLookup.Scope(scope.tenantId(),scope.clientId(),executor.ownerJiacn(),command.targetAgentId());
         // Stable order avoids opposite lock order for concurrent multi-package admissions.
         var ordered=selections.stream().sorted(Comparator.comparing((Map<String,Object> i)->skillString(skillObject(i.get("skill")),"key")).thenComparing(i->skillString(skillObject(i.get("skill")),"installationId"))).toList();
-        return withPreparedSkillCatalog(scope,command.targetAgentId(),
-                ()->admitNativeSkills(runtimeScope,ordered,0,accept));
+        return admitNativeSkills(runtimeScope,ordered,0,accept);
     }
     private <T> T admitNativeSkills(cn.jia.agent.service.SkillCapabilityLookup.Scope scope,List<Map<String,Object>> selections,int index,java.util.function.Supplier<T> accept) {
         if(index==selections.size())return accept.get();
@@ -1777,14 +1769,7 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
         requireSkillEnabled();nativeAuthentication(scope);id(effectId,"effectId",100);
         if(command==null||!sha(command.effectDigest()))throw failure(Reason.BAD_REQUEST);
         if(command.providerBindingRevision()!=null)throw failure(Reason.CAPABILITY_UNAVAILABLE);
-        // A cold process must prepare bytes outside the native/task transaction. Replays skip
-        // preparation and keep the durable effect receipt independent of package retention.
-        var observedExecution=runtimeExecution(scope,executionId,runId,false);
-        if(!Objects.equals(6,observedExecution.getExecutionProtocolVersion()))throw failure(Reason.NOT_FOUND);
-        var observedSkill=skillRow(skillOwner(scope),observedExecution.getExecutionId(),false);
-        requireSkillSnapshot(observedSkill,command.executionId(),command.snapshotDigest());
-        boolean needsSkills=!nativeSelections(skillMap(observedSkill.getSnapshotJson())).isEmpty()&&!skillMap(observedSkill.getEffectsJson()).containsKey(effectId);
-        java.util.function.Supplier<cn.jia.agent.service.SkillExecutionService.EffectReceipt> operation=()->nativeMutation(scope,()->withConversationRoot(scope,executionId,runId,true,execution->{
+        return nativeMutation(scope,()->withConversationRoot(scope,executionId,runId,true,execution->{
             requireConversationFence(scope,execution,command.fence(),false);if(!Objects.equals(6,execution.getExecutionProtocolVersion()))throw failure(Reason.NOT_FOUND);
             var skill=skillRow(skillOwner(scope),execution.getExecutionId(),true);requireSkillSnapshot(skill,command.executionId(),command.snapshotDigest());
             var snapshot=skillMap(skill.getSnapshotJson());
@@ -1805,7 +1790,6 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
             String phase=skill.getPhase();long version=skill.getVersion();skill.setEffectsJson(skillJson(effects)).setPhase("WAITING_PROVIDER");skillCas(skill,phase,version);
             return skillEffectReceipt(effect,"NEW");
         }));
-        return needsSkills?withPreparedSkillCatalog(skillOwner(scope),scope.agentId(),operation):operation.get();
     }
     private static void requireSkillEffect(Map<String,Object> effect,String digest,String revision) {
         if(!same(skillString(effect,"effectDigest"),digest)||!Objects.equals(effect.get("bindingRevision"),revision))throw failure(Reason.TASK_CONFLICT);

@@ -120,7 +120,7 @@ public final class SkillInstallResultService {
                         && "PENDING_INSTALLATION".equals(entitlement.getStatus()),409,"SKILL_STATE_CONFLICT");
                 String transactionId=skills.settle(actor,order,binding,success,now);
                 if(success) {
-                    one(market.markInstallationSucceeded(tenant,client,registeredAgent,installId,i.getCommandId(),i.getAttempt(),i.getFencingToken(),i.getDeliveryEpoch(),i.getVersion(),i.getPackageSha256(),installedAt));
+                    one(market.markInstallationSucceeded(tenant,client,registeredAgent,installId,i.getCommandId(),i.getAttempt(),i.getFencingToken(),i.getDeliveryEpoch(),i.getVersion(),i.getPackageSha256(),installedAt,expectedManifest==null?null:expectedManifest.manifestSha256(),expectedManifest==null?null:expectedManifest.document().toString()));
                     one(market.markEntitlementActive(tenant,client,registeredAgent,entitlement.getEntitlementId(),installId,entitlement.getVersion(),installedAt));
                     one(trade.markOrderActive(tenant,client,order.getOrderId(),order.getVersion(),transactionId,now));
                 } else {

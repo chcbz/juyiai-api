@@ -670,7 +670,7 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         String old=text(object(first.get("target")),"skillInstallationId");
         var identities=mock(AgentIdentityService.class);
         when(identities.requireCanonicalAgentIdInScope("0",ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT)).thenReturn(AGENT);
-        var descriptors=new InstalledSkillDescriptorService(identities,market,app,provider(packages),trade);
+        var descriptors=new InstalledSkillDescriptorService(identities,market,app,trade);
         descriptors.setManagement(service,db);
         assertEquals(List.of(old),descriptors.readCurrent(scope()).skills().stream().map(InstalledSkillDescriptorLookup.Descriptor::installationId).toList());
         var frozen=service.admit(scope(),"pdf-export",old,()->service.taskBinding("0",ACTOR.clientId(),"exec-old","grant-old",1,AGENT,old));

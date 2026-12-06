@@ -42,9 +42,6 @@ public class ChatTypedDiscussionAdmissionService {
     private final ChatTypedDeliberationContextService contexts;
     private final ChatTypedDeliberationService typed;
     private final ChatActionFinalService finals;
-    private ChatSkillPackagePreparationService packagePreparation;
-    @org.springframework.beans.factory.annotation.Autowired
-    public void setPackagePreparation(ChatSkillPackagePreparationService value) { packagePreparation=Objects.requireNonNull(value); }
     private cn.jia.agent.service.AgentTaskExecutionGrantService skillGrants;
     @org.springframework.beans.factory.annotation.Autowired
     public void setSkillGrants(cn.jia.agent.service.AgentTaskExecutionGrantService value){skillGrants=Objects.requireNonNull(value);}
@@ -67,13 +64,11 @@ public class ChatTypedDiscussionAdmissionService {
         return admitInternal(tenantId, sender, conversationId, idempotencyKey, command, true);
     }
 
-    /** Internal relay preflight only: immutable packages, before task/Chat row locks. */
+    /** Internal relay preflight only: runtime readiness, before task/Chat row locks. */
     public void prepareBootstrap(cn.jia.agent.service.SkillCapabilityLookup.Scope scope) {
         if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
-            throw persistence("Bootstrap package preparation requires no active transaction");
-        if (packagePreparation == null) throw persistence("Skill package preparation is unavailable");
+            throw persistence("Bootstrap readiness check requires no active transaction");
         contexts.requireDiscussionRuntime(scope);
-        packagePreparation.prepare(scope);
     }
 
     /** Keep the new conversation and initial turn in the bootstrap transaction. */
@@ -87,12 +82,11 @@ public class ChatTypedDiscussionAdmissionService {
 
     private ChatTypedDeliberationWire.Accepted admitInternal(String tenantId, ServerResolvedSender sender,
             String conversationId, String idempotencyKey, ChatTypedDeliberationWire.DiscussionCommand command,
-            boolean preparePackages) {
+            boolean checkRuntime) {
         if(!"0".equals(tenantId)||sender==null||!ServerResolvedSender.USER_TYPE.equals(sender.type())
                 ||!exact(sender.jiacn(),50)||!exact(sender.clientId(),50)||!exact(conversationId,100)
                 ||!exact(idempotencyKey,100)||command==null)throw invalid();
         String owner=sender.jiacn(),client=sender.clientId();
-        // A cold package store may perform I/O only here, before root/Chat locks and money/execution work.
         // This is merely a locator read. Every owner/assignment/ACL/key fact is rechecked under the root below.
         var locator=conversations.findScopedById(owner,client,conversationId);
         if(locator==null||locator.getDeletedAt()!=null||locator.getLifecycleGeneration()==null||locator.getLifecycleGeneration()<1
@@ -101,15 +95,13 @@ public class ChatTypedDiscussionAdmissionService {
         var locatorScope=new ChatTypedDeliberationStore.Scope(tenantId,owner,client,conversationId,locator.getLifecycleGeneration());
         var known=typed.store().findAdmissionByKey(locatorScope,idempotencyKey,false);
         boolean preparationSkipped = false;
-        if(known==null && preparePackages) {
+        if(known==null && checkRuntime) {
             var targets=scopes.parsePersistedTargetAgentIds(locator.getTargetAgentIds());if(targets.size()!=1)throw unavailable();
-            if(packagePreparation==null)throw persistence("Skill package preparation is unavailable");
             var executor=dispatchAuthority.admissionTarget(tenantId,owner,client,command.taskId(),targets.getFirst());
             var runtimeScope = new cn.jia.agent.service.SkillCapabilityLookup.Scope(tenantId,client,executor.ownerJiacn(),targets.getFirst());
-            // Skip cold package I/O, but do not reject here: a concurrent same-key
+            // Do not reject here: a concurrent same-key
             // admission must still return its original receipt under the task lock.
-            if (contexts.discussionRuntimeReady(runtimeScope)) packagePreparation.prepare(runtimeScope);
-            else preparationSkipped = true;
+            preparationSkipped = !contexts.discussionRuntimeReady(runtimeScope);
         }
         final boolean unavailableAtPreparation = preparationSkipped;
         return taskMutations.executeWithLockedTaskRootInOwnerScope(tenantId,client,owner,command.taskId(),root->{
@@ -137,8 +129,8 @@ public class ChatTypedDiscussionAdmissionService {
                 if(!bodyDigest.equals(prior.bodyDigest()))throw conflict("Idempotency key body changed");
                 return receipt(prior,true);
             }
-            // Preserve concurrent replay, but never enter cold package work under the lock
-            // if readiness changed after the preflight. A later explicit retry can prepare.
+            // Preserve concurrent replay, but do not admit new work
+            // if readiness changed after the preflight. A later explicit retry can check again.
             if (unavailableAtPreparation) throw new ChatTypedDeliberationContextService.RuntimeNotReadyException();
             Parent parent=parent(storeScope,command);
             var deliveryBasis=deliveryParent(storeScope,command,parent);

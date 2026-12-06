@@ -6,7 +6,6 @@ import cn.jia.economy.service.skill.*;
 import cn.jia.economy.mapper.*;
 import cn.jia.agent.mapper.skill.*;
 import org.junit.jupiter.api.*;
-import org.springframework.beans.factory.ObjectProvider;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -18,8 +17,7 @@ class InstalledSkillDescriptorServiceTest {
     private final AgentIdentityService identities=mock(AgentIdentityService.class);
     private final SkillCatalogMapper market=mock(SkillCatalogMapper.class);
     private final SkillInstallationMapper app=mock(SkillInstallationMapper.class);
-    @SuppressWarnings("unchecked") private final ObjectProvider<SkillPackages> packages=mock(ObjectProvider.class);
-    private final InstalledSkillDescriptorService service=new InstalledSkillDescriptorService(identities,market,app,packages,trade);
+    private final InstalledSkillDescriptorService service=new InstalledSkillDescriptorService(identities,market,app,trade);
     private SkillEntitlementEntity e;
     private SkillInstallationEntity i;
     private SkillOrder o;
@@ -74,30 +72,28 @@ class InstalledSkillDescriptorServiceTest {
         when(market.selectInstallationTitles("0","client","agent")).thenReturn(List.of(
                 Map.of("installation_id","ins","name","文档处理")));
         assertEquals(Map.of("ins","文档处理"),service.displayTitles(scope));
-        verifyNoInteractions(app,packages);
+        verifyNoInteractions(app);
     }
     private InstalledSkillDescriptorLookup.Descriptor read() { return service.read(scope).skills().getFirst(); }
     @Test void pendingIsUnavailableAndDoesNotReadPackagesOrFinancialServices() {
         e.setStatus("PENDING_INSTALLATION");assertEquals("SKILL_NOT_INSTALLED",read().reasonCode());
-        verifyNoInteractions(packages,app);
+        verifyNoInteractions(app);
     }
     @Test void activeWithoutSuccessfulReceiptCannotBecomeExecutable() {
         when(app.successfulReceipts("0","client","ins")).thenReturn(0L);
-        assertEquals("SKILL_INSTALLATION_RECEIPT_MISSING",read().reasonCode()); verifyNoInteractions(packages);
+        assertEquals("SKILL_INSTALLATION_RECEIPT_MISSING",read().reasonCode());
     }
     @Test void approvalPermissionAndInstallationMustAllMatch() {
         o.setPermissionGrantVersion(2L);assertEquals("SKILL_INSTALLATION_EVIDENCE_INVALID",read().reasonCode());
         o.setPermissionGrantVersion(1L);i.setPackageSize(101L);assertFalse(read().verified());
-        i.setPackageSize(100L);v.setSkillKey("other");assertFalse(read().verified());verifyNoInteractions(packages);
+        i.setPackageSize(100L);v.setSkillKey("other");assertFalse(read().verified());
     }
     @Test void activationMustReferToSameSuccessfulInstallationEpoch() {
         i.setInstalledAt(2L);assertEquals("SKILL_INSTALLATION_EVIDENCE_INVALID",read().reasonCode());
-        i.setInstalledAt(1L);e.setActivatedAt(null);assertFalse(read().verified());verifyNoInteractions(packages);
+        i.setInstalledAt(1L);e.setActivatedAt(null);assertFalse(read().verified());
     }
     @Test void multipleVerifiedDescriptorsUseOnlyOneFinalEntitlementRead() {
-        var store=mock(SkillPackages.class);when(packages.getIfUnique()).thenReturn(store);
-        var node=new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode();node.put("runner","native-model");
-        when(store.manifest(org.mockito.ArgumentMatchers.<SkillPackages.Description>any())).thenReturn(new SkillManifestCodec.Manifest(node,"a".repeat(64)));
+        i.setInstalledManifestSha256("a".repeat(64)).setInstalledManifestJson("{\"runner\":\"native-model\"}");
         var second=new SkillEntitlementEntity().setTenantId("0").setClientId("client").setTargetAgentId("agent")
                 .setSkillKey("text-file").setSkillVersion("1.0.0").setEntitlementId("ent-2").setInstallationId("ins")
                 .setOrderId("ord").setProductVersionId("pv").setStatus("ACTIVE").setPermissionGrantVersion(1L)
@@ -108,16 +104,15 @@ class InstalledSkillDescriptorServiceTest {
     }
     @Test void caseVariantScopeRowsCannotMatch() {
         e.setClientId("Client");assertThrows(InstalledSkillDescriptorLookup.SourceUnavailable.class,()->read());
-        verifyNoInteractions(app,packages);
+        verifyNoInteractions(app);
     }
     @Test void anotherRuntimeHostOrAgentBindingCannotCreateDescriptor() {
         var binding=new SkillDeliveryBindingEntity();binding.setCanonicalAgentId("foreign");
         binding.setRuntimeInstallationId("runtime-install");binding.setRuntimeHostId("host");
         when(app.deliveryBinding(anyString(),anyString(),anyString())).thenReturn(binding);
-        assertEquals("SKILL_INSTALLATION_BINDING_INVALID",read().reasonCode());verifyNoInteractions(packages);
+        assertEquals("SKILL_INSTALLATION_BINDING_INVALID",read().reasonCode());
     }
     @Test void ordinaryPackageIsNotExecutable() {
-        var store=mock(SkillPackages.class);when(packages.getIfUnique()).thenReturn(store);
         assertEquals("SKILL_NOT_EXECUTABLE",read().reasonCode());
     }
     @Test void approvalSourceFailureIsNotEmptyCatalogSuccess() {
@@ -126,9 +121,7 @@ class InstalledSkillDescriptorServiceTest {
         assertEquals("SKILL_DESCRIPTOR_SOURCE_UNAVAILABLE",failure.getMessage());
     }
     @Test void revokedDuringPreparationDoesNotReusePreviouslyActiveSnapshot() {
-        var store=mock(SkillPackages.class);when(packages.getIfUnique()).thenReturn(store);
-        var node=new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode();node.put("runner","native-model");
-        when(store.manifest(org.mockito.ArgumentMatchers.<SkillPackages.Description>any())).thenReturn(new SkillManifestCodec.Manifest(node,"a".repeat(64)));
+        i.setInstalledManifestSha256("a".repeat(64)).setInstalledManifestJson("{\"runner\":\"native-model\"}");
         when(market.selectEntitlementsByAgent("0","client","agent")).thenReturn(List.of(e),List.of());
         assertEquals("SKILL_INSTALLATION_CHANGED",read().reasonCode());
     }
@@ -142,27 +135,14 @@ class InstalledSkillDescriptorServiceTest {
         when(identities.requireCanonicalAgentIdInScope("0","client","owner","agent")).thenThrow(denied);
         var rejected=assertThrows(InstalledSkillDescriptorLookup.SourceUnavailable.class,()->service.read(scope));
         assertEquals(InstalledSkillDescriptorLookup.SourceUnavailable.Reason.FORBIDDEN,rejected.reason());
-        assertSame(denied,rejected.getCause());verifyNoInteractions(market,app,packages);
+        assertSame(denied,rejected.getCause());verifyNoInteractions(market,app);
     }
     @Test void databaseFailureIsNotMisclassifiedAsAuthorizationRejection() {
         var failure=new org.springframework.dao.DataAccessResourceFailureException("unavailable");
         when(identities.requireCanonicalAgentIdInScope("0","client","owner","agent")).thenThrow(failure);
         var unavailable=assertThrows(InstalledSkillDescriptorLookup.SourceUnavailable.class,()->service.read(scope));
         assertEquals(InstalledSkillDescriptorLookup.SourceUnavailable.Reason.UNAVAILABLE,unavailable.reason());
-        assertSame(failure,unavailable.getCause());verifyNoInteractions(market,app,packages);
-    }
-    @Test void preparedMetadataScopeStillRechecksRevokedInstallation() {
-        var store=mock(SkillPackages.class);when(packages.getIfUnique()).thenReturn(store);
-        when(store.withPreparedDescriptions(any())).thenAnswer(call->((java.util.function.Supplier<?>)call.getArgument(0)).get());
-        var node=new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode();node.put("runner","native-model");
-        when(store.manifest(org.mockito.ArgumentMatchers.<SkillPackages.Description>any())).thenReturn(new SkillManifestCodec.Manifest(node,"a".repeat(64)));
-        service.withPreparedRead(scope,()->{
-            e.setStatus("REVOKED");
-            assertFalse(service.read(scope).skills().getFirst().verifiedNative());
-            return null;
-        });
-        // First read plus its post-IO entitlement recheck, then fresh revoked facts in action.
-        verify(market,times(3)).selectEntitlementsByAgent("0","client","agent");
+        assertSame(failure,unavailable.getCause());verifyNoInteractions(market,app);
     }
 
 }

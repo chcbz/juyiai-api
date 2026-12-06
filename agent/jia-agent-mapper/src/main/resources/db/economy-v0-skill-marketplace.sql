@@ -165,6 +165,8 @@ CREATE TABLE IF NOT EXISTS agent_skill_installation (
     skill_version        VARCHAR(64) NOT NULL,
     package_size         BIGINT NOT NULL,
     package_sha256       BINARY(32) NOT NULL,
+    installed_manifest_sha256 CHAR(64) DEFAULT NULL,
+    installed_manifest_json LONGTEXT DEFAULT NULL,
     download_path        VARCHAR(300) NOT NULL,
     status               VARCHAR(16) NOT NULL DEFAULT 'REQUESTED',
     failure_code         VARCHAR(64) DEFAULT NULL,

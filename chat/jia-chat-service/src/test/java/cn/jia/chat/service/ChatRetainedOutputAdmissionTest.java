@@ -30,7 +30,6 @@ class ChatRetainedOutputAdmissionTest {
     final ChatTypedDeliberationStore store = mock(ChatTypedDeliberationStore.class);
     final ChatActionFinalService finals = mock(ChatActionFinalService.class);
     final ChatDispatchAuthorityService authority = mock(ChatDispatchAuthorityService.class);
-    final ChatSkillPackagePreparationService packages = mock(ChatSkillPackagePreparationService.class);
     final AgentTaskExecutionGrantService grants = mock(AgentTaskExecutionGrantService.class);
     final ChatTypedDiscussionAdmissionService service = new ChatTypedDiscussionAdmissionService(
             mutations, bindings, conversations, scopes, deliberation, events, contexts, typed, finals);
@@ -46,7 +45,7 @@ class ChatRetainedOutputAdmissionTest {
             "producerRequestId", "execute", "producerStepId", "step", "producerOutputId", "red"))));
 
     ChatRetainedOutputAdmissionTest() {
-        service.setDispatchAuthority(authority); service.setPackagePreparation(packages); service.setSkillGrants(grants);
+        service.setDispatchAuthority(authority); service.setSkillGrants(grants);
         when(contexts.discussionRuntimeReady(any())).thenReturn(true);
         when(typed.store()).thenReturn(store);
         var c = new ChatConversationEntity().setId(42L).setJiacn("owner").setConversationType("juyiting")
@@ -113,20 +112,20 @@ class ChatRetainedOutputAdmissionTest {
         assertEquals(List.of(Map.of("outcomeId", "outcome", "finalDigest", "b".repeat(64), "outputSource", output, "sourceRefId", "source-red")),
                 facts.getValue().get("retainedOutputSources"));
         when(store.findAdmissionByKey(eq(scope), eq("key"), anyBoolean())).thenReturn(saved.getValue());
-        clearInvocations(contexts, finals, deliberation, packages, grants);
+        clearInvocations(contexts, finals, deliberation, grants);
         assertTrue(service.admit("0", sender, "42", "key", command).replay());
-        verifyNoInteractions(contexts, finals, deliberation, packages, grants);
+        verifyNoInteractions(contexts, finals, deliberation, grants);
     }
 
     @Test void readinessChangeAfterPreflightDoesNotPerformColdWorkOrAdmit() {
         when(contexts.discussionRuntimeReady(any())).thenReturn(false, true);
         assertThrows(ChatTypedDeliberationContextService.RuntimeNotReadyException.class,
                 () -> service.admit("0", sender, "42", "key", command));
-        verifyNoInteractions(packages, grants, deliberation, finals);
+        verifyNoInteractions(grants, deliberation, finals);
         verify(contexts, never()).resolve(any(), any(), any(), anyList());
         verify(store, never()).insertAdmission(any());
         assertFalse(service.admit("0", sender, "42", "key", command).replay());
-        verify(packages).prepare(any());
+        verify(contexts,times(2)).discussionRuntimeReady(any());
     }
 
     @Test void concurrentReceiptWinsEvenWhenPreflightToolsAreUnavailable() {
@@ -136,9 +135,9 @@ class ChatRetainedOutputAdmissionTest {
         when(store.findAdmissionByKey(scope, "key", false)).thenReturn(null);
         when(store.findAdmissionByKey(scope, "key", true)).thenReturn(saved.getValue());
         when(contexts.discussionRuntimeReady(any())).thenReturn(false);
-        clearInvocations(packages, grants, deliberation, finals);
+        clearInvocations(grants, deliberation, finals);
         assertTrue(service.admit("0", sender, "42", "key", command).replay());
-        verifyNoInteractions(packages, grants, deliberation, finals);
+        verifyNoInteractions(grants, deliberation, finals);
     }
 
     @Test void unavailableOutputDoesNotPersistAdmissionOrDispatch() {
