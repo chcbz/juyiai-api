@@ -16,6 +16,14 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class ExecutionQuickToolsTest {
+    @Test void orderMaterialsRequireCanonicalVersionedReferencesOnly(){
+        var item=Map.of("fileId","f1","version","3");
+        var refs=PublishedToolOrdersController.attachments(Map.of("attachments",List.of(item)));
+        assertEquals(List.of(new AgentTaskCreationOperationService.InputReference("f1",3,"INPUT")),refs);
+        assertTrue(PublishedToolOrdersController.attachments(Map.of()).isEmpty());
+        for(var invalid:List.of(List.of(item,item),List.of(Map.of("fileId","f1","version","03")),List.of(Map.of("fileId","f1","version","2147483648")),List.of(Map.of("fileId","f1","version","1","owner","other"))))
+            assertThrows(PositionSkillException.class,()->PublishedToolOrdersController.attachments(Map.of("attachments",invalid)));
+    }
     @Test void authorCodeBundleRequiresThreeLocalFilesAndRetainsSource() {
         var sources=new HashMap<String,Object>(Map.of("index.html","<output>你好</output>","style.css","","main.js","console.log(42)"));
         var doc=Map.of("title","测试","description","测试","operation","code","files",sources);

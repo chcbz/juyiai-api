@@ -32,16 +32,17 @@ public class PublishedToolOrders {
     static String draftSha(String code,long revision,String document){return digest(List.of("tool-draft-v1",code,revision,document));}
     @Transactional(rollbackFor=Exception.class)
     public Receipt confirm(Actor actor,String code,String key,String expected,String text){
-        return confirm(actor,code,key,expected,text,false);
+        return place(actor,code,key,expected,text,false,List.of());
     }
     @Transactional(rollbackFor=Exception.class)
     public Receipt tryDraft(Actor actor,String code,String key,String expected,String text){
-        return confirm(actor,code,key,expected,text,true);
+        return place(actor,code,key,expected,text,true,List.of());
     }
-    private Receipt confirm(Actor actor,String code,String key,String expected,String text,boolean draft){
+    @Transactional(rollbackFor=Exception.class)
+    public Receipt place(Actor actor,String code,String key,String expected,String text,boolean draft,List<AgentTaskCreationOperationService.InputReference> attachments){
         require(code!=null && code.matches("t_[A-Za-z0-9_-]{22}") && key!=null && key.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}") && expected!=null && expected.matches("[0-9a-f]{64}") && text!=null && !text.isBlank() && text.length()<=4000,400,"INVALID_TOOL_CONFIRMATION");
         var operation=digest(List.of(draft?"tool-draft-order-v1":"tool-order-v1",actor.tenantId(),actor.clientId(),actor.ownerJiacn(),actor.actorId(),code,key));
-        var request=digest(List.of(expected,text));
+        var request=attachments.isEmpty()?digest(List.of(expected,text)):digest(List.of(expected,text,attachments.stream().map(a->List.of(a.fileId(),a.version())).toList()));
         db.update("INSERT INTO agent_quick_tool_order(operation_sha,request_sha,tenant_id,client_id,owner_jiacn,payer,code,publication_sha) VALUES(?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE operation_sha=operation_sha",operation,request,actor.tenantId(),actor.clientId(),actor.ownerJiacn(),actor.actorId(),code,expected);
         var row=db.queryForMap("SELECT request_sha,task_id,price_wen FROM agent_quick_tool_order WHERE operation_sha=? FOR UPDATE",operation);
         require(request.equals(row.get("request_sha")),409,"TOOL_CONFIRMATION_CHANGED");
@@ -61,7 +62,7 @@ public class PublishedToolOrders {
             pub=json.readValue(snapshot,Publication.class);
         }
         var scope=new AgentTaskCreationOperationService.Scope(actor.tenantId(),actor.clientId(),actor.ownerJiacn());
-        var cmd=new AgentTaskCreationOperationService.CreateCommand(2,pub.title(),true,pub.delivery()+"\n\n"+text,false,null,false,null,List.of());
+        var cmd=new AgentTaskCreationOperationService.CreateCommand(2,pub.title(),true,pub.delivery()+"\n\n"+text,false,null,false,null,attachments);
         var task=creation.create(scope,"tool-"+operation,cmd);require(!task.replay(),409,"MISSING_ORIGINAL_TOOL_RECEIPT");
         String taskId=task.receipt().taskId();assignment.assign(actor,taskId,"tool-"+operation,new PublishedToolAssignment.Terms(expected,pub.agentId(),pub.instruction(),pub.mime(),pub.priceWen()));
         require(db.update("UPDATE agent_quick_tool_order SET task_id=?,price_wen=? WHERE operation_sha=? AND task_id IS NULL",taskId,pub.priceWen(),operation)==1,409,"TOOL_ORDER_CHANGED");

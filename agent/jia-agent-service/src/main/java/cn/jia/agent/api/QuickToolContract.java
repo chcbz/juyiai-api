@@ -18,7 +18,7 @@ final class QuickToolContract {
             "task", Map.of("mode", taskOrders?"fixedTask":"draftOnly", "inputs", List.of("text"), "outputs", OUTPUT,
                 "required", List.of("agentId", "skillKey", "inputLabel", "delivery", "output", "priceWen")),
             "wechat", Map.of("fileDownload", "hostBridgeOnly", "downloadMaxBytes", 8*1024*1024,
-                "saveToAlbum", false, "pickChatFile", false, "pickExistingMaterial", false,
+                "saveToAlbum", false, "pickChatFile", taskOrders, "pickExistingMaterial", taskOrders, "selection", "codeTaskHostConfirmationOnly",
                 "return", "sameToolAndOwnedTaskReadOnly"));
     }
     static String document(Object value){
