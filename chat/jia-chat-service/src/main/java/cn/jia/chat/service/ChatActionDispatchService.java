@@ -21,7 +21,6 @@ import java.util.Objects;
 public class ChatActionDispatchService {
     /** Existing execution adapter must persist its own stable child under the caller's transaction. */
     public interface Executor {
-        default void prepare(ChatActionFinalService.BoundAction action) { }
         String admit(ChatActionFinalService.BoundAction action);
     }
 
@@ -70,9 +69,6 @@ public class ChatActionDispatchService {
         if (reviewContexts != null) reviewContexts.requireActionAllowed(initial);
         var executor=executors.getIfUnique();
         if(executor==null)throw new IllegalStateException("Skill execution adapter is unavailable");
-        // No root/conversation/outbox lock across immutable package I/O. Replay skips preparation entirely.
-        if(typed.findAdmissionByKey(scope,ChatActionFinalValidator.actionEventId(initial.validated()),false)==null)
-            executor.prepare(initial);
         tasks.executeWithLockedTaskRootInOwnerScope(scope.tenantId(), scope.clientId(), scope.ownerJiacn(), parent.taskId(), root -> {
             var binding = bindings.lock(new ChatBountyBindingStore.Scope(scope.tenantId(), scope.ownerJiacn(), scope.clientId()), parent.taskId());
             String target = (String) initial.validated().binding().get("targetAgentId");

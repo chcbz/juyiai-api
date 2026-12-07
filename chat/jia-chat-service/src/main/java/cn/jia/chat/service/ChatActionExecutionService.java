@@ -70,21 +70,6 @@ public class ChatActionExecutionService implements ChatActionDispatchService.Exe
     }
 
     @Override
-    @Transactional(propagation=Propagation.NOT_SUPPORTED)
-    public void prepare(ChatActionFinalService.BoundAction action) {
-        if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
-            throw new InstalledSkillDescriptorLookup.SourceUnavailable();
-        if("EXECUTE_NATIVE".equals(selectedCapability(action).operation())) {requireCurrentNative(action);return;}
-        var scope=action.outcome().scope();
-        var taskScope=new SkillCapabilityLookup.Scope(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),
-                (String)action.validated().binding().get("targetAgentId"));
-        var policy=policies.read(taskScope,action.outcome().taskId());
-        requireAvailablePolicy(policy);
-        requireRuntimeTarget(taskScope,policy.runtimeScope());
-        installed.read(policy.runtimeScope());
-    }
-
-    @Override
     @Transactional(propagation=Propagation.MANDATORY, rollbackFor=Exception.class)
     public String admit(ChatActionFinalService.BoundAction action) {
         var parent=action.outcome(); var scope=parent.scope();

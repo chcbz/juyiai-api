@@ -79,7 +79,8 @@ class ChatActionDispatchReviewGuardTest {
     }
     @Test void noFrozenBatchKeepsExistingExecutionPathAndSingleFencedAck() {
         current();service.consume(claim);
-        var order=inOrder(review,executor,outbox);order.verify(review).requireActionAllowed(action);order.verify(executor).prepare(action);
+        var order=inOrder(review,executor,outbox);order.verify(review).requireActionAllowed(action);
+        verifyNoInteractions(typed); // The dispatcher no longer probes replay before taking the root lock.
         order.verify(outbox).requireActiveClaim(eq(claim),anyLong());order.verify(review).requireActionAllowed(action);
         order.verify(executor).admit(action);order.verify(outbox).sent(eq(claim),anyLong());
     }
@@ -96,21 +97,19 @@ class ChatActionDispatchReviewGuardTest {
                 mock(cn.jia.agent.service.SkillExecutionService.class),installed,
                 mock(cn.jia.agent.service.SkillCapabilityLookup.class),policies);
         var key=new cn.jia.agent.service.SkillCapabilityLookup.Scope("0","client","owner","agent");
-        var fence=new cn.jia.agent.service.AgentManagedSessionLookup.SessionFence("installation","host","runtime",2);
+        Runnable prepareSnapshot=()->org.springframework.test.util.ReflectionTestUtils.invokeMethod(actual,"prepare",action,"act_test",
+                action.validated().dispatchFacts().availableActions().getFirst(),List.of(),mock(cn.jia.agent.service.AgentTaskExecutionGrantService.Admission.class));
         when(policies.read(key,"task")).thenReturn(
                 new cn.jia.agent.service.TaskSkillPolicyService.Snapshot(false,"RUNTIME_UNAVAILABLE",1,null,null),
-                new cn.jia.agent.service.TaskSkillPolicyService.Snapshot(true,null,1,fence,key),
                 new cn.jia.agent.service.TaskSkillPolicyService.Snapshot(false,"TASK_GRANT_MISSING",1,null,null));
-        var unavailable=assertThrows(ChatActionDispatchService.Unavailable.class,()->actual.prepare(action));
-        assertEquals("SKILL_RUNTIME_UNAVAILABLE",unavailable.getMessage());verifyNoInteractions(installed);
-        assertDoesNotThrow(()->actual.prepare(action));verify(installed).read(key);
-        assertThrows(ChatActionDispatchService.Rejected.class,()->actual.prepare(action));
-        verifyNoMoreInteractions(installed);
+        assertEquals("SKILL_RUNTIME_UNAVAILABLE",assertThrows(ChatActionDispatchService.Unavailable.class,prepareSnapshot::run).reasonCode());
+        assertThrows(ChatActionDispatchService.Rejected.class,prepareSnapshot::run);
+        verifyNoInteractions(installed);
         // An unknown producer reason is not permission and must not permanently kill the action.
         when(policies.read(key,"task")).thenReturn(
                 new cn.jia.agent.service.TaskSkillPolicyService.Snapshot(false,"FUTURE_REASON",1,null,null));
         assertEquals("SKILL_POLICY_INDETERMINATE",
-                assertThrows(ChatActionDispatchService.Unavailable.class,()->actual.prepare(action)).reasonCode());
+                assertThrows(ChatActionDispatchService.Unavailable.class,prepareSnapshot::run).reasonCode());
         verifyNoMoreInteractions(installed);
     }
 
