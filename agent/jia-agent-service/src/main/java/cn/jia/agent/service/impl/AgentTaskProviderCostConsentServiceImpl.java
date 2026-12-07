@@ -595,7 +595,7 @@ public class AgentTaskProviderCostConsentServiceImpl
             case CONFLICT, IDEMPOTENCY_CONFLICT, FORBIDDEN_OPERATION,
                     PAID_EXECUTION_NOT_AUTHORIZED, TASK_QUOTE_UNAVAILABLE, TASK_DELIBERATION_NOT_READY,
                     TASK_FUNDS_INSUFFICIENT -> failure(Reason.CONFLICT,failure);
-            case UNAUTHENTICATED, TASK_QUOTE_PAYER_FORBIDDEN -> failure(Reason.FORBIDDEN,failure);
+            case GRANT_REVOKED, UNAUTHENTICATED, TASK_QUOTE_PAYER_FORBIDDEN -> failure(Reason.FORBIDDEN,failure);
             case INVALID_PERSISTED_STATE -> failure(Reason.SOURCE_UNAVAILABLE,failure);
         };
     }
