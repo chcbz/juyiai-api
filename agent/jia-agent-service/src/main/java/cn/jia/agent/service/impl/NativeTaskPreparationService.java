@@ -130,6 +130,13 @@ public class NativeTaskPreparationService implements NativeTaskPreparation,TaskI
             return new Committed(intent,rs.getString(2));},scope.tenantId(),scope.clientId(),scope.ownerJiacn(),task,sha);
         if(rows.size()!=1)throw new IllegalStateException("Missing quoted initial intent");return rows.getFirst();
     }
+    Intent requireOrderIntent(AgentTaskExecutionGrantService.Scope scope,String task,String agent,String operation,String sha){
+        var count=db.queryForObject("SELECT COUNT(*) FROM agent_quick_tool_order WHERE operation_sha=? AND tenant_id=? AND client_id=? AND owner_jiacn=? AND task_id=?",Long.class,operation,scope.tenantId(),scope.clientId(),scope.ownerJiacn(),task);
+        if(!Long.valueOf(1).equals(count))throw new IllegalStateException("Fixed order receipt unavailable");
+        var row=committed(scope,task,sha,true);
+        if(row.execution()!=null || row.intent().instruction()==null || !agent.equals(row.intent().binding().target().agent()))throw new IllegalStateException("Fixed order commitment changed");
+        return row.intent();
+    }
     Output pendingOutput(AgentTaskExecutionGrantService.Scope scope,String task,String agent,String sha){
         var row=committed(scope,task,sha,false);if(!agent.equals(row.intent().binding().target().agent()))throw new IllegalStateException("Wrong quoted initial target");
         return row.execution()==null?row.intent().output():null;

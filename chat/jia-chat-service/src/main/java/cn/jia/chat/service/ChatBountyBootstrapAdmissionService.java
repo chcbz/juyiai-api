@@ -39,6 +39,9 @@ public class ChatBountyBootstrapAdmissionService {
     private cn.jia.chat.service.ChatDispatchAuthorityService dispatchAuthority;
     @org.springframework.beans.factory.annotation.Autowired
     public void setDispatchAuthority(cn.jia.chat.service.ChatDispatchAuthorityService value) { dispatchAuthority=value; }
+    private FixedOrderExecution fixedOrders;
+    @org.springframework.beans.factory.annotation.Autowired public void setFixedOrders(FixedOrderExecution value){fixedOrders=value;}
+    private static boolean fixedOrder(AgentTaskBountyBootstrapClaimDTO c){return "DELIBERATE".equals(c.permittedOperation()) && cn.jia.agent.service.FixedOrderInitialAction.candidate(c.sourceBusinessActionId());}
     private static final Set<String> OPERATIONS = Set.of("DELIBERATE", "INSPECT_INPUTS", "GENERATE_IMAGE",
             "EDIT_IMAGE", "GENERATE_AUDIO", "EDIT_AUDIO");
     private final AgentTaskRequirementSnapshotService requirements;
@@ -76,7 +79,7 @@ public class ChatBountyBootstrapAdmissionService {
      * lock serializes this request with other bootstrap/legacy discussion creation.
      */
     public void prepare(AgentTaskBountyBootstrapClaimDTO claim) {
-        if (claim != null && "DELIBERATE".equals(claim.permittedOperation())) {
+        if (claim != null && !fixedOrder(claim) && "DELIBERATE".equals(claim.permittedOperation())) {
             var target=dispatchAuthority.grantTarget(claim.tenantId(),claim.ownerJiacn(),claim.clientId(),
                     claim.taskId(),claim.grantId(),claim.grantVersion());
             typedDiscussion.prepareBootstrap(new cn.jia.agent.service.SkillCapabilityLookup.Scope(
@@ -135,7 +138,8 @@ public class ChatBountyBootstrapAdmissionService {
         ChatBountyConversationService.Discussion discussion = discussions.ensure(scope,
                 claim.taskId(), claim.grantId(), claim.grantVersion(), claim.assignmentRevision(),
                 claim.targetAgentId(), claim.permittedOperation(), requirement.title());
-        if ("DELIBERATE".equals(claim.permittedOperation())) {
+        boolean fixed=fixedOrder(claim);
+        if (!fixed && "DELIBERATE".equals(claim.permittedOperation())) {
             var selectors = claim.references().stream().map(reference ->
                     new ChatTypedDeliberationWire.SourceSelector("TASK_LINKED_WORKSPACE_VERSION",
                             reference.fileId(), Integer.toString(reference.version()), reference.purpose(),
@@ -245,7 +249,7 @@ public class ChatBountyBootstrapAdmissionService {
                 .setRequestId(requestId).setRequestRevision(1L).setRequestDigest(digest)
                 .setConversationId(discussion.conversationId())
                 .setConversationGeneration(discussion.generation()).setUserMessageId(message.getId())
-                .setAggregateState("PLANNING").setStateVersion(0L).setCreatedAt(now).setUpdatedAt(now);
+                .setAggregateState(fixed ? "RUNNING" : "PLANNING").setStateVersion(0L).setCreatedAt(now).setUpdatedAt(now);
         if (deliberation.insertRequest(request) != 1 || request.getId() == null)
             throw new IllegalStateException("Initial bounty request was not saved");
         String kind = "INSPECT_INPUTS".equals(claim.permittedOperation()) ? "INSPECT" : "EXECUTE";
@@ -254,15 +258,16 @@ public class ChatBountyBootstrapAdmissionService {
                 "taskId", claim.taskId(), "assignmentRevision", claim.assignmentRevision(),
                 "grantId", claim.grantId(), "grantVersion", claim.grantVersion(),
                 "targetAgentId", claim.targetAgentId(), "operation", claim.permittedOperation())));
+        var started=fixed ? fixedOrders.start(scope,claim,discussion,requirement.sha256(),content,executionIntentId) : null;
         ChatInteractionStepStore.Step step = new ChatInteractionStepStore.Step(stepId,
                 claim.tenantId(), claim.ownerJiacn(), claim.clientId(), requestId, 1L, 1L,
                 discussion.conversationId(), discussion.generation(), claim.taskId(),
-                claim.assignmentRevision(), claim.grantId(), claim.grantVersion(),
-                claim.targetAgentId(), kind, "ADMITTED", 0L, inputDigest, now, now);
+                claim.assignmentRevision(), started==null?claim.grantId():started.grantId(), started==null?claim.grantVersion():started.grantVersion(),
+                claim.targetAgentId(), kind, fixed?"RUNNING":"ADMITTED", 0L, inputDigest, now, now);
         if (steps.insertStep(step) != 1) throw new IllegalStateException("Initial bounty step was not saved");
         if ("EXECUTE".equals(kind)) {
             var link = new ChatInteractionStepStore.ExecutionLink(executionIntentId, claim.tenantId(),
-                    claim.ownerJiacn(), claim.clientId(), stepId, null, "WAITING_ADMISSION", 0L, now, now);
+                    claim.ownerJiacn(), claim.clientId(), stepId, fixed?started.executionId():null, fixed?"RUNNING":"WAITING_ADMISSION", 0L, now, now);
             if (steps.insertLink(link) != 1)
                 throw new IllegalStateException("Initial execution intent was not saved");
         }
@@ -272,7 +277,7 @@ public class ChatBountyBootstrapAdmissionService {
                 .setClientId(claim.clientId()).setConversationId(discussion.conversationId())
                 .setConversationGeneration(discussion.generation()).setRequestId(requestId)
                 .setEventType("interaction.state_changed")
-                .setPayloadJson(JsonUtil.toJson(Map.of("requestId", requestId, "state", "PLANNING",
+                .setPayloadJson(JsonUtil.toJson(Map.of("requestId", requestId, "state", fixed?"RUNNING":"PLANNING",
                         "userMessageId", Long.toString(message.getId()), "stepId", stepId)))
                 .setOccurredAt(now);
         if (deliberation.insertEvent(event) != 1 || event.getEventSequence() == null)
@@ -282,7 +287,7 @@ public class ChatBountyBootstrapAdmissionService {
             Map<String, Object> frame = Map.of("type", "interaction.state_changed",
                     "eventId", event.getEventId(), "eventVersion", event.getEventSequence(),
                     "requestId", requestId, "userMessageId", Long.toString(message.getId()),
-                    "state", "PLANNING");
+                    "state", fixed?"RUNNING":"PLANNING");
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override public void afterCommit() {
                     broker.publishIfSubscribed(discussion.conversationId(), discussion.generation(),

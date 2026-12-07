@@ -9,12 +9,18 @@ import org.springframework.stereotype.Service;
 
 /** An existing held quote may commit a first action. This hook neither authorizes the task nor rechecks its price. */
 @Service
-public class QuotedInitialActionAdmission implements cn.jia.agent.service.TaskInitialActionOutput {
+public class QuotedInitialActionAdmission implements cn.jia.agent.service.TaskInitialActionOutput,cn.jia.agent.service.FixedOrderInitialAction {
     private final TaskBillingService billing;private final NativeTaskPreparationService decisions;
     public QuotedInitialActionAdmission(TaskBillingService billing,NativeTaskPreparationService decisions){this.billing=billing;this.decisions=decisions;}
     private TaskBillingService.InitialCommitment commitment(Scope scope,String task,String agent){return billing.heldInitialCommitment(new TaskBillingService.Task(new EconomyScope(scope.tenantId(),scope.clientId()),scope.ownerJiacn(),task),agent);}
     public cn.jia.agent.service.NativeTaskPreparation.Output pending(Scope scope,String task,String agent){
         var held=commitment(scope,task,agent);return held==null?null:decisions.pendingOutput(scope,task,agent,held.intentSha256());
+    }
+    @Override public cn.jia.agent.service.NativeTaskPreparation.Intent requirePending(Scope scope,String task,String agent,String action){
+        if(!cn.jia.agent.service.FixedOrderInitialAction.candidate(action))throw new IllegalArgumentException("Not a fixed order");
+        var held=commitment(scope,task,agent);
+        if(held==null)throw new IllegalStateException("Fixed order commitment unavailable");
+        return decisions.requireOrderIntent(scope,task,agent,action.substring(action.length()-64),held.intentSha256());
     }
     public String admit(Scope scope,String task,Target target,String execution,String policy,java.util.List<Map<String,Object>> selections,Map<String,Object> outputs){
         var held=commitment(scope,task,target.agentId());

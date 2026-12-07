@@ -138,13 +138,9 @@ public class ChatActionExecutionService implements ChatActionDispatchService.Exe
             input.put("sourceKind",kind);input.put("sourceIdentity",source.get("sourceIdentity"));input.put("inputRef",source.get("sourceRefId"));
             input.put("contentMimeType",source.get("contentMimeType"));input.put("byteLength",source.get("byteLength"));input.put("sha256",source.get("contentHash"));inputs.add(input);
         }
-        var snapshot=new LinkedHashMap<String,Object>();snapshot.put("schemaVersion",1);snapshot.put("executionProtocolVersion",6);
-        snapshot.put("actionEventId",actionId);
-        snapshot.put("scope",new SkillExecutionService.ScopeView("TASK",scope.conversationId(),Long.toString(scope.conversationGeneration()),parent.taskId()).asMap());
-        snapshot.put("targetAgentId",action.validated().binding().get("targetAgentId"));
-        snapshot.put("taskGrant",Map.of("id",baseline.grantId(),"version",Long.toString(baseline.grantVersion()),"assignmentRevision",Long.toString(baseline.assignmentRevision())));
-        snapshot.put("instruction",action.validated().interactionOutcome().action().instruction());snapshot.put("parameters",action.validated().interactionOutcome().action().parameters());
-        snapshot.put("inputs",List.copyOf(inputs));snapshot.put("sourceSnapshotDigest",ChatSkillSnapshotJson.sha(inputs));
+        var taskScope=new SkillExecutionService.TaskScope(scope.conversationId(),scope.conversationGeneration(),parent.taskId(),baseline.grantId(),baseline.grantVersion(),parent.assignmentRevision());
+        var requested=action.validated().interactionOutcome().action();
+        var snapshot=nativeHandoff(taskScope,baseline.targetAgentId(),actionId,requested.instruction(),requested.parameters(),inputs);
         var fixed=initialOutputs.pending(new AgentTaskExecutionGrantService.Scope(scope.tenantId(),scope.clientId(),scope.ownerJiacn()),parent.taskId(),baseline.targetAgentId());
         snapshot.put("outputs",nativeOutputs(action.validated().interactionOutcome().action().parameters(),capability.outputMimeTypes(),fixed));
         if(capability.skill()==null) {
@@ -157,6 +153,18 @@ public class ChatActionExecutionService implements ChatActionDispatchService.Exe
             var descriptor=nativeDescriptor(installed.readCurrent(policy.runtimeScope()),capability);
             snapshot.put("toolPolicyRef",descriptor.instructionPolicy());snapshot.put("skills",List.of(nativeSelection(descriptor)));
         }
+        return snapshot;
+    }
+
+    /** Same execution contract whether the choice came from dialogue or a confirmed fixed order. */
+    static Map<String,Object> nativeHandoff(SkillExecutionService.TaskScope scope,String agent,String action,
+            String instruction,Map<String,Object> parameters,List<Map<String,Object>> inputs){
+        var snapshot=new LinkedHashMap<String,Object>();
+        snapshot.put("schemaVersion",1);snapshot.put("executionProtocolVersion",6);snapshot.put("actionEventId",action);
+        snapshot.put("scope",scope.wire().asMap());snapshot.put("targetAgentId",agent);
+        snapshot.put("taskGrant",Map.of("id",scope.taskGrantId(),"version",Long.toString(scope.taskGrantVersion()),"assignmentRevision",Long.toString(scope.assignmentRevision())));
+        snapshot.put("instruction",instruction);snapshot.put("parameters",parameters);
+        snapshot.put("inputs",List.copyOf(inputs));snapshot.put("sourceSnapshotDigest",ChatSkillSnapshotJson.sha(inputs));
         return snapshot;
     }
 

@@ -64,7 +64,7 @@ public class PublishedToolOrders {
         var scope=new AgentTaskCreationOperationService.Scope(actor.tenantId(),actor.clientId(),actor.ownerJiacn());
         var cmd=new AgentTaskCreationOperationService.CreateCommand(2,pub.title(),true,pub.delivery()+"\n\n"+text,false,null,false,null,attachments);
         var task=creation.create(scope,"tool-"+operation,cmd);require(!task.replay(),409,"MISSING_ORIGINAL_TOOL_RECEIPT");
-        String taskId=task.receipt().taskId();assignment.assign(actor,taskId,"tool-"+operation,new PublishedToolAssignment.Terms(expected,pub.agentId(),pub.instruction(),pub.mime(),pub.priceWen()));
+        String taskId=task.receipt().taskId();assignment.assign(actor,taskId,cn.jia.agent.service.FixedOrderInitialAction.KEY_PREFIX+operation,new PublishedToolAssignment.Terms(expected,pub.agentId(),pub.instruction(),pub.mime(),pub.priceWen()));
         require(db.update("UPDATE agent_quick_tool_order SET task_id=?,price_wen=? WHERE operation_sha=? AND task_id IS NULL",taskId,pub.priceWen(),operation)==1,409,"TOOL_ORDER_CHANGED");
         return new Receipt(code,taskId,expected,pub.priceWen());
     }
