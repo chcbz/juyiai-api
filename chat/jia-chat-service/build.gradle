@@ -756,7 +756,6 @@ def runtimeCapabilityRegressionSourceSet = sourceSets.create('runtimeCapabilityR
 
     java.include 'cn/jia/chat/service/ChatBountyBootstrapSchedulingTransactionTest.java'
     java.include 'cn/jia/chat/service/NativeConversationWorkNotifierTest.java'
-        include 'cn/jia/chat/service/FixedOrderExecutionTest.java'
     java.include 'cn/jia/chat/service/recommendation/RecommendationUsageJournalTest.java'
     java.include 'cn/jia/chat/service/recommendation/RecommendationUsageRecoveryTest.java'
     java.srcDir 'src/test/java'
