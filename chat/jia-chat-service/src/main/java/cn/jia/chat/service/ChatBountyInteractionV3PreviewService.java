@@ -46,6 +46,7 @@ public class ChatBountyInteractionV3PreviewService {
      Long.toString(current.baselineGrantVersion()),Long.toString(current.requirementRevision()));
   } catch(ChatDeliberationException typed) { throw typed; }
   catch(AgentTaskExecutionGrantException grant) {
+   if(grant.reason()==AgentTaskExecutionGrantException.Reason.GRANT_REVOKED)throw grant;
    if(grant.status()==404)throw notFound();
    if(grant.status()==409||grant.status()==422||grant.status()==403)throw conflict();
    if(grant.status()==400)throw new ChatDeliberationException(

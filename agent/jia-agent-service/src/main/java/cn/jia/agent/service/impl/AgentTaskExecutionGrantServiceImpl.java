@@ -570,12 +570,19 @@ public final class AgentTaskExecutionGrantServiceImpl implements AgentTaskExecut
 
     private FollowupContext followupContext(Scope scope,String taskId,String targetAgentId,
             AgentTaskMetaEntity root,boolean lockIdentity) {
-            if(root==null||root.getTaskVersion()==null||root.getTaskVersion()<0
+            if(root==null)throw notFound();
+            if(root.getTaskVersion()==null||root.getTaskVersion()<0
                     ||!("assigned".equals(root.getRewardStatus()) || "running".equals(root.getRewardStatus()) || "reviewing".equals(root.getRewardStatus()))
                     ||!same(targetAgentId,root.getAssignedAgentId()))throw conflict("Task is not current for follow-up");
             AgentTaskExecutionGrantEntity active=grants.findActiveByTask(scope.tenantId(),scope.clientId(),
                     scope.ownerJiacn(),taskId);
-            if(active==null||!"ACTIVE".equals(active.getState())||active.getGrantVersion()==null
+            if(active==null) {
+                var prior=grants.findLatestByTaskAgent(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),taskId,targetAgentId);
+                if(prior!=null && "REVOKED".equals(prior.getState()))
+                    throw new AgentTaskExecutionGrantException(AgentTaskExecutionGrantException.Reason.GRANT_REVOKED,"该 Agent 的事项授权已撤销，无法继续办理。");
+                throw notFound();
+            }
+            if(!"ACTIVE".equals(active.getState())||active.getGrantVersion()==null
                     ||active.getGrantVersion()<1||active.getAssignmentRevision()==null
                     ||active.getAssignmentRevision()<0||active.getRequirementRevision()==null
                     ||active.getRequirementRevision()<1||!same(targetAgentId,active.getTargetAgentId()))throw notFound();

@@ -96,6 +96,11 @@ public class ChatBountyInteractionV3Controller {
     private static void exactId(String value){if(value==null||value.isBlank()||!value.equals(value.strip())||value.codePointCount(0,value.length())>100||value.chars().anyMatch(Character::isISOControl))throw invalid();}
     private static <T> ResponseEntity<JsonResult<T>> ok(T data){return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,CACHE).body(JsonResult.success(data));}
 
+    @ExceptionHandler(cn.jia.agent.service.AgentTaskExecutionGrantException.class)
+    public ResponseEntity<JsonResult<Void>> grantError(cn.jia.agent.service.AgentTaskExecutionGrantException failure) {
+        return DiscussionGrantError.response(failure);
+    }
+
     @ExceptionHandler(ChatDeliberationException.class)
     public ResponseEntity<JsonResult<Void>> chatError(ChatDeliberationException error){return error(error.reason(),error.getMessage());}
     @ExceptionHandler(ControlledImageFollowupAuthorityService.Failure.class)

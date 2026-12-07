@@ -70,6 +70,11 @@ public final class ChatTypedDeliberationController {
                 .body(JsonResult.success(ChatTypedOutcomeWire.project(value, "CHAT")));
     }
 
+    @ExceptionHandler(cn.jia.agent.service.AgentTaskExecutionGrantException.class)
+    public ResponseEntity<JsonResult<Void>> grantError(cn.jia.agent.service.AgentTaskExecutionGrantException failure) {
+        return DiscussionGrantError.response(failure);
+    }
+
     @ExceptionHandler(ChatDeliberationException.class)
     public ResponseEntity<JsonResult<Void>> error(ChatDeliberationException failure){HttpStatus status=switch(failure.reason()){
         case INVALID_REQUEST,INVALID_ROUTE,GAP->HttpStatus.BAD_REQUEST;case NOT_FOUND_OR_FORBIDDEN->HttpStatus.NOT_FOUND;
