@@ -28,6 +28,7 @@ class QuickToolLifecycle {
     @Transactional public int publish(QuickToolMapper.Owner owner,String code,long rev,boolean listed){
         long now=System.currentTimeMillis();var row=tools.owned(owner,code);require(row!=null,404,"TOOL_NOT_FOUND");require(row.revision()==rev,409,"TOOL_CHANGED_OR_UNAVAILABLE");
         var doc=JSON.readValue(row.document(),Map.class);var operation=doc.get("operation");
+        if (doc.containsKey("files") || "code".equals(operation)) QuickToolContract.document(doc);
         if("task".equals(operation)){
             var snapshot=taskTerms(owner,doc,rev+1);
             return tools.publishTask(owner,code,rev,listed,JSON.writeValueAsString(snapshot),now);

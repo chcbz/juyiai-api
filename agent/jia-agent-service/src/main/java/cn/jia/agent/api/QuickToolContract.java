@@ -9,11 +9,12 @@ import static cn.jia.agent.position.PositionSkillException.require;
 /** The installed maker asks the running domain for its actual authoring surface. */
 final class QuickToolContract {
     private QuickToolContract() {}
-    static final List<String> LOCAL = List.of("none", "add", "subtract", "multiply", "divide");
+    static final List<String> LOCAL = List.of("none", "add", "subtract", "multiply", "divide", "code");
     static final List<String> OUTPUT = List.of("image", "file");
     static Map<String,Object> describe() {return describe(false);}
     static Map<String,Object> describe(boolean taskOrders) {
         return Map.of("version", 1, "localPublishable", LOCAL,
+            "codeBundle", Map.of("version",1,"files",List.of("index.html","style.css","main.js"),"capabilities",List.of(),"taskCapabilities",taskOrders?List.of("tasks.submit","tasks.watch","outputs.readPreview","outputs.download"):List.of()),
             "task", Map.of("mode", taskOrders?"fixedTask":"draftOnly", "inputs", List.of("text"), "outputs", OUTPUT,
                 "required", List.of("agentId", "skillKey", "inputLabel", "delivery", "output", "priceWen")),
             "wechat", Map.of("fileDownload", "hostBridgeOnly", "downloadMaxBytes", 8*1024*1024,
@@ -24,12 +25,25 @@ final class QuickToolContract {
         require(value instanceof Map,400,"INVALID_TOOL_DOCUMENT");var doc=(Map<?,?>)value;
         if("task".equals(doc.get("operation")))return QuickToolContract.taskDraft(doc);
         require(doc.get("operation") instanceof String && QuickToolContract.LOCAL.contains(doc.get("operation")),400,"INVALID_OPERATION");
+        if ("code".equals(doc.get("operation"))) {
+            require(doc.keySet().equals(Set.of("title","description","operation","files")),400,"INVALID_FIELDS");
+            require(doc.get("title") instanceof String t && !t.isBlank() && t.length()<=80 && doc.get("description") instanceof String d && !d.isBlank() && d.length()<=1200,400,"INVALID_TEXT");
+            validateFiles(doc);
+            return SkillCanonicalJson.write(doc);
+        }
         var calc=!"none".equals(doc.get("operation"));require(doc.keySet().equals(calc?Set.of("title","description","operation","leftLabel","rightLabel","digits"):Set.of("title","description","operation")),400,"INVALID_FIELDS");
         for(var key:calc?List.of("title","description","leftLabel","rightLabel"):List.of("title","description"))require(doc.get(key) instanceof String s && !s.isBlank() && s.length()<=(key.equals("description")?1200:80),400,"INVALID_TEXT");
         if(calc)require(doc.get("digits") instanceof Integer n && n>=0 && n<=6,400,"INVALID_PRECISION");return SkillCanonicalJson.write(doc);
     }
+    static void validateFiles(Map<?,?> doc) {
+            require(doc.get("files") instanceof Map<?,?> f && f.keySet().equals(Set.of("index.html","style.css","main.js")) && f.values().stream().allMatch(v -> v instanceof String),400,"INVALID_TOOL_FILES");
+            var files=(Map<?,?>)doc.get("files");
+            require(!((String)files.get("index.html")).isBlank() && files.values().stream().mapToLong(v -> ((String)v).getBytes(java.nio.charset.StandardCharsets.UTF_8).length).sum()<=32768,400,"INVALID_TOOL_SOURCE_SIZE");
+    }
     static String taskDraft(Map<?,?> doc) {
-        require(doc.keySet().equals(Set.of("title","description","operation","agentId","skillKey","inputLabel","delivery","output","priceWen")),400,"INVALID_TASK_TEMPLATE_FIELDS");
+        var keys=new java.util.HashSet<>(Set.of("title","description","operation","agentId","skillKey","inputLabel","delivery","output","priceWen"));
+        if(doc.containsKey("files")){keys.add("files");validateFiles(doc);}
+        require(doc.keySet().equals(keys),400,"INVALID_TASK_TEMPLATE_FIELDS");
         for (var key: List.of("title","description","agentId","skillKey","inputLabel","delivery")) {
             int limit = switch(key) {case "description", "delivery" -> 1200; case "agentId" -> 100; case "skillKey" -> 64; default -> 80;};
             require(doc.get(key) instanceof String s && !s.isBlank() && s.length()<=limit,400,"INVALID_TASK_TEMPLATE_TEXT");

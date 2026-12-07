@@ -16,6 +16,27 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class ExecutionQuickToolsTest {
+    @Test void authorCodeBundleRequiresThreeLocalFilesAndRetainsSource() {
+        var sources=new HashMap<String,Object>(Map.of("index.html","<output>你好</output>","style.css","","main.js","console.log(42)"));
+        var doc=Map.of("title","测试","description","测试","operation","code","files",sources);
+        assertTrue(QuickToolContract.document(doc).contains("console.log(42)"));
+        sources.put("extra.js","");assertThrows(PositionSkillException.class,()->QuickToolContract.document(doc));
+        sources.remove("extra.js");sources.put("main.js","大".repeat(12000));assertThrows(PositionSkillException.class,()->QuickToolContract.document(doc));
+        sources.remove("main.js");assertThrows(PositionSkillException.class,()->QuickToolContract.document(doc));
+    }
+    @Test void publishedCodeKeepsSourceAndRejectsInvalidDraftAtPublication() throws Exception {
+        var repo=mock(QuickToolMapper.class); var checks=mock(QuickToolPublicationCheck.class);
+        var lifecycle=new QuickToolLifecycle(repo,checks,false); var owner=new QuickToolMapper.Owner("t","c","me");var code="t_"+"z".repeat(22);
+        var files=Map.of("index.html","<button>运行</button>","style.css","button{color:red}","main.js","document.title='已运行'");
+        var encoded=QuickToolContract.document(Map.of("title","demo","description","demo","operation","code","files",files));
+        when(repo.owned(owner,code)).thenReturn(new QuickToolMapper.Draft(code,1,encoded,false,false));
+        lifecycle.publish(owner,code,1,false);verify(repo).publish(eq(owner),eq(code),eq(1L),eq(false),anyLong());verifyNoInteractions(checks);
+        when(repo.published(code)).thenReturn(encoded);MockMvcBuilders.standaloneSetup(new PublicQuickToolsController(repo)).build()
+            .perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/agent/public-tools/"+code)).andExpect(status().isOk())
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.files['main.js']").value(files.get("main.js")));
+        when(repo.owned(owner,code)).thenReturn(new QuickToolMapper.Draft(code,2,"{\"operation\":\"code\"}",true,false));
+        assertThrows(PositionSkillException.class,()->lifecycle.publish(owner,code,2,false));verify(repo,never()).publish(eq(owner),eq(code),eq(2L),anyBoolean(),anyLong());
+    }
     @Test void armoryScopesListAndQrToJwtOwnerAndPublishedTool() throws Exception {
         String code="t_"+"x".repeat(22);
         var repo=mock(QuickToolMapper.class);
