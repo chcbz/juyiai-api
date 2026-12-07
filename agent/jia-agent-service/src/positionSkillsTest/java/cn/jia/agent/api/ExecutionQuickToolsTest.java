@@ -74,12 +74,12 @@ class ExecutionQuickToolsTest {
         var who=new QuickToolMapper.Owner("t","c","me");var code="t_"+"x".repeat(22);var base="/agent/my-tools/"+code;
         var preview=org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(base+"/draft").principal(auth);
         mvc.perform(preview).andExpect(status().isNotFound());
-        var draft="{\"title\":\"sample\",\"operation\":\"none\"}";
+        var draft=SkillCanonicalJson.write(Map.of("title","sample","description","example","operation","code","files",Map.of("index.html","<p>ok</p>","style.css","","main.js","")));
         when(repo.owned(who,code)).thenReturn(new QuickToolMapper.Draft(code,2,draft,false,false));
         when(repo.authorDraft(who,code)).thenReturn(new QuickToolMapper.AuthorDraft(2,draft,false,false,false));
         mvc.perform(preview).andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.changed").value(false)).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.document.title").value("sample"));
         var fullDraft=post(base+"/draft").principal(auth).contentType("application/json").content("""
-                {"protocolVersion":1,"requestId":"edit","data":{"revision":2,"document":{"title":"split","description":"per person","operation":"divide","leftLabel":"sum","rightLabel":"count","digits":2}}}
+                {"protocolVersion":1,"requestId":"edit","data":{"revision":2,"document":{"title":"split","description":"per person","operation":"code","files":{"index.html":"<p>sum</p>","style.css":"","main.js":""}}}}
                 """);
         mvc.perform(fullDraft).andExpect(status().isConflict());
         when(repo.edit(eq(who),eq(code),eq(2L),anyString(),anyLong())).thenReturn(1);
@@ -126,14 +126,13 @@ class ExecutionQuickToolsTest {
         assertEquals("original",orders.tryDraft(actor,code,key,sha,text).taskId());
         verifyNoInteractions(create,assign,lifecycle);
     }
-    @Test void definitionIsDataNotCode(){
-        var page=new HashMap<String,Object>(Map.of("operation","divide","title","均摊","description","输入总额和人数","leftLabel","元","rightLabel","人数","digits",2));
-        assertTrue(ExecutionQuickToolsController.document(page).contains("divide"));
-        page.put("html","<script>");assertThrows(PositionSkillException.class,()->ExecutionQuickToolsController.document(page));
-        page.remove("html");page.put("digits",9);assertThrows(PositionSkillException.class,()->ExecutionQuickToolsController.document(page));
+    @Test void rejectsRetiredTemplateOperations(){
+        for(var op:List.of("none","divide","multiply","add","subtract"))assertThrows(PositionSkillException.class,()->ExecutionQuickToolsController.document(Map.of("title","old","description","old","operation",op)));
     }
     @Test void taskDraftPinsAuthorTermsWithoutIntroducingExecutableOrProviderFields(){
         var page=new HashMap<String,Object>(Map.of("operation","task","title","交付","description","填入要求","agentId","agent-id","skillKey","installed-skill","inputLabel","要求","delivery","一个结果文件","output","file","priceWen",30));
+        assertThrows(PositionSkillException.class,()->ExecutionQuickToolsController.document(page));
+        page.put("files",Map.of("index.html","<main>ok</main>","style.css","","main.js",""));
         assertTrue(ExecutionQuickToolsController.document(page).contains("\"priceWen\":30"));
         for(var invalid:List.of(-1,1.5,"30")){page.put("priceWen",invalid);assertThrows(PositionSkillException.class,()->ExecutionQuickToolsController.document(page));}
         page.put("priceWen",0);page.put("endpoint","external");assertThrows(PositionSkillException.class,()->ExecutionQuickToolsController.document(page));
@@ -157,11 +156,11 @@ class ExecutionQuickToolsTest {
     }
     @Test void publishedDocumentIsAnObjectOnTheHttpWire() throws Exception {
         var repo=mock(QuickToolMapper.class);var code="t_"+"x".repeat(22);
-        when(repo.published(code)).thenReturn("{\"title\":\"split\",\"operation\":\"divide\",\"digits\":2}");
+        when(repo.published(code)).thenReturn("{\"title\":\"split\",\"operation\":\"code\",\"files\":{\"index.html\":\"hello\"}}");
         MockMvcBuilders.standaloneSetup(new PublicQuickToolsController(repo)).build()
                 .perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/agent/public-tools/"+code))
                 .andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.title").value("split"))
-                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.digits").value(2));
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.operation").value("code"));
     }
     @Test void publicPageProvidesConfirmationDigestButNotPrivateInstallation() throws Exception {
         var repo=mock(QuickToolMapper.class);var code="t_"+"x".repeat(22);
