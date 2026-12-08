@@ -16,6 +16,14 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class ExecutionQuickToolsTest {
+    @Test void confirmedMaterialSdkIsOnlyAdvertisedForTaskTools(){
+        for(boolean enabled:List.of(false,true)){
+            var bundle=(Map<?,?>)QuickToolContract.describe(enabled).get("codeBundle");
+            var capabilities=(List<?>)bundle.get("taskCapabilities");
+            for(String method:List.of("materials.pick","materials.watch","materials.readThumbnail"))assertEquals(enabled,capabilities.contains(method));
+            assertEquals(List.of(),bundle.get("capabilities"));
+        }
+    }
     @Test void orderMaterialsRequireCanonicalVersionedReferencesOnly(){
         var item=Map.of("fileId","f1","version","3");
         var refs=PublishedToolOrdersController.attachments(Map.of("attachments",List.of(item)));
