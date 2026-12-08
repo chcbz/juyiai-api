@@ -20,7 +20,7 @@ class ExecutionQuickToolsTest {
         for(boolean enabled:List.of(false,true)){
             var bundle=(Map<?,?>)QuickToolContract.describe(enabled).get("codeBundle");
             var capabilities=(List<?>)bundle.get("taskCapabilities");
-            for(String method:List.of("materials.pick","materials.watch","materials.readThumbnail"))assertEquals(enabled,capabilities.contains(method));
+            for(String method:List.of("tasks.newRound","materials.pick","materials.watch","materials.readThumbnail"))assertEquals(enabled,capabilities.contains(method));
             assertEquals(List.of(),bundle.get("capabilities"));
         }
     }

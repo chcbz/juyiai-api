@@ -14,9 +14,10 @@ final class QuickToolContract {
     static Map<String,Object> describe() {return describe(false);}
     static Map<String,Object> describe(boolean taskOrders) {
         return Map.of("version", 1, "localPublishable", LOCAL,
-            "codeBundle", Map.of("version",1,"files",List.of("index.html","style.css","main.js"),"capabilities",List.of(),"taskCapabilities",taskOrders?List.of("tasks.submit","tasks.watch","outputs.readPreview","outputs.download","materials.pick","materials.watch","materials.readThumbnail"):List.of()),
+            "codeBundle", Map.of("version",1,"files",List.of("index.html","style.css","main.js"),"capabilities",List.of(),"taskCapabilities",taskOrders?List.of("tasks.submit","tasks.watch","tasks.newRound","outputs.readPreview","outputs.download","materials.pick","materials.watch","materials.readThumbnail"):List.of()),
             "task", Map.of("mode", taskOrders?"fixedTask":"draftOnly", "inputs", List.of("text"), "outputs", OUTPUT,
                 "acceptanceMode", Map.of("default","manual","values",List.of("manual","auto"),"auto","Server accepts the ordered result; preview when ready and enable download only for state.downloadableOutputIds."),
+                "newRound", "On a real click after ready or failed, await juyi.tasks.newRound() to edit again. Does not place or cancel an order. Only a later explicit submit starts a fresh order. Retains confirmed materials from this page session.",
                 "required", List.of("agentId", "skillKey", "inputLabel", "delivery", "output", "priceWen", "files")),
             "wechat", Map.of("fileDownload", "hostBridgeOnly", "downloadMaxBytes", 8*1024*1024,
                 "saveToAlbum", false, "pickChatFile", taskOrders, "pickExistingMaterial", taskOrders, "selection", "hostConfirmedVersions", "materialsSdk", "pick({text}) opens the host picker on click. watch(callback) emits the confirmed selection as [{id}] and returns unsubscribe. readThumbnail(id) returns a resized PNG Blob for supported images; optional, render in author HTML, revoke object URLs. Never receives original files.",
