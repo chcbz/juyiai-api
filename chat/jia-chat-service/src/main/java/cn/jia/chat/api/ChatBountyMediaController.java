@@ -70,13 +70,22 @@ public class ChatBountyMediaController {
 
     public ChatBountyMediaController(ChatDeliberationService requests,
             PersonalWorkspaceExecutionService executions, HumanSenderIdentityResolver identities,
-            TenantScopeResolver tenants) {
+            TenantScopeResolver tenants, org.springframework.jdbc.core.JdbcTemplate orderDb) {
+        this.orderDb=Objects.requireNonNull(orderDb);
         this.requests = Objects.requireNonNull(requests);
         this.executions = Objects.requireNonNull(executions);
         this.identities = Objects.requireNonNull(identities);
         this.tenants = Objects.requireNonNull(tenants);
     }
 
+    private final org.springframework.jdbc.core.JdbcTemplate orderDb;
+    private boolean downloadAllowed(Authorized allowed,String outputId,String digest){
+        var scope=allowed.scope();
+        return orderDb.queryForObject("""
+            SELECT NOT EXISTS(SELECT 1 FROM agent_quick_tool_order WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND task_id=?
+                AND acceptance_mode='auto' AND NOT (acceptance_status <=> 'accepted' AND accepted_output_id <=> ? AND accepted_hash <=> ?))
+            """,Boolean.class,scope.tenantId(),scope.clientId(),scope.ownerJiacn(),allowed.step().taskId(),outputId,digest);
+    }
     private ChatBountyAssetProjector bountyAssets;
 
     @Autowired(required = false)
@@ -200,6 +209,9 @@ public class ChatBountyMediaController {
             // Bytes and digest are verified by storage before the service returns this descriptor.
             String extension=SAFE_INLINE.get(output.contentMimeType());
             boolean inline=extension!=null&&!download;
+            if(!inline && !downloadAllowed(allowed,outputId,output.sha256())){
+                response.setHeader(HttpHeaders.CACHE_CONTROL,"no-store");response.setStatus(409);return;
+            }
             String attachmentExtension=SAFE_ATTACHMENT.get(output.contentMimeType());
             String filename="output."+(attachmentExtension==null?"bin":attachmentExtension);
             MediaType responseMime=attachmentExtension==null?MediaType.APPLICATION_OCTET_STREAM

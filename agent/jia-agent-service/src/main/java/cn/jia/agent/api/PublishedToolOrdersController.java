@@ -25,16 +25,16 @@ public final class PublishedToolOrdersController {
             @RequestHeader("Idempotency-Key") String key,@RequestBody JsonRequest<Map<String,Object>> request){
         var actor=HostingRentHttp.actor(auth);var d=request==null?null:request.data();
         require(d!=null && fields(d,"publicationSha") && d.get("publicationSha") instanceof String && d.get("text") instanceof String,400,"INVALID_TOOL_CONFIRMATION");
-        return RunningExecutionEndpoint.ok(orders.place(actor,code,key,(String)d.get("publicationSha"),(String)d.get("text"),false,attachments(d)));
+        return RunningExecutionEndpoint.ok(orders.place(actor,code,key,(String)d.get("publicationSha"),(String)d.get("text"),false,attachments(d),Boolean.TRUE.equals(d.get("autoConsent"))));
     }
     @PostMapping("/draft") public ResponseEntity<?> tryDraft(Authentication auth,@PathVariable String code,
             @RequestHeader("Idempotency-Key") String key,@RequestBody JsonRequest<Map<String,Object>> request){
         var actor=HostingRentHttp.actor(auth);var d=request==null?null:request.data();
         require(d!=null && fields(d,"draftSha") && d.get("draftSha") instanceof String && d.get("text") instanceof String,400,"INVALID_TOOL_CONFIRMATION");
-        return RunningExecutionEndpoint.ok(orders.place(actor,code,key,(String)d.get("draftSha"),(String)d.get("text"),true,attachments(d)));
+        return RunningExecutionEndpoint.ok(orders.place(actor,code,key,(String)d.get("draftSha"),(String)d.get("text"),true,attachments(d),Boolean.TRUE.equals(d.get("autoConsent"))));
     }
     private static boolean fields(Map<String,Object> d,String sha){
-        return d.keySet().equals(Set.of(sha,"text")) || d.keySet().equals(Set.of(sha,"text","attachments"));
+        return d.containsKey(sha) && d.containsKey("text") && Set.of(sha,"text","attachments","autoConsent").containsAll(d.keySet()) && (!d.containsKey("autoConsent") || Boolean.TRUE.equals(d.get("autoConsent")));
     }
     static List<InputReference> attachments(Map<String,Object> data){
         if(!data.containsKey("attachments"))return List.of();

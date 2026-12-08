@@ -16,6 +16,7 @@ final class QuickToolContract {
         return Map.of("version", 1, "localPublishable", LOCAL,
             "codeBundle", Map.of("version",1,"files",List.of("index.html","style.css","main.js"),"capabilities",List.of(),"taskCapabilities",taskOrders?List.of("tasks.submit","tasks.watch","outputs.readPreview","outputs.download"):List.of()),
             "task", Map.of("mode", taskOrders?"fixedTask":"draftOnly", "inputs", List.of("text"), "outputs", OUTPUT,
+                "acceptanceMode", Map.of("default","manual","values",List.of("manual","auto"),"auto","Server accepts the ordered result; preview when ready and enable download only for state.downloadableOutputIds."),
                 "required", List.of("agentId", "skillKey", "inputLabel", "delivery", "output", "priceWen", "files")),
             "wechat", Map.of("fileDownload", "hostBridgeOnly", "downloadMaxBytes", 8*1024*1024,
                 "saveToAlbum", false, "pickChatFile", taskOrders, "pickExistingMaterial", taskOrders, "selection", "codeTaskHostConfirmationOnly",
@@ -35,10 +36,18 @@ final class QuickToolContract {
             var files=(Map<?,?>)doc.get("files");
             require(!((String)files.get("index.html")).isBlank() && files.values().stream().mapToLong(v -> ((String)v).getBytes(java.nio.charset.StandardCharsets.UTF_8).length).sum()<=32768,400,"INVALID_TOOL_SOURCE_SIZE");
     }
+    static String acceptanceMode(Map<?,?> doc){
+        if(!doc.containsKey("acceptanceMode"))return "manual";
+        var value=doc.get("acceptanceMode");
+        require("manual".equals(value)||"auto".equals(value),400,"INVALID_ACCEPTANCE_MODE");
+        return (String)value;
+    }
     static String taskDraft(Map<?,?> doc) {
         var keys=Set.of("title","description","operation","agentId","skillKey","inputLabel","delivery","output","priceWen","files");
         validateFiles(doc);
-        require(doc.keySet().equals(keys),400,"INVALID_TASK_TEMPLATE_FIELDS");
+        var actual=new java.util.HashSet<>(doc.keySet());actual.remove("acceptanceMode");
+        acceptanceMode(doc);
+        require(actual.equals(keys),400,"INVALID_TASK_TEMPLATE_FIELDS");
         for (var key: List.of("title","description","agentId","skillKey","inputLabel","delivery")) {
             int limit = switch(key) {case "description", "delivery" -> 1200; case "agentId" -> 100; case "skillKey" -> 64; default -> 80;};
             require(doc.get(key) instanceof String s && !s.isBlank() && s.length()<=limit,400,"INVALID_TASK_TEMPLATE_TEXT");

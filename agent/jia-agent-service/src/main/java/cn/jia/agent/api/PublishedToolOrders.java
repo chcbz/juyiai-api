@@ -26,8 +26,10 @@ public class PublishedToolOrders {
         this.tools=tools;this.lifecycle=lifecycle;
         this.db=db;this.creation=creation;this.assignment=assignment;
     }
-    public record Publication(String title,String delivery,String agentId,String mime,long priceWen,NativeTaskPreparation.Instruction instruction,long revision) {}
-    public record Receipt(String code,String taskId,String publicationSha,long priceWen) {}
+    public record Publication(String title,String delivery,String agentId,String mime,long priceWen,NativeTaskPreparation.Instruction instruction,long revision,String acceptanceMode) {
+        public Publication {if(acceptanceMode==null)acceptanceMode="manual";}
+    }
+    public record Receipt(String code,String taskId,String publicationSha,long priceWen,String acceptanceMode,String acceptanceStatus,String acceptedOutputId) {}
     private static String digest(Object value){return PositionSkillService.hash(SkillCanonicalJson.write(value));}
     static String draftSha(String code,long revision,String document){return digest(List.of("tool-draft-v1",code,revision,document));}
     @Transactional(rollbackFor=Exception.class)
@@ -40,13 +42,19 @@ public class PublishedToolOrders {
     }
     @Transactional(rollbackFor=Exception.class)
     public Receipt place(Actor actor,String code,String key,String expected,String text,boolean draft,List<AgentTaskCreationOperationService.InputReference> attachments){
+
+        return place(actor,code,key,expected,text,draft,attachments,false);
+    }
+    @Transactional(rollbackFor=Exception.class)
+    public Receipt place(Actor actor,String code,String key,String expected,String text,boolean draft,List<AgentTaskCreationOperationService.InputReference> attachments,boolean autoConsent){
         require(code!=null && code.matches("t_[A-Za-z0-9_-]{22}") && key!=null && key.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}") && expected!=null && expected.matches("[0-9a-f]{64}") && text!=null && !text.isBlank() && text.length()<=4000,400,"INVALID_TOOL_CONFIRMATION");
         var operation=digest(List.of(draft?"tool-draft-order-v1":"tool-order-v1",actor.tenantId(),actor.clientId(),actor.ownerJiacn(),actor.actorId(),code,key));
         var request=attachments.isEmpty()?digest(List.of(expected,text)):digest(List.of(expected,text,attachments.stream().map(a->List.of(a.fileId(),a.version())).toList()));
+        if(autoConsent)request=digest(List.of(request,"auto"));
         db.update("INSERT INTO agent_quick_tool_order(operation_sha,request_sha,tenant_id,client_id,owner_jiacn,payer,code,publication_sha) VALUES(?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE operation_sha=operation_sha",operation,request,actor.tenantId(),actor.clientId(),actor.ownerJiacn(),actor.actorId(),code,expected);
-        var row=db.queryForMap("SELECT request_sha,task_id,price_wen FROM agent_quick_tool_order WHERE operation_sha=? FOR UPDATE",operation);
+        var row=db.queryForMap("SELECT request_sha,task_id,price_wen,acceptance_mode,acceptance_status,accepted_output_id FROM agent_quick_tool_order WHERE operation_sha=? FOR UPDATE",operation);
         require(request.equals(row.get("request_sha")),409,"TOOL_CONFIRMATION_CHANGED");
-        if(row.get("task_id")!=null)return new Receipt(code,(String)row.get("task_id"),expected,((Number)row.get("price_wen")).longValue());
+        if(row.get("task_id")!=null)return new Receipt(code,(String)row.get("task_id"),expected,((Number)row.get("price_wen")).longValue(),(String)row.getOrDefault("acceptance_mode","manual"),(String)row.get("acceptance_status"),(String)row.get("accepted_output_id"));
         Publication pub;
         if(draft){
             var owner=new cn.jia.agent.mapper.QuickToolMapper.Owner(actor.tenantId(),actor.clientId(),actor.ownerJiacn());
@@ -61,16 +69,17 @@ public class PublishedToolOrders {
             var snapshot=snapshots.getFirst();require(expected.equals(digest(json.readValue(snapshot,Map.class))),409,"TOOL_PUBLICATION_CHANGED");
             pub=json.readValue(snapshot,Publication.class);
         }
+        require((autoConsent?"auto":"manual").equals(pub.acceptanceMode()),409,"TOOL_ACCEPTANCE_TERMS_CHANGED");
         var scope=new AgentTaskCreationOperationService.Scope(actor.tenantId(),actor.clientId(),actor.ownerJiacn());
         var cmd=new AgentTaskCreationOperationService.CreateCommand(2,pub.title(),true,pub.delivery()+"\n\n"+text,false,null,false,null,attachments);
         var task=creation.create(scope,"tool-"+operation,cmd);require(!task.replay(),409,"MISSING_ORIGINAL_TOOL_RECEIPT");
         String taskId=task.receipt().taskId();assignment.assign(actor,taskId,cn.jia.agent.service.FixedOrderInitialAction.KEY_PREFIX+operation,new PublishedToolAssignment.Terms(expected,pub.agentId(),pub.instruction(),pub.mime(),pub.priceWen()));
-        require(db.update("UPDATE agent_quick_tool_order SET task_id=?,price_wen=? WHERE operation_sha=? AND task_id IS NULL",taskId,pub.priceWen(),operation)==1,409,"TOOL_ORDER_CHANGED");
-        return new Receipt(code,taskId,expected,pub.priceWen());
+        require(db.update("UPDATE agent_quick_tool_order SET task_id=?,price_wen=?,acceptance_mode=?,acceptance_status=? WHERE operation_sha=? AND task_id IS NULL",taskId,pub.priceWen(),pub.acceptanceMode(),autoConsent?"pending":null,operation)==1,409,"TOOL_ORDER_CHANGED");
+        return new Receipt(code,taskId,expected,pub.priceWen(),pub.acceptanceMode(),autoConsent?"pending":null,null);
     }
     @Transactional(readOnly=true)
     public Receipt read(Actor actor,String code,String taskId){
-        var rows=db.query("SELECT publication_sha,price_wen FROM agent_quick_tool_order WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND payer=? AND code=? AND task_id=?",(rs,n)->new Receipt(code,taskId,rs.getString(1),rs.getLong(2)),actor.tenantId(),actor.clientId(),actor.ownerJiacn(),actor.actorId(),code,taskId);
+        var rows=db.query("SELECT publication_sha,price_wen,acceptance_mode,acceptance_status,accepted_output_id FROM agent_quick_tool_order WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND payer=? AND code=? AND task_id=?",(rs,n)->new Receipt(code,taskId,rs.getString(1),rs.getLong(2),rs.getString(3),rs.getString(4),rs.getString(5)),actor.tenantId(),actor.clientId(),actor.ownerJiacn(),actor.actorId(),code,taskId);
         require(rows.size()==1,404,"TOOL_ORDER_NOT_FOUND");return rows.getFirst();
     }
 }

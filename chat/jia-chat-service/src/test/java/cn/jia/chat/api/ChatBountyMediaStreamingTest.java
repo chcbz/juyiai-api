@@ -26,6 +26,7 @@ class ChatBountyMediaStreamingTest {
     final PersonalWorkspaceExecutionService.OwnerScope scope=new PersonalWorkspaceExecutionService.OwnerScope("0","client","owner");
     static final String PATH="/chat/requests/request/steps/step/outputs/output";
     static final String HASH="a".repeat(64);
+    final org.springframework.jdbc.core.JdbcTemplate db=mock(org.springframework.jdbc.core.JdbcTemplate.class);
     MockMvc mvc;
     VirtualFile opened;
     @BeforeEach void setup() {
@@ -40,7 +41,15 @@ class ChatBountyMediaStreamingTest {
         when(files.get(scope,"execution")).thenReturn(new PersonalWorkspaceExecutionService.ExecutionView(
                 "execution","task","run","42","agent","RESULT_COMMITTED",null,null,1,"text/plain",List.of(),null,
                 "CONVERSATION",null,null,null));
-        mvc=MockMvcBuilders.standaloneSetup(new ChatBountyMediaController(requests,files,identities,tenants)).build();
+        downloadPolicy(true);
+        mvc=MockMvcBuilders.standaloneSetup(new ChatBountyMediaController(requests,files,identities,tenants,db)).build();
+    }
+    void downloadPolicy(boolean permitted){when(db.queryForObject(anyString(),eq(Boolean.class),eq("0"),eq("client"),eq("owner"),eq("task"),eq("output"),eq(HASH))).thenReturn(permitted);}
+    @Test void pendingAcceptanceBlocksAttachmentNotInlinePreview() throws Exception {
+        downloadPolicy(false);source(8,"image/png");
+        mvc.perform(get(PATH).principal(auth)).andExpect(status().isOk());
+        mvc.perform(get(PATH).param("download","true").principal(auth)).andExpect(status().isConflict()).andExpect(content().bytes(new byte[0]));
+        source(8,"text/html");mvc.perform(head(PATH).principal(auth)).andExpect(status().isConflict());
     }
     void source(long size,String mime) {
         when(files.openConversationOutput(scope,"execution","run","output")).thenAnswer(i -> {
@@ -104,7 +113,7 @@ class ChatBountyMediaStreamingTest {
     }
     @Test void assetDigestMismatchClosesBeforeHeadersOrBytes() {
         source(16,"image/png");
-        var controller=new ChatBountyMediaController(requests,files,identities,tenants);
+        var controller=new ChatBountyMediaController(requests,files,identities,tenants,db);
         var response=new org.springframework.mock.web.MockHttpServletResponse();
         assertThrows(ChatDeliberationException.class,()->controller.contentForAsset("request","step","output",false,
                 null,null,new org.springframework.mock.web.MockHttpServletRequest("GET",PATH),auth,response,"b".repeat(64)));

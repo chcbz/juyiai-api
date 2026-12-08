@@ -134,6 +134,10 @@ class ExecutionQuickToolsTest {
         assertThrows(PositionSkillException.class,()->ExecutionQuickToolsController.document(page));
         page.put("files",Map.of("index.html","<main>ok</main>","style.css","","main.js",""));
         assertTrue(ExecutionQuickToolsController.document(page).contains("\"priceWen\":30"));
+        assertEquals("manual",QuickToolContract.acceptanceMode(page));
+        page.put("acceptanceMode","auto");assertTrue(QuickToolContract.document(page).contains("\"acceptanceMode\":\"auto\""));
+        page.put("acceptanceMode",null);assertThrows(PositionSkillException.class,()->QuickToolContract.document(page));
+        page.put("acceptanceMode","automatic");assertThrows(PositionSkillException.class,()->QuickToolContract.document(page));page.remove("acceptanceMode");
         for(var invalid:List.of(-1,1.5,"30")){page.put("priceWen",invalid);assertThrows(PositionSkillException.class,()->ExecutionQuickToolsController.document(page));}
         page.put("priceWen",0);page.put("endpoint","external");assertThrows(PositionSkillException.class,()->ExecutionQuickToolsController.document(page));
         assertFalse(QuickToolContract.LOCAL.contains("task"));

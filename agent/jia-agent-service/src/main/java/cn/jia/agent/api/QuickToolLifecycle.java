@@ -40,7 +40,7 @@ class QuickToolLifecycle {
     PublishedToolOrders.Publication taskTerms(QuickToolMapper.Owner owner, Map<?,?> doc, long revision){
         require("task".equals(doc.get("operation")),409,"TASK_TOOL_REQUIRED");
         require(taskOrders,409,"TASK_PUBLICATION_NOT_READY");var pin=publication.requireCandidate(owner,doc);
-        return new PublishedToolOrders.Publication((String)doc.get("title"),(String)doc.get("delivery"),(String)doc.get("agentId"),"image".equals(doc.get("output"))?"image/png":"application/octet-stream",((Number)doc.get("priceWen")).longValue(),pin,revision);
+        return new PublishedToolOrders.Publication((String)doc.get("title"),(String)doc.get("delivery"),(String)doc.get("agentId"),"image".equals(doc.get("output"))?"image/png":"application/octet-stream",((Number)doc.get("priceWen")).longValue(),pin,revision,QuickToolContract.acceptanceMode(doc));
     }
     @Transactional public int withdraw(QuickToolMapper.Owner owner,String code,long rev){
         var row=tools.owned(owner,code);require(row!=null,404,"TOOL_NOT_FOUND");require(row.published() && row.revision()==rev,409,"TOOL_CHANGED_OR_UNAVAILABLE");

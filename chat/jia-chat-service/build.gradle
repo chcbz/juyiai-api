@@ -203,6 +203,7 @@ def mmdControlledImageBridgeSourceSet = sourceSets.create('mmdControlledImageBri
     java {
         srcDir 'src/test/java'
         include 'cn/jia/chat/service/NativeConversationWorkNotifierTest.java'
+        include 'cn/jia/chat/api/ChatBountyMediaStreamingTest.java'
         include 'cn/jia/chat/service/FixedOrderExecutionTest.java'
         include 'cn/jia/chat/api/DiscussionGrantErrorTest.java'
         srcDir 'src/mmdRegressionTest/java'

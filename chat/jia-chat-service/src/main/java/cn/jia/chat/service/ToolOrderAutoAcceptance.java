@@ -1,0 +1,84 @@
+package cn.jia.chat.service;
+
+import java.util.List;
+import java.util.Objects;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+/** Only new, explicitly opted-in fixed orders. The original submission and review services own all mutations. */
+@Component
+@ConditionalOnProperty(prefix="chat",name={"delivery-review.enabled","selected-output-finalization.enabled"},havingValue="true")
+public class ToolOrderAutoAcceptance {
+    private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(ToolOrderAutoAcceptance.class);
+    private final JdbcTemplate db;
+    private final ChatSelectedOutputFinalizationService submissions;
+    private final ChatTaskDeliveryReviewReadService batches;
+    private final ChatTaskDeliveryReviewService reviews;
+    ToolOrderAutoAcceptance(JdbcTemplate db,ChatSelectedOutputFinalizationService submissions,ChatTaskDeliveryReviewReadService batches,ChatTaskDeliveryReviewService reviews){
+        this.db=db;this.submissions=submissions;this.batches=batches;this.reviews=reviews;
+    }
+    record Order(String key,String task,String tenant,String client,String owner){}
+    record Source(String request,String step,String conversation,long revision,String output,String hash){}
+    // The bootstrap outbox identifies the *original* request; a later turn in the same task is not eligible.
+    static final String SOURCE="""
+        SELECT s.request_id,s.step_id,s.conversation_id,s.assignment_revision,a.output_id,a.sha256
+        FROM agent_task_bounty_bootstrap_outbox b JOIN chat_interaction_step s
+          ON s.tenant_id=b.tenant_id AND s.client_id=b.client_id AND s.owner_jiacn=b.owner_jiacn
+          AND s.request_id=b.admitted_request_id AND s.conversation_id=b.admitted_conversation_id AND s.task_id=b.task_id
+          AND s.assignment_revision=b.assignment_revision AND s.grant_id=b.grant_id AND s.step_number=1
+        JOIN chat_step_execution_link l ON l.tenant_id=s.tenant_id AND l.client_id=s.client_id AND l.owner_jiacn=s.owner_jiacn AND l.step_id=s.step_id
+        JOIN agent_personal_workspace_execution_output o ON o.execution_id=l.execution_id AND o.tenant_id=s.tenant_id AND o.client_id=s.client_id AND o.owner_jiacn=s.owner_jiacn
+        LEFT JOIN chat_conversation_asset a ON a.execution_id=l.execution_id AND a.tenant_id=s.tenant_id AND a.client_id=s.client_id AND a.owner_jiacn=s.owner_jiacn AND a.step_id=s.step_id AND a.request_id=s.request_id AND a.conversation_id=s.conversation_id AND a.output_id=o.output_id AND a.sha256=o.content_hash
+        WHERE b.source_business_action_id=? AND b.task_id=? AND b.tenant_id=? AND b.client_id=? AND b.owner_jiacn=? AND b.status='ADMITTED'
+          AND s.state='RESULT_COMMITTED' AND l.state='RESULT_COMMITTED' AND o.output_state='COMMITTED'
+        """;
+    @Scheduled(fixedDelay=2000)
+    public void drain(){
+        long now=System.currentTimeMillis();
+        var orders=db.query("SELECT operation_sha,task_id,tenant_id,client_id,owner_jiacn FROM agent_quick_tool_order WHERE acceptance_status='pending' AND acceptance_mode='auto' AND next_review_at<=? ORDER BY next_review_at,operation_sha LIMIT 8",(r,i)->new Order(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5)),now);
+        for(var o:orders){
+            if(db.update("UPDATE agent_quick_tool_order SET next_review_at=? WHERE operation_sha=? AND acceptance_status='pending' AND next_review_at<=?",now+5000,o.key,now)!=1)continue;
+            try{process(o);}catch(RuntimeException e){LOG.warn("Tool acceptance retry task={} cause={}",o.task,e.getClass().getSimpleName());db.update("UPDATE agent_quick_tool_order SET next_review_at=?,review_attempts=review_attempts+1,acceptance_status=IF(review_attempts>=20,'failed','pending') WHERE operation_sha=? AND acceptance_status='pending'",now+15000,o.key);}
+        }
+    }
+    private void process(Order o){
+        var source=db.query(SOURCE,(r,i)->new Source(r.getString(1),r.getString(2),r.getString(3),r.getLong(4),r.getString(5),r.getString(6)),"ASSIGN_AND_START:fixed-tool-"+o.key,o.task,o.tenant,o.client,o.owner);
+        if(source.isEmpty())return;
+        if(source.size()!=1){fail(o);return;} // Fixed order declares one artifact. Never select an arbitrary output.
+        var s=source.getFirst();if(s.output==null)return;
+        var owner=new ChatDeliveryReviewContract.Scope(o.tenant,o.client,o.owner);
+        var scope=new ChatSelectedOutputFinalizationService.Scope(o.tenant,o.client,o.owner);
+        var key="tool-submit-"+o.key;
+        var selected=List.of(new ChatSelectedOutputFinalizationService.Selection(s.request,s.step,s.output,s.hash,"工具成果","RESULT"));
+        ChatSelectedOutputFinalizationService.Receipt submission;
+        try{submission=submissions.getByKey(scope,o.task,key);}catch(ChatSelectedOutputFinalizationStore.Missing absent){submission=null;}
+        if(submission==null || !"completed".equals(submission.state())){
+            if(submission!=null && (!selected.equals(submission.selectedOutputs()) || ("failed".equals(submission.state())&&!submission.retryable()))){fail(o);return;}
+            var version=submission==null?batches.read(owner,o.task).taskVersion():submission.expectedTaskVersion();
+            submission=submissions.submit(scope,o.task,key,new ChatSelectedOutputFinalizationService.Command(Long.parseLong(version),s.revision,s.conversation,"工具成果",selected));
+        }
+        if(!"completed".equals(submission.state())||!"SUBMITTED".equals(submission.stage()))return;
+        if(!selected.equals(submission.selectedOutputs())){fail(o);return;}
+        var reviewKey="tool-accept-"+o.key;
+        ChatDeliveryReviewContract.Receipt receipt;
+        try{receipt=reviews.byKey(owner,o.task,reviewKey);}catch(ChatDeliveryReviewContract.Missing absent){receipt=null;}
+        if(receipt==null||"PROCESSING".equals(receipt.state())){
+            var context=batches.read(owner,o.task);var batch=context.currentDelivery();
+            if(batch==null||!Objects.equals(batch.deliveryId(),submission.deliveryId())||!orderedResult(batch,s)||!Long.toString(s.revision).equals(context.assignmentRevision())){fail(o);return;}
+            if(receipt==null&&!batch.allowedActions().contains("ACCEPT"))return;
+            receipt=reviews.accept(owner,o.task,reviewKey,new ChatDeliveryReviewContract.Accept(batch.deliveryId(),Long.parseLong(context.taskVersion()),Long.parseLong(batch.deliveryVersion()),s.revision,batch.batchSha256()));
+        }
+        if("COMMITTED".equals(receipt.state()) && "ACCEPT".equals(receipt.decision()) && submission.deliveryId().equals(receipt.deliveryId()))
+            db.update("UPDATE agent_quick_tool_order SET acceptance_status='accepted',accepted_output_id=?,accepted_hash=? WHERE operation_sha=? AND acceptance_status='pending'",s.output,s.hash,o.key);
+        else if(!"PROCESSING".equals(receipt.state()))fail(o);
+    }
+    static boolean orderedResult(ChatTaskDeliveryReviewReadService.Batch batch, Source s){
+        var results=batch.items().stream().filter(item->!"MANIFEST".equals(item.displayRole())).toList();
+        if(results.size()!=1)return false;
+        var item=results.getFirst();return "RESULT".equals(item.displayRole()) && s.hash.equals(item.contentHash()) &&
+            java.util.Map.of("kind","CONVERSATION_OUTPUT","requestId",s.request,"stepId",s.step,"outputId",s.output).equals(item.source());
+    }
+    private void fail(Order o){db.update("UPDATE agent_quick_tool_order SET acceptance_status='failed' WHERE operation_sha=? AND acceptance_status='pending'",o.key);}
+}

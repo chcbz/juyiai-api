@@ -8,6 +8,15 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class FixedOrderExecutionTest {
+    @org.junit.jupiter.api.Test void acceptanceMatchesOriginalResultNotManifestOrSibling(){
+        var source=new ToolOrderAutoAcceptance.Source("req","step","conv",1,"out","hash");
+        var result=new ChatTaskDeliveryReviewReadService.Item("a","1","hash","RESULT","RESULT",java.util.Map.of("kind","CONVERSATION_OUTPUT","requestId","req","stepId","step","outputId","out"),null);
+        var manifest=new ChatTaskDeliveryReviewReadService.Item("m","1","manifesthash","manifest","MANIFEST",null,null);
+        var batch=new ChatTaskDeliveryReviewReadService.Batch("d","1","SUBMITTED","digest","",1,java.util.List.of(manifest,result),java.util.List.of("ACCEPT"));
+        org.junit.jupiter.api.Assertions.assertTrue(ToolOrderAutoAcceptance.orderedResult(batch,source));
+        org.junit.jupiter.api.Assertions.assertFalse(ToolOrderAutoAcceptance.orderedResult(batch,new ToolOrderAutoAcceptance.Source("req","step","conv",1,"other","hash")));
+    }
+
     final AgentTaskExecutionGrantService.Scope owner=new AgentTaskExecutionGrantService.Scope("0","client","owner");
     final FixedOrderInitialAction orders=mock(FixedOrderInitialAction.class);
     final AgentTaskExecutionGrantService grants=mock(AgentTaskExecutionGrantService.class);
