@@ -167,6 +167,41 @@ class ExecutionQuickToolsTest {
         assertFalse(QuickToolContract.LOCAL.contains("task"));
         assertEquals("draftOnly",((Map<?,?>)QuickToolContract.describe().get("task")).get("mode"));
     }
+    @Test void fileMimeIsAdvertisedValidatedAndFrozenForDraftTrialAndPublication(){
+        var page=new HashMap<String,Object>(Map.of("operation","task","title","交付","description","填入要求",
+                "agentId","agent-id","skillKey","installed-skill","inputLabel","要求","delivery","一个结果文件",
+                "output","file","priceWen",0,"files",Map.of("index.html","<main>ok</main>","style.css","","main.js","")));
+        var repo=mock(QuickToolMapper.class);var checks=mock(QuickToolPublicationCheck.class);
+        var lifecycle=new QuickToolLifecycle(repo,checks,true);var owner=new QuickToolMapper.Owner("t","c","me");
+        var code="t_"+"x".repeat(22);
+        var mimeField=(Map<?,?>)((Map<?,?>)QuickToolContract.describe(true).get("task")).get("outputMimeType");
+        assertEquals("file",mimeField.get("appliesTo"));
+        assertEquals("application/octet-stream",lifecycle.taskTerms(owner,page,1).mime());
+        page.put("output","image");
+        assertEquals("image/png",lifecycle.taskTerms(owner,page,1).mime());
+        page.put("outputMimeType","application/pdf");
+        assertThrows(PositionSkillException.class,()->QuickToolContract.document(page));
+        page.put("output","file");
+        for(var mime:(List<?>)mimeField.get("values")){
+            page.put("outputMimeType",mime);
+            assertEquals(mime,lifecycle.taskTerms(owner,page,1).mime());
+            assertDoesNotThrow(()->QuickToolContract.document(page));
+        }
+        for(var invalid:Arrays.asList(null,"","text/html","image/svg+xml","application/pdf;foo=bar",List.of("application/pdf"))){
+            page.put("outputMimeType",invalid);
+            assertEquals("INVALID_TOOL_OUTPUT_MIME_TYPE",assertThrows(PositionSkillException.class,
+                    ()->QuickToolContract.document(page)).getMessage());
+        }
+        page.put("outputMimeType","application/pdf");
+        var source=QuickToolContract.document(page);
+        when(repo.owned(owner,code)).thenReturn(new QuickToolMapper.Draft(code,1,source,false,false));
+        var frozen=org.mockito.ArgumentCaptor.forClass(String.class);
+        lifecycle.publish(owner,code,1,false);
+        verify(repo).publishTask(eq(owner),eq(code),eq(1L),eq(false),frozen.capture(),anyLong());
+        var snapshot=tools.jackson.databind.json.JsonMapper.builder().build().readValue(frozen.getValue(),PublishedToolOrders.Publication.class);
+        assertEquals("application/pdf",snapshot.mime());
+        assertEquals(2,snapshot.revision());
+    }
     @Test void beingTheAuthorsOwnAgentDoesNotConferPublicAvailability(){
         var agents=mock(cn.jia.agent.dao.AgentExternalServicePolicyDao.class);var installs=mock(InstalledSkillDescriptorLookup.class);
         when(agents.selected("t","c","me",List.of("a"),true)).thenReturn(List.of(new cn.jia.agent.dao.AgentExternalServicePolicyDao.QuoteIdentity("a","me",42,0L)));

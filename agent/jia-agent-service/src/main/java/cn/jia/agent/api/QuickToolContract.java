@@ -11,11 +11,19 @@ final class QuickToolContract {
     private QuickToolContract() {}
     static final List<String> LOCAL = List.of("code");
     static final List<String> OUTPUT = List.of("image", "file");
+    private static final String GENERIC_FILE = "application/octet-stream";
+    // Formats supported by both the native artifact collector and the attachment download.
+    // Do not let authored templates select arbitrary/active response content types.
+    private static final List<String> FILE_MIME_TYPES = List.of(GENERIC_FILE, "application/pdf", "text/plain",
+            "text/markdown", "application/json", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation");
     static Map<String,Object> describe() {return describe(false);}
     static Map<String,Object> describe(boolean taskOrders) {
         return Map.of("version", 1, "localPublishable", LOCAL,
             "codeBundle", Map.of("version",1,"files",List.of("index.html","style.css","main.js"),"capabilities",List.of(),"taskCapabilities",taskOrders?List.of("tasks.submit","tasks.watch","tasks.newRound","outputs.readPreview","outputs.download","materials.pick","materials.watch","materials.readThumbnail"):List.of()),
             "task", Map.of("mode", taskOrders?"fixedTask":"draftOnly", "inputs", List.of("text"), "outputs", OUTPUT,
+                "outputMimeType", Map.of("optional", true, "appliesTo", "file", "default", GENERIC_FILE, "values", FILE_MIME_TYPES),
                 "acceptanceMode", Map.of("default","manual","values",List.of("manual","auto"),"auto","Server accepts the ordered result; preview when ready and enable download only for state.downloadableOutputIds."),
                 "newRound", "On a real click after ready or failed, await juyi.tasks.newRound() to edit again. Does not place or cancel an order. Only a later explicit submit starts a fresh order. Retains confirmed materials from this page session.",
                 "required", List.of("agentId", "skillKey", "inputLabel", "delivery", "output", "priceWen", "files")),
@@ -43,10 +51,18 @@ final class QuickToolContract {
         require("manual".equals(value)||"auto".equals(value),400,"INVALID_ACCEPTANCE_MODE");
         return (String)value;
     }
+    static String outputMimeType(Map<?,?> doc) {
+        boolean image = "image".equals(doc.get("output"));
+        if (!doc.containsKey("outputMimeType")) return image ? "image/png" : GENERIC_FILE;
+        var value = doc.get("outputMimeType");
+        require("file".equals(doc.get("output")) && value instanceof String mime && FILE_MIME_TYPES.contains(mime),
+                400, "INVALID_TOOL_OUTPUT_MIME_TYPE");
+        return (String)value;
+    }
     static String taskDraft(Map<?,?> doc) {
         var keys=Set.of("title","description","operation","agentId","skillKey","inputLabel","delivery","output","priceWen","files");
         validateFiles(doc);
-        var actual=new java.util.HashSet<>(doc.keySet());actual.remove("acceptanceMode");
+        var actual=new java.util.HashSet<>(doc.keySet());actual.remove("acceptanceMode");actual.remove("outputMimeType");
         acceptanceMode(doc);
         require(actual.equals(keys),400,"INVALID_TASK_TEMPLATE_FIELDS");
         for (var key: List.of("title","description","agentId","skillKey","inputLabel","delivery")) {
@@ -54,6 +70,7 @@ final class QuickToolContract {
             require(doc.get(key) instanceof String s && !s.isBlank() && s.length()<=limit,400,"INVALID_TASK_TEMPLATE_TEXT");
         }
         require(doc.get("output") instanceof String s && OUTPUT.contains(s),400,"INVALID_DELIVERY_TYPE");
+        outputMimeType(doc);
         Object price=doc.get("priceWen");
         require((price instanceof Integer || price instanceof Long) && ((Number)price).longValue()>=0 && ((Number)price).longValue()<=9007199254740991L,400,"INVALID_FIXED_PRICE_WEN");
         return SkillCanonicalJson.write(doc);
