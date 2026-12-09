@@ -16,6 +16,22 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class ExecutionQuickToolsTest {
+    @Test void runtimeActivityOnlyAdmitsExactAuthenticatedPostLane(){
+        String path="/internal/agent/executions/exec/runs/run/activity";
+        var req=new org.springframework.mock.web.MockHttpServletRequest("POST",path);
+        assertTrue(AgentRuntimeAuthenticationFilter.selectsRuntimeCredentialLane(req));assertTrue(AgentRuntimeAuthenticationFilter.allowed(req));
+        req.setQueryString("extra=1");assertFalse(AgentRuntimeAuthenticationFilter.allowed(req));
+        assertFalse(AgentRuntimeAuthenticationFilter.allowed(new org.springframework.mock.web.MockHttpServletRequest("GET",path)));
+    }
+    @Test void externalWaitCannotOverrideTerminalOrProduceAReceipt(){
+        assertEquals("QUEUED",ToolOrderActivityController.phase(null,null,null,false,null));
+        assertEquals("RUNNING",ToolOrderActivityController.phase(null,null,"c",false,"ADMITTED"));
+        assertEquals("WAITING_PROVIDER",ToolOrderActivityController.phase("pending","RUNNING","c",true,"ADMITTED"));
+        assertEquals("FAILED",ToolOrderActivityController.phase(null,null,null,false,"DEAD"));
+        assertEquals("RESULT_READY",ToolOrderActivityController.phase(null,"RESULT_COMMITTED","c",true,"ADMITTED"));
+        assertEquals("ACCEPTING",ToolOrderActivityController.phase("pending","RESULT_COMMITTED","c",true,"ADMITTED"));
+        assertEquals("ACCEPTED",ToolOrderActivityController.phase("accepted","RESULT_COMMITTED","c",true,"ADMITTED"));
+    }
     @Test void confirmedMaterialSdkIsOnlyAdvertisedForTaskTools(){
         for(boolean enabled:List.of(false,true)){
             var bundle=(Map<?,?>)QuickToolContract.describe(enabled).get("codeBundle");

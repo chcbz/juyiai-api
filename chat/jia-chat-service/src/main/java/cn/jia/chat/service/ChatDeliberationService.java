@@ -1524,6 +1524,9 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
         if (dao.insertEvent(event) != 1 || event.getEventSequence() == null) {
             throw persistence("Unable to persist conversation event");
         }
+        if (outboxEvents!=null && "agent_message".equals(eventType) && "agent".equals(payload.get("senderType"))) {
+            outboxEvents.publishEvent(new TaskActivityChanged.PublicReply(turn.getTenantId(),turn.getClientId(),turn.getOwnerJiacn(),turn.getConversationId(),turn.getRequestId()));
+        }
         closePreviewAfterCommit(turn);
         return event;
     }

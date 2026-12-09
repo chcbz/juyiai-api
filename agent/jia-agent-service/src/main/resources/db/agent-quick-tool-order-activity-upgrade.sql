@@ -1,0 +1,5 @@
+ALTER TABLE agent_quick_tool_order
+ ADD COLUMN activity_fence BIGINT NOT NULL DEFAULT 0,
+ ADD COLUMN activity_sequence BIGINT NOT NULL DEFAULT 0,
+ ADD COLUMN activity_waiting BOOLEAN NOT NULL DEFAULT FALSE,
+ ADD COLUMN activity_changed_at BIGINT NOT NULL DEFAULT 0;

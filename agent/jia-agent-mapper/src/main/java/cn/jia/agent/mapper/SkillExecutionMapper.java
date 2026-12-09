@@ -9,6 +9,20 @@ import org.apache.ibatis.annotations.Update;
 /** No unscoped BaseMapper writes. Caller must hold the existing runtime/task/PWE fences
  * and commit main and attachment transitions in one transaction. */
 public interface SkillExecutionMapper {
+    // Read-model fields on the original fixed order only. No status, lease or money mutation.
+    @Update("""
+      UPDATE agent_quick_tool_order o JOIN agent_task_bounty_bootstrap_outbox b
+        ON b.task_id=BINARY o.task_id AND b.tenant_id=BINARY o.tenant_id AND b.client_id=BINARY o.client_id AND b.owner_jiacn=BINARY o.owner_jiacn
+        AND b.source_business_action_id=CONCAT('ASSIGN_AND_START:fixed-tool-',o.operation_sha)
+      JOIN chat_interaction_step s ON s.task_id=b.task_id AND s.tenant_id=b.tenant_id AND s.client_id=b.client_id AND s.owner_jiacn=b.owner_jiacn
+        AND s.conversation_id=b.admitted_conversation_id AND s.request_id=b.admitted_request_id AND s.grant_id=b.grant_id AND s.assignment_revision=b.assignment_revision AND s.step_number=1
+      JOIN chat_step_execution_link l ON l.tenant_id=s.tenant_id AND l.client_id=s.client_id AND l.owner_jiacn=s.owner_jiacn AND l.step_id=s.step_id
+      SET o.activity_fence=#{fence},o.activity_sequence=#{seq},o.activity_waiting=#{waiting},o.activity_changed_at=#{now}
+      WHERE o.tenant_id=#{tenant} AND o.client_id=#{client} AND o.owner_jiacn=#{owner} AND o.task_id=#{task}
+        AND l.execution_id=#{execution} AND s.state='RUNNING' AND (o.activity_fence<#{fence} OR (o.activity_fence=#{fence} AND o.activity_sequence<#{seq}))
+      """)
+    int activity(@Param("tenant") String tenant,@Param("client") String client,@Param("owner") String owner,@Param("task") String task,
+        @Param("execution") String execution,@Param("fence") long fence,@Param("seq") long seq,@Param("waiting") boolean waiting,@Param("now") long now);
     String EXACT_SCOPE = """
             tenant_id=#{tenant} AND client_id=#{client} AND owner_jiacn=#{owner}
             AND execution_id=#{execution}

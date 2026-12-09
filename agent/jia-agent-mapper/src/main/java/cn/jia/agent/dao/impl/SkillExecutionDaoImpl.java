@@ -16,6 +16,9 @@ public final class SkillExecutionDaoImpl implements SkillExecutionDao {
         this.mapper = Objects.requireNonNull(mapper);
     }
 
+    @Override public int activity(String tenant,String client,String owner,String task,String execution,long fence,long seq,boolean waiting,long now) {
+        return mapper.activity(tenant,client,owner,task,execution,fence,seq,waiting,now);
+    }
     public String snapshotDigest(String tenant,String client,String owner,String execution) {
         return mapper.snapshotDigest(tenant,client,owner,execution);
     }

@@ -63,7 +63,7 @@ public final class AgentRuntimeAuthenticationFilter extends OncePerRequestFilter
                 || evidenceRead(request,path) || discussionCapture(request,path)
                 || "GET".equals(request.getMethod()) && path.equals("/internal/agent/executions/commands")
                 || request.getQueryString() == null && "POST".equals(request.getMethod())
-                && path.matches("/internal/agent/executions/" + id + "/runs/" + id + "/(?:skill-selection|business/[a-z][a-z0-9-]{0,63}/(?:lookup|commit|receipt))")
+                && path.matches("/internal/agent/executions/" + id + "/runs/" + id + "/(?:activity|skill-selection|business/[a-z][a-z0-9-]{0,63}/(?:lookup|commit|receipt))")
                 || "POST".equals(request.getMethod()) && path.matches("/internal/agent/executions/" + id
                 + "/runs/" + id + "/(?:inputs(?:/" + id + "/content)?|lease(?:/renew)?|failure|resume|usage|provider-usage|effects/" + id + "/(?:start|result)|result-commits/" + id
                 + "|outputs/" + id + "/content)")

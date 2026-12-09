@@ -1645,6 +1645,19 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
                 ||!same(access.scopeKey(),"task:"+execution.getTaskId()))throw failure(Reason.NOT_FOUND);
         return access;
     }
+    @Override public boolean observeActivity(RuntimeScope authenticated,String executionId,String runId,cn.jia.agent.service.SkillExecutionService.Activity a) {
+        var scope=executionScope(authenticated,executionId,runId);nativeAuthentication(scope);
+        if(a==null||a.waiting()==null||a.sequence()==null||!a.sequence().matches("[1-9][0-9]{0,8}"))throw failure(Reason.TASK_CONFLICT);
+        return nativeMutation(scope,()->withConversationRoot(scope,executionId,runId,true,execution->{
+            requireConversationFence(scope,execution,a.fence(),false);
+            if(!Objects.equals(6,execution.getExecutionProtocolVersion()) || execution.getTaskId()==null)throw failure(Reason.NOT_FOUND);
+            requireSkillSnapshot(skillRow(skillOwner(scope),executionId,false),executionId,a.snapshotDigest());
+            int changed=skillExecutions.activity(scope.tenantId(),scope.clientId(),execution.getOwnerJiacn(),execution.getTaskId(),executionId,
+                a.fence().version(),Long.parseLong(a.sequence()),a.waiting(),System.currentTimeMillis());
+            if(changed!=0 && projectionEvents!=null)projectionEvents.publishEvent(new cn.jia.chat.service.TaskActivityChanged(scope.tenantId(),scope.clientId(),execution.getOwnerJiacn(),execution.getTaskId()));
+            return changed!=0;
+        }));
+    }
     @Override public <T> T withRunningSkills(RuntimeScope authenticated,String executionId,String runId,ConversationFence fence,
             String snapshotDigest,java.util.function.Function<RunningSkills,T> operation) {
         var scope=executionScope(authenticated,executionId,runId);

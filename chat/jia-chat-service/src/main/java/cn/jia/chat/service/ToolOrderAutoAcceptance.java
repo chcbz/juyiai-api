@@ -16,8 +16,9 @@ public class ToolOrderAutoAcceptance {
     private final ChatSelectedOutputFinalizationService submissions;
     private final ChatTaskDeliveryReviewReadService batches;
     private final ChatTaskDeliveryReviewService reviews;
-    ToolOrderAutoAcceptance(JdbcTemplate db,ChatSelectedOutputFinalizationService submissions,ChatTaskDeliveryReviewReadService batches,ChatTaskDeliveryReviewService reviews){
-        this.db=db;this.submissions=submissions;this.batches=batches;this.reviews=reviews;
+    private final org.springframework.context.ApplicationEventPublisher activity;
+    ToolOrderAutoAcceptance(JdbcTemplate db,ChatSelectedOutputFinalizationService submissions,ChatTaskDeliveryReviewReadService batches,ChatTaskDeliveryReviewService reviews,org.springframework.context.ApplicationEventPublisher activity){
+        this.activity=activity;this.db=db;this.submissions=submissions;this.batches=batches;this.reviews=reviews;
     }
     record Order(String key,String task,String tenant,String client,String owner){}
     record Source(String request,String step,String conversation,long revision,String output,String hash){}
@@ -40,7 +41,7 @@ public class ToolOrderAutoAcceptance {
         var orders=db.query("SELECT operation_sha,task_id,tenant_id,client_id,owner_jiacn FROM agent_quick_tool_order WHERE acceptance_status='pending' AND acceptance_mode='auto' AND next_review_at<=? ORDER BY next_review_at,operation_sha LIMIT 8",(r,i)->new Order(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5)),now);
         for(var o:orders){
             if(db.update("UPDATE agent_quick_tool_order SET next_review_at=? WHERE operation_sha=? AND acceptance_status='pending' AND next_review_at<=?",now+5000,o.key,now)!=1)continue;
-            try{process(o);}catch(RuntimeException e){LOG.warn("Tool acceptance retry task={} cause={}",o.task,e.getClass().getSimpleName());db.update("UPDATE agent_quick_tool_order SET next_review_at=?,review_attempts=review_attempts+1,acceptance_status=IF(review_attempts>=20,'failed','pending') WHERE operation_sha=? AND acceptance_status='pending'",now+15000,o.key);}
+            try{process(o);}catch(RuntimeException e){LOG.warn("Tool acceptance retry task={} cause={}",o.task,e.getClass().getSimpleName());db.update("UPDATE agent_quick_tool_order SET next_review_at=?,review_attempts=review_attempts+1,acceptance_status=IF(review_attempts>=20,'failed','pending') WHERE operation_sha=? AND acceptance_status='pending'",now+15000,o.key);changed(o);}
         }
     }
     private void process(Order o){
@@ -70,9 +71,9 @@ public class ToolOrderAutoAcceptance {
             if(receipt==null&&!batch.allowedActions().contains("ACCEPT"))return;
             receipt=reviews.accept(owner,o.task,reviewKey,new ChatDeliveryReviewContract.Accept(batch.deliveryId(),Long.parseLong(context.taskVersion()),Long.parseLong(batch.deliveryVersion()),s.revision,batch.batchSha256()));
         }
-        if("COMMITTED".equals(receipt.state()) && "ACCEPT".equals(receipt.decision()) && submission.deliveryId().equals(receipt.deliveryId()))
-            db.update("UPDATE agent_quick_tool_order SET acceptance_status='accepted',accepted_output_id=?,accepted_hash=? WHERE operation_sha=? AND acceptance_status='pending'",s.output,s.hash,o.key);
-        else if(!"PROCESSING".equals(receipt.state()))fail(o);
+        if("COMMITTED".equals(receipt.state()) && "ACCEPT".equals(receipt.decision()) && submission.deliveryId().equals(receipt.deliveryId())) {
+            db.update("UPDATE agent_quick_tool_order SET acceptance_status='accepted',accepted_output_id=?,accepted_hash=? WHERE operation_sha=? AND acceptance_status='pending'",s.output,s.hash,o.key);changed(o);
+        } else if(!"PROCESSING".equals(receipt.state()))fail(o);
     }
     static boolean orderedResult(ChatTaskDeliveryReviewReadService.Batch batch, Source s){
         var results=batch.items().stream().filter(item->!"MANIFEST".equals(item.displayRole())).toList();
@@ -80,5 +81,6 @@ public class ToolOrderAutoAcceptance {
         var item=results.getFirst();return "RESULT".equals(item.displayRole()) && s.hash.equals(item.contentHash()) &&
             java.util.Map.of("kind","CONVERSATION_OUTPUT","requestId",s.request,"stepId",s.step,"outputId",s.output).equals(item.source());
     }
-    private void fail(Order o){db.update("UPDATE agent_quick_tool_order SET acceptance_status='failed' WHERE operation_sha=? AND acceptance_status='pending'",o.key);}
+    private void changed(Order o){try{activity.publishEvent(new TaskActivityChanged(o.tenant,o.client,o.owner,o.task));}catch(RuntimeException ignored){LOG.debug("Activity notice unavailable for {}",o.task);}}
+    private void fail(Order o){db.update("UPDATE agent_quick_tool_order SET acceptance_status='failed' WHERE operation_sha=? AND acceptance_status='pending'",o.key);changed(o);}
 }

@@ -166,6 +166,11 @@ public final class PersonalWorkspaceConversationRuntimeController {
             return STRICT_JSON.treeToValue(projected,type);
         }catch(RuntimeException invalid){throw new BadRequest();}
     }
+    @PostMapping(value="/{executionId}/runs/{runId}/activity",consumes=MediaType.APPLICATION_JSON_VALUE,produces=MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<cn.jia.core.entity.JsonResult<Boolean>> activity(@PathVariable String executionId,@PathVariable String runId,@cn.jia.core.annotation.ApiJsonData @RequestBody String raw,HttpServletRequest request,Authentication authentication){
+        noQuery(request);var a=skillBody(raw,Set.of("snapshotSha256","fence","sequence","waiting"),cn.jia.agent.service.SkillExecutionService.Activity.class);
+        return cn.jia.core.config.ApiJsonResponses.success(ok(skillCall(()->runtimeAuthentication.withNativeFence(authentication,()->skills().observeActivity(scope(authentication),executionId,runId,a)))));
+    }
     @PostMapping(value="/{executionId}/runs/{runId}/effects/{effectId}/start",consumes=MediaType.APPLICATION_JSON_VALUE,produces=MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<cn.jia.core.entity.JsonResult<EffectReceiptResponse>> skillEffectStart(
             @PathVariable String executionId,@PathVariable String runId,@PathVariable String effectId,@cn.jia.core.annotation.ApiJsonData @RequestBody String raw,HttpServletRequest request,Authentication authentication) {

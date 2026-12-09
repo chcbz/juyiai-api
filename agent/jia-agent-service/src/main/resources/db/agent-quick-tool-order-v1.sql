@@ -10,6 +10,7 @@ CREATE TABLE agent_quick_tool_order (
  accepted_hash CHAR(64) NULL,
  next_review_at BIGINT NOT NULL DEFAULT 0,
  review_attempts INT NOT NULL DEFAULT 0,
+ activity_fence BIGINT NOT NULL DEFAULT 0, activity_sequence BIGINT NOT NULL DEFAULT 0, activity_waiting BOOLEAN NOT NULL DEFAULT FALSE, activity_changed_at BIGINT NOT NULL DEFAULT 0,
  KEY auto_review (acceptance_status,next_review_at),
  UNIQUE KEY owned_task (tenant_id,client_id,owner_jiacn,task_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

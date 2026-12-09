@@ -63,6 +63,9 @@ public class ChatBountyAssetProjector {
         this.skills=Objects.requireNonNull(skills);this.taskMutations=Objects.requireNonNull(tasks);
     }
 
+    private org.springframework.context.ApplicationEventPublisher activity;
+    @org.springframework.beans.factory.annotation.Autowired
+    void setActivityPublisher(org.springframework.context.ApplicationEventPublisher activity){this.activity=activity;}
     public record Candidate(String tenantId, String ownerJiacn, String clientId, String requestId,
             String stepId, String executionId) { }
     public record Asset(String assetId, String tenantId, String ownerJiacn, String clientId,
@@ -133,8 +136,10 @@ public class ChatBountyAssetProjector {
                 &&locator.get("task_grant_version")==null&&locator.get("assignment_revision")==null)return inConversation.get();
         if(!"TASK".equals(business)||task==null)return 0;
         if(taskMutations==null)throw new IllegalStateException("Task projection lock unavailable");
-        return taskMutations.executeWithLockedTaskRootInOwnerScope(candidate.tenantId(),candidate.clientId(),candidate.ownerJiacn(),
+        int projected=taskMutations.executeWithLockedTaskRootInOwnerScope(candidate.tenantId(),candidate.clientId(),candidate.ownerJiacn(),
                 task,root->inConversation.get());
+        if(projected>0 && activity!=null)activity.publishEvent(new TaskActivityChanged(candidate.tenantId(),candidate.clientId(),candidate.ownerJiacn(),task));
+        return projected;
     }
     private List<Map<String,Object>> projectionRoot(Candidate candidate,boolean lock) {
         return jdbc.queryForList("""

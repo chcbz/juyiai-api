@@ -50,6 +50,8 @@ public interface SkillExecutionService {
     }
     <T> T withRunningSkills(RuntimeScope subject,String execution,String run,ConversationFence fence,String snapshotDigest,
             java.util.function.Function<RunningSkills,T> operation);
+    record Activity(String snapshotDigest,ConversationFence fence,String sequence,Boolean waiting) {}
+    boolean observeActivity(RuntimeScope scope,String executionId,String runId,Activity activity);
     record EffectStart(String executionId,String snapshotDigest,ConversationFence fence,
             String effectDigest,String providerBindingRevision) { }
     record EffectResult(String executionId,String snapshotDigest,ConversationFence fence,

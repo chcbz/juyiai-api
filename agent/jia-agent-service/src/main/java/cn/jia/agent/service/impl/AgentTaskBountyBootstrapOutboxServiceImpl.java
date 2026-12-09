@@ -37,6 +37,9 @@ public final class AgentTaskBountyBootstrapOutboxServiceImpl
     private final TransactionTemplate transaction;
     private final FixedTenantAdmissionPolicy processScope;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.context.ApplicationEventPublisher activity;
+
     private AgentTaskBountyBootstrapWakeupPublisher wakeups;
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -202,6 +205,8 @@ public final class AgentTaskBountyBootstrapOutboxServiceImpl
                 errorCode, reconciledAt, now)) {
             throw new IllegalStateException("Bootstrap reconcile CAS lost under row lock");
         }
+        if (activity != null && reconciledAt != null && row.getSourceBusinessActionId().startsWith("ASSIGN_AND_START:fixed-tool-"))
+            activity.publishEvent(new cn.jia.chat.service.TaskActivityChanged(row.getTenantId(),row.getClientId(),row.getOwnerJiacn(),row.getTaskId()));
         if (nextRetryAt != null && wakeups != null) wakeups.afterCommit(nextRetryAt);
         row.setStatus(status).setNextRetryAt(nextRetryAt).setLeaseOwner(null).setLeaseUntil(null)
                 .setAdmittedConversationId(conversationId).setAdmittedRequestId(requestId)
