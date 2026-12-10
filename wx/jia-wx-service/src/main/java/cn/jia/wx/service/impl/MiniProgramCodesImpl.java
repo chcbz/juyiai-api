@@ -33,12 +33,12 @@ final class MiniProgramCodesImpl implements MiniProgramCodes {
         if(!value.matches("[A-Za-z0-9._~-]{8,1024}")||seconds<=60)throw unavailable();
         tokens.put(appId,new Token(value,System.currentTimeMillis()+(Math.min(seconds,7200)-60)*1000));return value;
     }
-    @Override public Image generate(String appId,String page,String scene){
+    @Override public Image generate(String appId,String page,String scene,boolean transparent){
         try {
-            var bytes=post("wxa/getwxacodeunlimit?access_token="+accessToken(appId),Map.of("scene",scene,"page",page,"env_version","release","check_path",true,"width",280)).body();
+            var bytes=post("wxa/getwxacodeunlimit?access_token="+accessToken(appId),Map.of("scene",scene,"page",page,"env_version","release","check_path",true,"width",transparent?340:280,"is_hyaline",transparent)).body();
             boolean png=bytes.length>=8 && Arrays.equals(bytes,0,8,new byte[]{(byte)137,80,78,71,13,10,26,10},0,8);
             boolean jpeg=bytes.length>=4 && (bytes[0]&255)==255 && (bytes[1]&255)==216 && (bytes[bytes.length-2]&255)==255 && (bytes[bytes.length-1]&255)==217;
-            if(bytes.length>256*1024||(!png&&!jpeg))throw unavailable();
+            if(bytes.length>256*1024||(!png&&(transparent||!jpeg)))throw unavailable();
             return new Image(png?"image/png":"image/jpeg",bytes);
         }catch(Unavailable e){throw e;}catch(InterruptedException e){Thread.currentThread().interrupt();throw unavailable();}catch(Exception e){throw unavailable();}
     }

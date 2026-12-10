@@ -59,10 +59,10 @@ public final class MyQuickToolsController {
         PositionSkillException.require(tools.deleteUnpublished(scope,code,d.revision())==1,409,"TOOL_CHANGED_OR_UNAVAILABLE");
         return RunningExecutionEndpoint.ok(Map.of("deleted",true));
     }
-    @GetMapping("/{code}/wxacode") public ResponseEntity<?> qr(Authentication auth,@PathVariable String code) {
+    @GetMapping("/{code}/wxacode") public ResponseEntity<?> qr(Authentication auth,@PathVariable String code,@RequestParam(name="transparent",defaultValue="false") boolean transparent) {
         var tool=tools.owned(owner(auth),code);
         PositionSkillException.require(tool!=null && tool.published(),404,"PUBLISHED_TOOL_REQUIRED");
-        return RunningExecutionEndpoint.ok(codes.image(tool.code()));
+        return RunningExecutionEndpoint.ok(codes.image(tool.code(),transparent));
     }
     @ExceptionHandler(PositionSkillException.class) public ResponseEntity<?> problem(PositionSkillException e) {
         return ResponseEntity.status(e.status()).header("Cache-Control","private, no-store").body(JsonResult.failure(e.getMessage(),e.getMessage()));
