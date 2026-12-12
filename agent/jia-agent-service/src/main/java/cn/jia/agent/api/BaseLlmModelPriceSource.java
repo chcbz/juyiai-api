@@ -35,10 +35,11 @@ public final class BaseLlmModelPriceSource {
     private static final BigDecimal USD_TO_CNY=new BigDecimal("6.6879"); // Existing CYF public-reference conversion, not live FX.
     private static final String RATE="((?:0|[1-9][0-9]{0,8})(?:\\.[0-9]{1,10})?)";
     private static final String TERMS="p\\s*\\*\\s*"+RATE+"\\s*\\+\\s*cr\\s*\\*\\s*"+RATE
-            +"\\s*\\+\\s*cc\\s*\\*\\s*"+RATE+"\\s*\\+\\s*cc12h\\s*\\*\\s*"+RATE+"\\s*\\+\\s*c\\s*\\*\\s*"+RATE;
+            +"\\s*\\+\\s*cc\\s*\\*\\s*"+RATE+"\\s*\\+\\s*cc12h\\s*\\*\\s*"+RATE
+            +"(?:\\s*\\+\\s*ai\\s*\\*\\s*"+RATE+")?\\s*\\+\\s*c\\s*\\*\\s*"+RATE;
     private static final Pattern EXPRESSION=Pattern.compile("^len\\s*<=\\s*([1-9][0-9]{0,8})\\s*\\?\\s*tier\\(\"[a-zA-Z0-9_]+\",\\s*"
             +TERMS+"\\s*\\)\\s*:\\s*tier\\(\"[a-zA-Z0-9_]+\",\\s*"+TERMS+"\\s*\\)$");
-    private static final String[] CATEGORIES={"INPUT","CACHED_INPUT","cc","cc12h","OUTPUT"};
+    private static final String[] CATEGORIES={"INPUT","CACHED_INPUT","cc","cc12h","ai","OUTPUT"};
     private static final int MAX_BYTES=2*1024*1024;
     private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
             .followRedirects(HttpClient.Redirect.NEVER).build();
@@ -109,14 +110,22 @@ public final class BaseLlmModelPriceSource {
             throw new PositionSkillException(422,"MODEL_PRICE_FORMAT_UNSUPPORTED");
         var match=EXPRESSION.matcher(expr.asText().strip());
         if(!match.matches())throw new PositionSkillException(422,"MODEL_PRICE_FORMAT_UNSUPPORTED");
-        var base=new TreeMap<String,String>();var extended=new TreeMap<String,String>();
-        for(int i=0;i<CATEGORIES.length;i++) {
-            base.put(CATEGORIES[i],new BigDecimal(match.group(i+2)).stripTrailingZeros().toPlainString());
-            extended.put(CATEGORIES[i],new BigDecimal(match.group(i+7)).stripTrailingZeros().toPlainString());
-        }
+        var base=referenceRates(match,2);
+        var extended=referenceRates(match,2+CATEGORIES.length);
+        if(base.containsKey("ai")!=extended.containsKey("ai"))
+            throw new PositionSkillException(422,"MODEL_PRICE_FORMAT_UNSUPPORTED");
         long threshold=Long.parseLong(match.group(1));
         var version="basellm-"+sha256(("v1\n"+model+"\n"+USD_TO_CNY+"\n"+threshold+"\n"+base+"\n"+extended).getBytes(StandardCharsets.UTF_8));
         return new Quote(model,version,sha256(bytes),threshold,Map.copyOf(base),Map.copyOf(extended),Map.of());
+    }
+    private static TreeMap<String,String> referenceRates(java.util.regex.Matcher match,int startGroup) {
+        var rates=new TreeMap<String,String>();
+        for(int i=0;i<CATEGORIES.length;i++) {
+            var rate=match.group(startGroup+i);
+            // New API's ai is audio input, retained in the USD reference only.
+            if(rate!=null)rates.put(CATEGORIES[i],new BigDecimal(rate).stripTrailingZeros().toPlainString());
+        }
+        return rates;
     }
     private static final class BoundedPriceResponse implements HttpResponse.BodySubscriber<byte[]> {
         private final CompletableFuture<byte[]> body=new CompletableFuture<>();

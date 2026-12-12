@@ -52,6 +52,29 @@ class ModelMaintenanceOperationsTest {
         assertEquals(404,assertThrows(PositionSkillException.class,()->reader.parse(fixture(EXPR),"missing")).status());
         assertEquals(422,assertThrows(PositionSkillException.class,()->reader.parse(fixture(EXPR.replace("cr * 0.1 + ","")),MODEL)).status());
     }
+    @Test void keepsAudioInputInBothReferenceTiersWithoutChangingTextPricing() {
+        var reader=new BaseLlmModelPriceSource();
+        var expression=EXPR.replace("+ c * 10", "+ ai * 8 + c * 10").replace("+ c * 15", "+ ai * 12.00 + c * 15");
+        var bytes=fixture(expression);
+        var q=reader.parse(bytes,MODEL);
+        var reference=(Map<?,?>)q.priceData().get("reference");
+        assertEquals("8",((Map<?,?>)reference.get("base")).get("ai"));
+        assertEquals("12",((Map<?,?>)reference.get("longContext")).get("ai"));
+        assertEquals(PositionSkillService.hash(new String(bytes,StandardCharsets.UTF_8)),q.sourceSha256());
+        for(var field:List.of("yuanPerMillionTokens","longContextYuanPerMillionTokens"))
+            assertEquals(quote().priceData().get(field),q.priceData().get(field));
+        assertNotEquals(quote().version(),q.version());
+        assertEquals(q.version(),reader.parse(fixture(expression.replace("12.00","12")),MODEL).version());
+        assertNotEquals(q.version(),reader.parse(fixture(expression.replace("12.00","13")),MODEL).version());
+    }
+    @Test void rejectsIncompleteUnknownDuplicateAndInvalidAudioTerms() {
+        var reader=new BaseLlmModelPriceSource();
+        var expression=EXPR.replace("+ c *", "+ ai * 8 + c *");
+        for(var invalid:List.of(expression.replace("ai * 8 + c * 10","c * 10"),
+                expression.replace("ai * 8","ao * 8"), expression.replace("ai * 8","ai * 8 + ai * 8"),
+                expression.replace("ai * 8","ai * -8")))
+            assertEquals(422,assertThrows(PositionSkillException.class,()->reader.parse(fixture(invalid),MODEL)).status());
+    }
     @Test void importJoinsExactActiveModelAndVendorWithoutChangingPriceIdentity(){
         var models=JSON.writeValueAsBytes(Map.of("success",true,"data",List.of(Map.of("model_name",MODEL,"description","测试","status",1,"vendor_name","Fixture"))));
         var vendors=JSON.writeValueAsBytes(Map.of("success",true,"data",List.of(Map.of("name","Fixture","status",1))));
