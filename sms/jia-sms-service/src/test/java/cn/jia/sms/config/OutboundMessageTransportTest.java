@@ -23,7 +23,7 @@ class OutboundMessageTransportTest {
         adapter.host="smtp.example.org";adapter.from="sender@example.org";adapter.username="user";adapter.password="test";
         when(email.sendPlain("标题","<a>",adapter.from,"to@example.org","user","test",adapter.host)).thenReturn(true);
         assertEquals(ACCEPTED,adapter.send("k","EMAIL","to@example.org","标题","<a>",Long.MAX_VALUE));
-        var gateway=mock(SmsServiceProvider.class);adapter.template="T";adapter.signature="S";
+        var gateway=mock(SmsServiceProvider.class);adapter.keyId="test";adapter.keySecret="test";adapter.template="T";adapter.signature="S";
         when(sms.getIfAvailable()).thenReturn(gateway);when(sms.getObject()).thenReturn(gateway);
         var result=new SmsSendResult();result.setSuccess(true);
         when(gateway.sendSmsTemplate("12345678","T","S",Map.of("title","标题","content","内容"),null,null,null)).thenReturn(result);

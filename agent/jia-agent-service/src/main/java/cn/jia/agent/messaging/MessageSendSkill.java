@@ -82,12 +82,12 @@ public class MessageSendSkill {
         var skill=matches.getFirst();
         String op=hash(SkillCanonicalJson.write(List.of(KEY,s.tenantId(),s.clientId(),s.ownerJiacn(),s.agentId(),scheduled,key)));
         var old=rows.receipt(op);
-        if(receiptOnly){require(old!=null,404,"DOMAIN_RECEIPT_NOT_FOUND");return Attempt.prior(op,old.outcome());}
         require(m!=null && text(m.title(),120) && text(m.channel(),8) && text(m.recipient(),scheduled?254:64)
                 && (scheduled || m.recipient().matches("[A-Za-z0-9_-]+")) && m.content()!=null && !m.content().isBlank()
                 && m.content().getBytes(UTF_8).length<=65536,400,"INVALID_MESSAGE");
         String digest=hash(SkillCanonicalJson.write(List.of(m.channel(),m.recipient(),m.title(),m.content())));
         if(old!=null){require(digest.equals(old.requestSha()),409,"MESSAGE_CHANGED");return Attempt.prior(op,old.outcome());}
+        require(!receiptOnly,404,"DOMAIN_RECEIPT_NOT_FOUND");
         long now=System.currentTimeMillis();
         if(deadline<=now)return Attempt.prior(op,"EXPIRED");
         if(!configured(m.channel()))return Attempt.prior(op,"UNCONFIGURED");

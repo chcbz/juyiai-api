@@ -26,6 +26,8 @@ public final class OutboundMessageTransport implements MessageTransport {
     @Value("${jia.message.smtp.from:}") String from;
     @Value("${jia.message.smtp.username:}") String username;
     @Value("${jia.message.smtp.password:}") String password;
+    @Value("${sms.aliyun.accessKeyId:}") String keyId;
+    @Value("${sms.aliyun.accessKeySecret:}") String keySecret;
     @Value("${jia.message.sms.template:}") String template;
     @Value("${jia.message.sms.signature:}") String signature;
     @Value("${jia.message.wechat.endpoint:}") String endpoint;
@@ -38,7 +40,7 @@ public final class OutboundMessageTransport implements MessageTransport {
     @Override public boolean configured(String channel) {
         return switch(channel) {
             case "EMAIL" -> !host.isBlank() && !from.isBlank() && !username.isBlank() && !password.isBlank();
-            case "SMS" -> !template.isBlank() && !signature.isBlank() && sms.getIfAvailable()!=null;
+            case "SMS" -> !keyId.isBlank() && !keySecret.isBlank() && !template.isBlank() && !signature.isBlank() && sms.getIfAvailable()!=null;
             case "WECHAT" -> endpoint.startsWith("https://") && !token.isBlank();
             default -> false;
         };

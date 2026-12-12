@@ -53,8 +53,9 @@ class MessageSendSkillTest {
         var first=skill.dispatch(attempt);assertEquals("UNKNOWN",first.status());
         verify(rows).finish(eq(first.operation()),eq("UNKNOWN"),anyLong());
         skill.dispatch(attempt);skill.dispatch(skill.execution(scope,"exec",selected,msg,false));
-        assertEquals("SENDING",skill.dispatch(skill.execution(scope,"exec",selected,null,true)).status());
+        assertEquals("SENDING",skill.dispatch(skill.execution(scope,"exec",selected,msg,true)).status());
         assertThrows(PositionSkillException.class,()->skill.execution(scope,"exec",selected,new Message("EMAIL","home","变化","内容"),false));
+        assertThrows(PositionSkillException.class,()->skill.execution(scope,"exec",selected,new Message("EMAIL","home","变化","内容"),true));
         verify(transport,times(1)).send(any(),any(),any(),any(),any(),anyLong());
     }
     @Test void wrongInstallationMissingGrantAndRateLimitNeverSend(){

@@ -199,7 +199,7 @@ AMQP/WS同一wire重复限制128KiB无独立依据，改为与transport真实MED
 
 ### 消息发送技能 message-send 1.0.0（替代订阅专属 HTTP 投递）
 
-采用现有执行租约与业务 socket。技能脚本 POST `/message-send/commit`，完整本机请求 `{"payload":{"channel":"EMAIL","recipient":"home","title":"报告","content":"已完成"}}`；查询本次执行 POST `/message-send/receipt`，请求 `{"payload":null}`。Runtime 添加原有 fence、snapshotSha256 与 Q，并发往 `/internal/agent/executions/{e}/runs/{r}/business/message-send/{verb}`。R.data 示例 `{"operation":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","status":"ACCEPTED"}`。脚本不得提交凭据、账号、任意 URL 或身份。要求本人执行、当前已选且获业务 API 权限的在岗技能。定时自动调用同一个服务端技能动作，不发起额外模型轮次；用订阅好汉的当前受管 INSTRUCTION 安装、原授权账号和验收成果，不将接收账号交给检索好汉。
+采用现有执行租约与业务 socket。技能脚本 POST `/message-send/commit`，完整本机请求 `{"payload":{"channel":"EMAIL","recipient":"home","title":"报告","content":"已完成"}}`；查询本次执行 POST `/message-send/receipt`，请求体必须与原提交一致（校验原摘要）。Runtime 添加原有 fence、snapshotSha256 与 Q，并发往 `/internal/agent/executions/{e}/runs/{r}/business/message-send/{verb}`。R.data 示例 `{"operation":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","status":"ACCEPTED"}`。脚本不得提交凭据、账号、任意 URL 或身份。要求本人执行、当前已选且获业务 API 权限的在岗技能。定时自动调用同一个服务端技能动作，不发起额外模型轮次；用订阅好汉的当前受管 INSTRUCTION 安装、原授权账号和验收成果，不将接收账号交给检索好汉。
 
 显式应用 `agent-message-send-v1.sql`。只有可信验证方可授予 agent_message_grant，绑定租户、客户端、本人、好汉、安装 ID、包 SHA、渠道、别名、真实单账号、验证时间、失效时间、正的最小间隔（毫秒）；执行和定时用途分别授权，默认均禁用。无收件授权不投递，填写账号不等于验证。安装更新须重新授权。一次执行只允许一个意图；定时每期一个。先提交限流与去重凭据，再调用渠道；仅记摘要、授权引用与结果。SENDING/UNKNOWN 不重投，ACCEPTED 只表示受理。脚本回执查询限本次活跃执行。
 
