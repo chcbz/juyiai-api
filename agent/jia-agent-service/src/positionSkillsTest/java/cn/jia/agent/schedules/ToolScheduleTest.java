@@ -170,7 +170,7 @@ class ToolScheduleTest {
         assertTrue(service.catalog(new OwnerScope("t","other","me"),"linchong").isEmpty());
         assertThrows(PositionSkillException.class,()->service.pin(owner,"payer","linchong",code2,hash(second)));
         assertThrows(PositionSkillException.class,()->service.pin(owner,"payer","wuyong",code2,hash(second)));
-        assertThrows(PositionSkillException.class,()->service.pin(owner,"payer","wuyong",code3,hash(paid)));
+        assertThrows(PositionSkillException.class,()->service.pin(owner,"payer","wuyong",code3,hash(snapshot("收费",9))));
         assertThrows(PositionSkillException.class,()->service.place(owner,id,due));
         verifyNoInteractions(orders);
     }
