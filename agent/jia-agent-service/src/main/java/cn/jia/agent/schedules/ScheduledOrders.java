@@ -6,15 +6,12 @@ import cn.jia.agent.mapper.ToolScheduleMapper.*;
 import cn.jia.agent.mapper.QuickToolMapper;
 import cn.jia.agent.position.PositionSkillException;
 import cn.jia.agent.service.HallRequestDraftService.OwnerScope;
-import cn.jia.agent.service.PersonalWorkspaceExecutionService;
 import cn.jia.agent.service.SkillCanonicalJson;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
-import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -28,21 +25,19 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 @ConditionalOnProperty(name="cyf.task.scheduling.enabled",havingValue="true")
 public class ScheduledOrders {
     private static final JsonMapper JSON=JsonMapper.builder().build();
-    private static final int MAX_BYTES=65536;
     private final QuickToolMapper tools;
     private final PublishedToolOrders orders;
-    private final PersonalWorkspaceExecutionService executions;
     private final boolean enabled;
 
-    public ScheduledOrders(QuickToolMapper tools,PublishedToolOrders orders,PersonalWorkspaceExecutionService executions,
+    public ScheduledOrders(QuickToolMapper tools,PublishedToolOrders orders,
                        @Value("${jia.agent.quick-tools.task-orders-enabled:false}") boolean ordering,
                        @Value("${chat.delivery-review.enabled:false}") boolean review,
                        @Value("${chat.selected-output-finalization.enabled:false}") boolean submission) {
-        this.tools=tools; this.orders=orders; this.executions=executions;
+        this.tools=tools; this.orders=orders;
         enabled=ordering && review && submission;
     }
 
-    public record Tool(String code,String publicationSha,String title,String inputLabel,String delivery) {}
+    public record Tool(String code,String publicationSha,String title,String inputLabel,String delivery,String resultSkill) {}
 
     private QuickToolMapper.Owner authorScope(OwnerScope s) {
         return new QuickToolMapper.Owner(s.tenantId(),s.clientId(),s.ownerJiacn());
@@ -62,7 +57,7 @@ public class ScheduledOrders {
                 && "0".equals(String.valueOf(pub.get("priceWen"))) && textMime(pub.get("mime"))
                 && pub.get("title") instanceof String title && pub.get("delivery") instanceof String delivery
                 && doc.get("inputLabel") instanceof String label) {
-            return new Tool(row.code(),hash(SkillCanonicalJson.write(pub)),title,label,delivery);
+            return new Tool(row.code(),hash(SkillCanonicalJson.write(pub)),title,label,delivery,(String)pub.get("resultSkill"));
         }
         return null;
     }
@@ -71,7 +66,7 @@ public class ScheduledOrders {
         require(enabled,409,"TOOL_UNAVAILABLE");
         var tool=published(tools.scheduledByCode(authorScope(owner),code),persona);
         require(tool!=null && code.equals(tool.code()) && sha.equals(tool.publicationSha()),409,"TOOL_UNAVAILABLE");
-        return new Pin(payer,code,sha,persona,tool.title(),tool.inputLabel(),tool.delivery());
+        return new Pin(payer,code,sha,persona,tool.title(),tool.inputLabel(),tool.delivery(),tool.resultSkill());
     }
 
     String place(OwnerScope owner,String id,Dispatch d) {
@@ -90,7 +85,10 @@ public class ScheduledOrders {
         String request=SkillCanonicalJson.write(Map.of("input",d.input(),"period",d.period(),
                 "from",start.toOffsetDateTime().toString(),"until",end.toOffsetDateTime().toString()));
         // place locks and rechecks the publication hash, then creates, quotes and assigns in this transaction.
-        var receipt=orders.place(actor,code,key,sha,request,false,List.of(),true);
+        var args=cn.jia.agent.service.ToolResultActions.decode(d.parametersJson());
+        var action=args==null?null:new PublishedToolOrders.ActionInput(d.agent(),args,
+                Math.min(ToolSchedules.endExclusive(d.endDate()),d.nextAt()+86400000L));
+        var receipt=orders.place(actor,code,key,sha,request,false,List.of(),true,action);
         require(receipt.priceWen()==0 && "auto".equals(receipt.acceptanceMode()) && sha.equals(receipt.publicationSha())
                 && code.equals(receipt.code()) && receipt.taskId()!=null,409,"TOOL_UNAVAILABLE");
         return receipt.taskId();
@@ -98,24 +96,4 @@ public class ScheduledOrders {
 
     private static boolean textMime(Object mime) { return "text/plain".equals(mime) || "text/markdown".equals(mime); }
 
-    String readAccepted(OwnerScope owner,Pending p,Result r) throws IOException {
-        if(!"accepted".equals(r.status()) || !"ADMITTED".equals(r.bootstrap()) || !"RESULT_COMMITTED".equals(r.step())
-                || !"RESULT_COMMITTED".equals(r.link()) || r.execution()==null || r.output()==null || r.hash()==null
-                || r.target()==null || r.conversation()==null) return null;
-        var scope=new PersonalWorkspaceExecutionService.OwnerScope(owner.tenantId(),owner.clientId(),owner.ownerJiacn());
-        var e=executions.get(scope,r.execution());
-        if(e==null || !r.execution().equals(e.executionId()) || !p.taskId().equals(e.taskId()) || e.runId()==null
-                || !r.target().equals(e.targetAgentId()) || !r.conversation().equals(e.conversationId())
-                || !"CONVERSATION".equals(e.executionMode())
-                || !("OUTPUT_COMMITTED".equals(e.state()) || "RESULT_COMMITTED".equals(e.state()))) return null;
-        try(var output=executions.openConversationOutput(scope,r.execution(),e.runId(),r.output())) {
-            if(!r.execution().equals(output.executionId()) || !r.output().equals(output.outputId())
-                    || !r.hash().equals(output.sha256()) || !textMime(output.contentMimeType())
-                    || output.byteLength()<=0 || output.byteLength()>MAX_BYTES) return null;
-            byte[] bytes=output.content().readNBytes(MAX_BYTES+1);
-            if(bytes.length!=output.byteLength()) return null;
-            String text=UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
-            return !text.isBlank() && r.hash().equals(hash(text)) ? text : null;
-        }
-    }
 }

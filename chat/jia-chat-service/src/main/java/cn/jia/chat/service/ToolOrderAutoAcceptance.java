@@ -1,5 +1,7 @@
 package cn.jia.chat.service;
 
+import cn.jia.agent.service.ToolResultActions;
+import cn.jia.agent.service.PersonalWorkspaceExecutionService.OwnerScope;
 import java.util.List;
 import java.util.Objects;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -13,22 +15,24 @@ import org.springframework.stereotype.Component;
 public class ToolOrderAutoAcceptance {
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(ToolOrderAutoAcceptance.class);
     private final JdbcTemplate db;
+    private final ToolResultActions actions;
     private final ChatSelectedOutputFinalizationService submissions;
     private final ChatTaskDeliveryReviewReadService batches;
     private final ChatTaskDeliveryReviewService reviews;
     private final org.springframework.context.ApplicationEventPublisher activity;
-    ToolOrderAutoAcceptance(JdbcTemplate db,ChatSelectedOutputFinalizationService submissions,ChatTaskDeliveryReviewReadService batches,ChatTaskDeliveryReviewService reviews,org.springframework.context.ApplicationEventPublisher activity){
+    ToolOrderAutoAcceptance(JdbcTemplate db,ChatSelectedOutputFinalizationService submissions,ChatTaskDeliveryReviewReadService batches,ChatTaskDeliveryReviewService reviews,org.springframework.context.ApplicationEventPublisher activity,ToolResultActions actions){
+        this.actions=actions;
         this.activity=activity;this.db=db;this.submissions=submissions;this.batches=batches;this.reviews=reviews;
     }
-    record Order(String key,String task,String tenant,String client,String owner){}
-    record Source(String request,String step,String conversation,long revision,String output,String hash){}
+    record Order(String key,String task,String tenant,String client,String owner,String action){}
+    record Source(String request,String step,String conversation,long revision,String output,String hash,String execution,String target){}
     // The bootstrap outbox identifies the *original* request; a later turn in the same task is not eligible.
     static final String SOURCE="""
-        SELECT s.request_id,s.step_id,s.conversation_id,s.assignment_revision,a.output_id,a.sha256
+        SELECT s.request_id,s.step_id,s.conversation_id,s.assignment_revision,a.output_id,a.sha256,l.execution_id,s.target_agent_id
         FROM agent_task_bounty_bootstrap_outbox b JOIN chat_interaction_step s
           ON s.tenant_id=b.tenant_id AND s.client_id=b.client_id AND s.owner_jiacn=b.owner_jiacn
           AND s.request_id=b.admitted_request_id AND s.conversation_id=b.admitted_conversation_id AND s.task_id=b.task_id
-          AND s.assignment_revision=b.assignment_revision AND s.grant_id=b.grant_id AND s.step_number=1
+          AND s.assignment_revision=b.assignment_revision AND s.grant_id=b.grant_id AND s.step_number=1 AND s.kind='EXECUTE'
         JOIN chat_step_execution_link l ON l.tenant_id=s.tenant_id AND l.client_id=s.client_id AND l.owner_jiacn=s.owner_jiacn AND l.step_id=s.step_id
         JOIN agent_personal_workspace_execution_output o ON o.execution_id=l.execution_id AND o.tenant_id=s.tenant_id AND o.client_id=s.client_id AND o.owner_jiacn=s.owner_jiacn
         LEFT JOIN chat_conversation_asset a ON a.execution_id=l.execution_id AND a.tenant_id=s.tenant_id AND a.client_id=s.client_id AND a.owner_jiacn=s.owner_jiacn AND a.step_id=s.step_id AND a.request_id=s.request_id AND a.conversation_id=s.conversation_id AND a.output_id=o.output_id AND a.sha256=o.content_hash
@@ -38,17 +42,23 @@ public class ToolOrderAutoAcceptance {
     @Scheduled(fixedDelay=2000)
     public void drain(){
         long now=System.currentTimeMillis();
-        var orders=db.query("SELECT operation_sha,task_id,tenant_id,client_id,owner_jiacn FROM agent_quick_tool_order WHERE acceptance_status='pending' AND acceptance_mode='auto' AND next_review_at<=? ORDER BY next_review_at,operation_sha LIMIT 8",(r,i)->new Order(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5)),now);
+        var orders=db.query("SELECT operation_sha,task_id,tenant_id,client_id,owner_jiacn,result_action FROM agent_quick_tool_order WHERE acceptance_status='pending' AND acceptance_mode='auto' AND next_review_at<=? ORDER BY next_review_at,operation_sha LIMIT 8",(r,i)->new Order(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5),r.getString(6)),now);
         for(var o:orders){
             if(db.update("UPDATE agent_quick_tool_order SET next_review_at=? WHERE operation_sha=? AND acceptance_status='pending' AND next_review_at<=?",now+5000,o.key,now)!=1)continue;
             try{process(o);}catch(RuntimeException e){LOG.warn("Tool acceptance retry task={} cause={}",o.task,e.getClass().getSimpleName());db.update("UPDATE agent_quick_tool_order SET next_review_at=?,review_attempts=review_attempts+1,acceptance_status=IF(review_attempts>=20,'failed','pending') WHERE operation_sha=? AND acceptance_status='pending'",now+15000,o.key);changed(o);}
         }
     }
+    boolean executeResult(Order o,Source s){
+        if(o.action==null)return true;
+        var artifact=new ToolResultActions.Artifact(o.task,s.execution,s.conversation,s.target,s.output,s.hash);
+        return actions.execute(new OwnerScope(o.tenant,o.client,o.owner),o.key,o.action,artifact);
+    }
     private void process(Order o){
-        var source=db.query(SOURCE,(r,i)->new Source(r.getString(1),r.getString(2),r.getString(3),r.getLong(4),r.getString(5),r.getString(6)),"ASSIGN_AND_START:fixed-tool-"+o.key,o.task,o.tenant,o.client,o.owner);
+        var source=db.query(SOURCE,(r,i)->new Source(r.getString(1),r.getString(2),r.getString(3),r.getLong(4),r.getString(5),r.getString(6),r.getString(7),r.getString(8)),"ASSIGN_AND_START:fixed-tool-"+o.key,o.task,o.tenant,o.client,o.owner);
         if(source.isEmpty())return;
         if(source.size()!=1){fail(o);return;} // Fixed order declares one artifact. Never select an arbitrary output.
         var s=source.getFirst();if(s.output==null)return;
+        if(!executeResult(o,s)){fail(o);return;}
         var owner=new ChatDeliveryReviewContract.Scope(o.tenant,o.client,o.owner);
         var scope=new ChatSelectedOutputFinalizationService.Scope(o.tenant,o.client,o.owner);
         var key="tool-submit-"+o.key;

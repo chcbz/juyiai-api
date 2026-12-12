@@ -5,6 +5,7 @@ CREATE TABLE agent_quick_tool_order (
  code CHAR(24) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, publication_sha CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
  task_id VARCHAR(100) NULL, price_wen BIGINT NULL,
  acceptance_mode VARCHAR(8) NOT NULL DEFAULT 'manual',
+ result_action JSON NULL,
  acceptance_status VARCHAR(12) NULL,
  accepted_output_id VARCHAR(100) NULL,
  accepted_hash CHAR(64) NULL,

@@ -10,7 +10,12 @@ public interface MessageSendMapper {
     record Receipt(String requestSha,String outcome) {}
     @Select("""
         SELECT id,account,expires_at FROM agent_message_grant
-        WHERE tenant_id=#{s.tenantId} AND client_id=#{s.clientId} AND owner_jiacn=#{s.ownerJiacn} AND agent_id=#{s.agentId}
+        WHERE EXISTS (SELECT 1
+        """ + AgentExternalServicePolicyMapper.BOUND_IDENTITIES + """
+            WHERE BINARY i.tenant_id=BINARY #{s.tenantId} AND BINARY i.client_id=BINARY #{s.clientId}
+              AND BINARY i.owner_jiacn=BINARY #{s.ownerJiacn} AND BINARY i.canonical_agent_id=BINARY #{s.agentId}
+              AND i.lifecycle_status='ACTIVE' AND i.canonical_type!='SYSTEM')
+          AND tenant_id=#{s.tenantId} AND client_id=#{s.clientId} AND owner_jiacn=#{s.ownerJiacn} AND agent_id=#{s.agentId}
           AND installation_id=#{installation} AND package_sha=#{sha} AND channel=#{channel}
           AND verified_at>0 AND verified_at<=#{now} AND revoked_at IS NULL AND expires_at>#{now}
           AND ((#{scheduled}=1 AND allow_schedule=1 AND account=#{recipient})

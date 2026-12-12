@@ -9,12 +9,26 @@ import static org.mockito.Mockito.*;
 
 class FixedOrderExecutionTest {
     @org.junit.jupiter.api.Test void acceptanceMatchesOriginalResultNotManifestOrSibling(){
-        var source=new ToolOrderAutoAcceptance.Source("req","step","conv",1,"out","hash");
+        var source=new ToolOrderAutoAcceptance.Source("req","step","conv",1,"out","hash","execution","agent");
         var result=new ChatTaskDeliveryReviewReadService.Item("a","1","hash","RESULT","RESULT",java.util.Map.of("kind","CONVERSATION_OUTPUT","requestId","req","stepId","step","outputId","out"),null);
         var manifest=new ChatTaskDeliveryReviewReadService.Item("m","1","manifesthash","manifest","MANIFEST",null,null);
         var batch=new ChatTaskDeliveryReviewReadService.Batch("d","1","SUBMITTED","digest","",1,java.util.List.of(manifest,result),java.util.List.of("ACCEPT"));
         org.junit.jupiter.api.Assertions.assertTrue(ToolOrderAutoAcceptance.orderedResult(batch,source));
-        org.junit.jupiter.api.Assertions.assertFalse(ToolOrderAutoAcceptance.orderedResult(batch,new ToolOrderAutoAcceptance.Source("req","step","conv",1,"other","hash")));
+        org.junit.jupiter.api.Assertions.assertFalse(ToolOrderAutoAcceptance.orderedResult(batch,new ToolOrderAutoAcceptance.Source("req","step","conv",1,"other","hash","execution","agent")));
+    }
+
+    @Test void onlyAnExplicitOrderActionCanRunBeforeSubmission(){
+        var actions=mock(ToolResultActions.class);
+        var flow=new ToolOrderAutoAcceptance(null,null,null,null,null,actions);
+        var original=new ToolOrderAutoAcceptance.Source("req","step","conv",1,"out","hash","execution","agent");
+        assertTrue(flow.executeResult(new ToolOrderAutoAcceptance.Order("key","task","t","c","me",null),original));
+        verifyNoInteractions(actions);
+        var order=new ToolOrderAutoAcceptance.Order("key","task","t","c","me","snapshot");
+        var actor=new PersonalWorkspaceExecutionService.OwnerScope("t","c","me");
+        var artifact=new ToolResultActions.Artifact("task","execution","conv","agent","out","hash");
+        when(actions.execute(actor,"key","snapshot",artifact)).thenReturn(false,true);
+        assertFalse(flow.executeResult(order,original));
+        assertTrue(flow.executeResult(order,original));
     }
 
     final AgentTaskExecutionGrantService.Scope owner=new AgentTaskExecutionGrantService.Scope("0","client","owner");

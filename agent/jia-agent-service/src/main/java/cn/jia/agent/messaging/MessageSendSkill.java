@@ -50,7 +50,7 @@ public class MessageSendSkill {
     private static boolean text(String value,int limit) {
         return value!=null && !value.isBlank() && value.length()<=limit && value.chars().noneMatch(Character::isISOControl);
     }
-    static boolean valid(String channel,String account) {
+    public static boolean valid(String channel,String account) {
         return text(account,254) && switch(channel) {
             case "EMAIL" -> account.matches("[A-Za-z0-9._%+\\-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+");
             case "SMS" -> account.matches("\\+?[1-9][0-9]{6,14}");
@@ -59,7 +59,7 @@ public class MessageSendSkill {
         };
     }
     @Transactional(propagation=Propagation.REQUIRES_NEW)
-    public Attempt scheduled(Scope scope,String occurrence,Message message,long expires) {
+    public Attempt taskResult(Scope scope,String occurrence,Message message,long expires) {
         return claim(scope,occurrence,null,message,expires,false);
     }
     // Join the locked execution lease and snapshot. Only the resulting private ticket can start I/O.

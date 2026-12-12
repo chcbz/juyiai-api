@@ -4,9 +4,7 @@ import cn.jia.agent.mapper.ToolScheduleMapper;
 import cn.jia.agent.mapper.ToolScheduleMapper.Dispatch;
 import cn.jia.agent.position.PositionSkillException;
 import cn.jia.agent.service.HallRequestDraftService.OwnerScope;
-import cn.jia.agent.service.PersonalWorkspaceExecutionService;
 import cn.jia.core.security.FixedTenantAdmissionPolicy;
-import cn.jia.task.scheduling.ScheduleKey;
 import cn.jia.task.scheduling.ScheduleService;
 import cn.jia.task.scheduling.ScheduledInvocation;
 import cn.jia.task.scheduling.ScheduledJobHandler;
@@ -14,23 +12,19 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
-import java.io.IOException;
-import java.util.Set;
 
 @Component
 @ConditionalOnProperty(name="cyf.task.scheduling.enabled", havingValue="true")
 public final class ToolScheduleJob implements ScheduledJobHandler {
-    private static final Set<String> FAILED=Set.of("FAILED","CANCELLED","ABANDONED","REVOKED");
     private final ToolScheduleMapper rows;
     private final ScheduleService scheduler;
     private final FixedTenantAdmissionPolicy scope;
     private final TransactionTemplate transaction;
-    private final ScheduleDelivery gateway;
     private final ScheduledOrders matters;
 
     public ToolScheduleJob(ToolScheduleMapper rows, ScheduleService scheduler, FixedTenantAdmissionPolicy scope,
-                           PlatformTransactionManager manager, ScheduleDelivery gateway,ScheduledOrders matters) {
-        this.rows=rows; this.scheduler=scheduler; this.scope=scope; this.gateway=gateway; this.matters=matters;
+                           PlatformTransactionManager manager, ScheduledOrders matters) {
+        this.rows=rows; this.scheduler=scheduler; this.scope=scope; this.matters=matters;
         transaction=new TransactionTemplate(manager);
         transaction.setPropagationBehavior(TransactionTemplate.PROPAGATION_REQUIRES_NEW);
     }
@@ -39,11 +33,6 @@ public final class ToolScheduleJob implements ScheduledJobHandler {
     @Override public void executeScheduled(ScheduledInvocation invocation) {
         var key=invocation.key(); String id=key.businessKey();
         scope.requireAdmitted(invocation.tenantId(),key.clientId());
-        if(id.startsWith("result:")) {
-            var parts=id.split(":");
-            poll(invocation,parts[1],Long.parseLong(parts[2]));
-            return;
-        }
         try {
             transaction.executeWithoutResult(status -> start(invocation,id));
         } catch (OrderRejected rejection) {
@@ -85,39 +74,7 @@ public final class ToolScheduleJob implements ScheduledJobHandler {
             throw new OrderRejected(d,failure);
         }
         long next=ToolSchedules.next(d.period(),now);
-        advance(s,id,d,next<end?next:null,next<end?"ACTIVE":"ENDED","PENDING",task);
+        advance(s,id,d,next<end?next:null,next<end?"ACTIVE":"ENDED","CREATED",task);
         if(next<end) scheduler.reschedule(key,next);
-        scheduler.reschedule(new ScheduleKey(s.clientId(),getName(),"result:"+id+":"+d.nextAt(),""),now+15000);
-    }
-
-    private void poll(ScheduledInvocation invocation,String id,long at) {
-        var key=invocation.key();
-        var p=rows.pending(invocation.tenantId(),key.clientId(),id,at);
-        if(p==null) return;
-        var s=new OwnerScope(invocation.tenantId(),key.clientId(),p.owner());
-        long now=System.currentTimeMillis();
-        if(now>=ToolSchedules.endExclusive(p.endDate()) || now>=at+86400000L) {
-            rows.finish(s,id,p,"PENDING","TIMEOUT"); return;
-        }
-        var results=rows.results(s,p);
-        if(results.size()!=1) { rows.finish(s,id,p,"PENDING","INVALID_OUTPUT"); return; }
-        var r=results.getFirst();
-        if("failed".equals(r.status())) { rows.finish(s,id,p,"PENDING","REVIEW_FAILED"); return; }
-        if("DEAD".equals(r.bootstrap()) || r.step()!=null && FAILED.contains(r.step())) {
-            rows.finish(s,id,p,"PENDING","FAILED"); return;
-        }
-        if("pending".equals(r.status())) { scheduler.reschedule(key,now+60000); return; }
-        String content;
-        try { content=matters.readAccepted(s,p,r); }
-        catch(IOException | PersonalWorkspaceExecutionService.Failure unavailable) { content=null; }
-        if(content==null) { rows.finish(s,id,p,"PENDING","INVALID_OUTPUT"); return; }
-        // A pause, deletion, edit or newer occurrence invalidates PENDING. Commit before external IO.
-        boolean claimed=Boolean.TRUE.equals(transaction.execute(status -> {
-            if(!p.persona().equals(rows.persona(s.tenantId(),s.clientId(),s.ownerJiacn(),p.agent()))) {
-                rows.finish(s,id,p,"PENDING","UNBOUND"); return false;
-            }
-            return rows.finish(s,id,p,"PENDING","SENDING")==1;
-        }));
-        if(claimed) rows.finish(s,id,p,"SENDING",gateway.deliver(s,id,p,content));
     }
 }

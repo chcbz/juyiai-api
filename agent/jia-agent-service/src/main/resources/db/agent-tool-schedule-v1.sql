@@ -7,7 +7,7 @@ CREATE TABLE agent_tool_schedule (
   persona_code VARCHAR(128) NOT NULL, tool_title VARCHAR(80) NOT NULL, input_label VARCHAR(80) NOT NULL,
   delivery VARCHAR(1200) NOT NULL, task_id VARCHAR(100),
   revision BIGINT NOT NULL DEFAULT 1, tool_input VARCHAR(200) NOT NULL, period VARCHAR(10) NOT NULL,
-  end_date CHAR(10) NOT NULL, channel VARCHAR(10) NOT NULL, account VARCHAR(254) NOT NULL,
+  end_date CHAR(10) NOT NULL, result_skill VARCHAR(64), tool_parameters JSON,
   state VARCHAR(10) NOT NULL, next_at BIGINT, last_at BIGINT, outcome VARCHAR(16),
   created_at BIGINT NOT NULL,
   INDEX tool_schedule_owner (tenant_id,client_id,owner_jiacn,created_at)

@@ -26,8 +26,11 @@ public class PublishedToolOrders {
         this.tools=tools;this.lifecycle=lifecycle;
         this.db=db;this.creation=creation;this.assignment=assignment;
     }
-    public record Publication(String title,String delivery,String agentId,String mime,long priceWen,NativeTaskPreparation.Instruction instruction,long revision,String acceptanceMode) {
+    public record Publication(String title,String delivery,String agentId,String mime,long priceWen,NativeTaskPreparation.Instruction instruction,long revision,String acceptanceMode,@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String resultSkill) {
         public Publication {if(acceptanceMode==null)acceptanceMode="manual";}
+    }
+    public record ActionInput(String agent,Map<String,String> parameters,long deadline) {
+        @Override public String toString(){return "ActionInput[redacted]";}
     }
     public record Receipt(String code,String taskId,String publicationSha,long priceWen,String acceptanceMode,String acceptanceStatus,String acceptedOutputId) {}
     private static String digest(Object value){return PositionSkillService.hash(SkillCanonicalJson.write(value));}
@@ -47,9 +50,14 @@ public class PublishedToolOrders {
     }
     @Transactional(rollbackFor=Exception.class)
     public Receipt place(Actor actor,String code,String key,String expected,String text,boolean draft,List<AgentTaskCreationOperationService.InputReference> attachments,boolean autoConsent){
+        return place(actor,code,key,expected,text,draft,attachments,autoConsent,null);
+    }
+    @Transactional(rollbackFor=Exception.class)
+    public Receipt place(Actor actor,String code,String key,String expected,String text,boolean draft,List<AgentTaskCreationOperationService.InputReference> attachments,boolean autoConsent,ActionInput action){
         require(code!=null && code.matches("t_[A-Za-z0-9_-]{22}") && key!=null && key.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}") && expected!=null && expected.matches("[0-9a-f]{64}") && text!=null && !text.isBlank() && text.length()<=4000,400,"INVALID_TOOL_CONFIRMATION");
         var operation=digest(List.of(draft?"tool-draft-order-v1":"tool-order-v1",actor.tenantId(),actor.clientId(),actor.ownerJiacn(),actor.actorId(),code,key));
         var request=attachments.isEmpty()?digest(List.of(expected,text)):digest(List.of(expected,text,attachments.stream().map(a->List.of(a.fileId(),a.version())).toList()));
+        if(action!=null)request=digest(List.of(request,action.agent(),action.parameters(),action.deadline()));
         if(autoConsent)request=digest(List.of(request,"auto"));
         db.update("INSERT INTO agent_quick_tool_order(operation_sha,request_sha,tenant_id,client_id,owner_jiacn,payer,code,publication_sha) VALUES(?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE operation_sha=operation_sha",operation,request,actor.tenantId(),actor.clientId(),actor.ownerJiacn(),actor.actorId(),code,expected);
         var row=db.queryForMap("SELECT request_sha,task_id,price_wen,acceptance_mode,acceptance_status,accepted_output_id FROM agent_quick_tool_order WHERE operation_sha=? FOR UPDATE",operation);
@@ -70,11 +78,15 @@ public class PublishedToolOrders {
             pub=json.readValue(snapshot,Publication.class);
         }
         require((autoConsent?"auto":"manual").equals(pub.acceptanceMode()),409,"TOOL_ACCEPTANCE_TERMS_CHANGED");
+        cn.jia.agent.service.ToolResultActions.validate(pub.resultSkill(),action==null?null:action.parameters());
+        require(action==null || (!draft && autoConsent && pub.priceWen()==0),409,"TOOL_ACTION_UNAVAILABLE");
+        String resultAction=action==null?null:json.writeValueAsString(new cn.jia.agent.service.ToolResultActions.Action(
+                pub.resultSkill(),action.agent(),pub.title(),action.parameters(),action.deadline()));
         var scope=new AgentTaskCreationOperationService.Scope(actor.tenantId(),actor.clientId(),actor.ownerJiacn());
         var cmd=new AgentTaskCreationOperationService.CreateCommand(2,pub.title(),true,pub.delivery()+"\n\n"+text,false,null,false,null,attachments);
         var task=creation.create(scope,"tool-"+operation,cmd);require(!task.replay(),409,"MISSING_ORIGINAL_TOOL_RECEIPT");
         String taskId=task.receipt().taskId();assignment.assign(actor,taskId,cn.jia.agent.service.FixedOrderInitialAction.KEY_PREFIX+operation,new PublishedToolAssignment.Terms(expected,pub.agentId(),pub.instruction(),pub.mime(),pub.priceWen()));
-        require(db.update("UPDATE agent_quick_tool_order SET task_id=?,price_wen=?,acceptance_mode=?,acceptance_status=? WHERE operation_sha=? AND task_id IS NULL",taskId,pub.priceWen(),pub.acceptanceMode(),autoConsent?"pending":null,operation)==1,409,"TOOL_ORDER_CHANGED");
+        require(db.update("UPDATE agent_quick_tool_order SET task_id=?,price_wen=?,acceptance_mode=?,acceptance_status=?,result_action=? WHERE operation_sha=? AND task_id IS NULL",taskId,pub.priceWen(),pub.acceptanceMode(),autoConsent?"pending":null,resultAction,operation)==1,409,"TOOL_ORDER_CHANGED");
         return new Receipt(code,taskId,expected,pub.priceWen(),pub.acceptanceMode(),autoConsent?"pending":null,null);
     }
     @Transactional(readOnly=true)

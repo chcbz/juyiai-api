@@ -29,16 +29,15 @@ public class ToolSchedules {
     private final TaskService plans;
     private final FixedTenantAdmissionPolicy scope;
     private final ScheduledOrders matters;
-    private final ScheduleDelivery gateway;
 
     public ToolSchedules(ToolScheduleMapper rows, ScheduleService scheduler, TaskService plans,
-                         FixedTenantAdmissionPolicy scope, ScheduleDelivery gateway,ScheduledOrders matters) {
+                         FixedTenantAdmissionPolicy scope, ScheduledOrders matters) {
         this.matters=matters;
-        this.rows=rows; this.scheduler=scheduler; this.plans=plans; this.scope=scope; this.gateway=gateway;
+        this.rows=rows; this.scheduler=scheduler; this.plans=plans; this.scope=scope;
     }
 
-    public record Page(List<Item> items, List<Reminder> reminders, boolean deliveryConfigured,String wechatContact) {}
-    public record Catalog(List<ScheduledOrders.Tool> items, String wechatContact) {}
+    public record Page(List<Item> items, List<Reminder> reminders) {}
+    public record Catalog(List<ScheduledOrders.Tool> items) {}
 
     private String persona(OwnerScope s,String agent) {
         require(clean(agent,128),400,"INVALID_AGENT");
@@ -56,12 +55,12 @@ public class ToolSchedules {
     }
     public Catalog tools(OwnerScope s,String agent) {
         scope.requireAdmitted(s.tenantId(),s.clientId());
-        return new Catalog(matters.catalog(s,persona(s,agent)),gateway.wechatContact());
+        return new Catalog(matters.catalog(s,persona(s,agent)));
     }
     public Page list(OwnerScope s) {
         scope.requireAdmitted(s.tenantId(),s.clientId());
         var items=rows.list(s);
-        return new Page(items,rows.reminders(s),items.stream().allMatch(item->gateway.configured(item.channel())),gateway.wechatContact());
+        return new Page(items,rows.reminders(s));
     }
 
     static long next(String period, long now) {
@@ -88,14 +87,7 @@ public class ToolSchedules {
                 && text.chars().noneMatch(Character::isISOControl);
     }
     static long validate(Fields f,long now) {
-        require(f!=null && clean(f.input(),200) && f.period()!=null && f.channel()!=null,400,"INVALID_SUBSCRIPTION");
-        String account=f.account();
-        require(clean(account,254) && switch(f.channel()) {
-            case "EMAIL" -> account.matches("[A-Za-z0-9._%+\\-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+");
-            case "SMS" -> account.matches("\\+?[1-9][0-9]{6,14}");
-            case "WECHAT" -> account.matches("[A-Za-z0-9_-]{1,64}");
-            default -> false;
-        },400,"INVALID_ACCOUNT");
+        require(f!=null && clean(f.input(),200) && f.period()!=null,400,"INVALID_SUBSCRIPTION");
         long due=next(f.period(),now);
         require(due<endExclusive(f.endDate()),400,"NO_REMAINING_RUN");
         return due;
@@ -109,14 +101,16 @@ public class ToolSchedules {
         require(clean(id,36) && UUID.fromString(id).toString().equals(id) && clean(agent,128) && f!=null,400,"INVALID_SUBSCRIPTION");
         String persona=persona(s,agent);
         require(clean(code,24) && clean(publicationSha,64),400,"INVALID_TOOL");
-        String digest=hash(cn.jia.agent.service.SkillCanonicalJson.write(java.util.Arrays.asList(payer,agent,code,publicationSha,f.input(),f.period(),f.endDate(),f.channel(),f.account())));
+        String digest=hash(cn.jia.agent.service.SkillCanonicalJson.write(java.util.Arrays.asList(payer,agent,code,publicationSha,f.input(),f.period(),f.endDate(),f.parameters())));
         var old=rows.receipt(s,id);
         if(old!=null) {
             require(old.creationHash().equals(digest) && !old.state().equals("DELETED"),409,"SUBSCRIPTION_CONFLICT");
             return;
         }
         long now=System.currentTimeMillis(), due=validate(f,now);
-        require(rows.insert(s,id,agent,digest,f,due,now,matters.pin(s,payer,persona,code,publicationSha))==1,409,"SUBSCRIPTION_CONFLICT");
+        var pin=matters.pin(s,payer,persona,code,publicationSha);
+        cn.jia.agent.service.ToolResultActions.validate(pin.resultSkill(),f.parameters());
+        require(rows.insert(s,id,agent,digest,f,due,now,pin)==1,409,"SUBSCRIPTION_CONFLICT");
         scheduler.reschedule(key(s,id),due);
     }
 
@@ -130,18 +124,20 @@ public class ToolSchedules {
             require(pin!=null && pin.payer().equals(payer),403,"AGENT_REQUIRED");
             require(pin.equals(matters.pin(s,payer,persona(s,row.agentId()),pin.code(),pin.sha())),409,"TOOL_UNAVAILABLE");
         }
-        var f=new Fields(row.input(),row.period(),row.endDate(),row.channel(),row.account());
+        var f=new Fields(row.input(),row.period(),row.endDate(),cn.jia.agent.service.ToolResultActions.decode(row.parametersJson()));
         String state=row.state();
         Long due=null;
         switch(action) {
-            case "delete" -> { state="DELETED"; f=new Fields("",row.period(),row.endDate(),row.channel(),""); }
+            case "delete" -> { state="DELETED"; f=new Fields("",row.period(),row.endDate(),null); }
             case "pause" -> { require(state.equals("ACTIVE"),409,"SUBSCRIPTION_CONFLICT"); state="PAUSED"; }
             case "resume" -> {
                 require(state.equals("PAUSED"),409,"SUBSCRIPTION_CONFLICT");
                 due=validate(f,System.currentTimeMillis()); state="ACTIVE";
             }
             case "edit" -> {
-                long first=validate(edit,System.currentTimeMillis()); f=edit;
+                long first=validate(edit,System.currentTimeMillis());
+                cn.jia.agent.service.ToolResultActions.validate(row.resultSkill(),edit.parameters());
+                f=edit;
                 if(!state.equals("PAUSED")) { state="ACTIVE"; due=first; }
             }
             default -> throw new PositionSkillException(400,"INVALID_ACTION");

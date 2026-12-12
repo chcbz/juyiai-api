@@ -2,12 +2,10 @@ package cn.jia.agent.schedules;
 
 import cn.jia.agent.entity.skill.SkillManagedStateEntity;
 import cn.jia.agent.mapper.MessageSendMapper;
-import cn.jia.agent.mapper.ToolScheduleMapper.Pending;
 import cn.jia.agent.mapper.skill.SkillManagementMapper;
 import cn.jia.agent.messaging.MessageSendSkill;
 import cn.jia.agent.messaging.MessageSendSkill.*;
 import cn.jia.agent.position.PositionSkillException;
-import cn.jia.agent.service.HallRequestDraftService.OwnerScope;
 import cn.jia.agent.service.InstalledSkillDescriptorLookup;
 import cn.jia.agent.service.SkillCapabilityLookup.Scope;
 import cn.jia.sms.service.MessageTransport;
@@ -68,19 +66,20 @@ class MessageSendSkillTest {
         assertThrows(PositionSkillException.class,()->skill.execution(scope,"e",selected,msg,false));
         verify(rows,never()).begin(any(),any(),any(),anyLong());
     }
-    @Test void scheduledPathUsesSameActionButNotInteractiveGrant(){
+    @Test void taskActionRequiresDistinctPermissionAndNeverResends(){
         grant(false);
-        var wrapper=new ScheduleDelivery(skill,"contact");
-        var owner=new OwnerScope("t","c","me");
-        var p=new Pending("me","a","EMAIL",account,"2099-12-31",System.currentTimeMillis(),"task","payer","code",sha,"role","报告");
-        assertEquals("NO_GRANT",wrapper.deliver(owner,"id",p,"成果"));
+        var message=new Message("EMAIL",account,"报告","成果");
+        assertThrows(PositionSkillException.class,()->skill.taskResult(scope,"order",message,Long.MAX_VALUE));
         grant(true);
         when(transport.send(anyString(),eq("EMAIL"),eq(account),eq("报告"),eq("成果"),anyLong())).thenReturn(MessageTransport.Outcome.ACCEPTED);
-        assertEquals("ACCEPTED",wrapper.deliver(owner,"id",p,"成果"));
-        state.setDesiredEnabled(false);assertEquals("SKILL_REQUIRED",wrapper.deliver(owner,"id",p,"成果"));
+        assertEquals("ACCEPTED",skill.dispatch(skill.taskResult(scope,"order",message,Long.MAX_VALUE)).status());
+        skill.dispatch(skill.taskResult(scope,"order",message,Long.MAX_VALUE));
+        verify(transport).send(anyString(),eq("EMAIL"),eq(account),eq("报告"),eq("成果"),anyLong());
+        state.setDesiredEnabled(false);
+        assertThrows(PositionSkillException.class,()->skill.taskResult(scope,"other",message,Long.MAX_VALUE));
     }
     @Test void expiredUnconfiguredAndInvalidInputDoNotConsumeGrant(){
-        assertEquals("EXPIRED",skill.dispatch(skill.scheduled(scope,"k",msg,1)).status());
+        assertEquals("EXPIRED",skill.dispatch(skill.taskResult(scope,"k",msg,1)).status());
         assertEquals("UNCONFIGURED",skill.dispatch(skill.execution(scope,"e",selected,new Message("WECHAT","home","标题","内容"),false)).status());
         assertThrows(PositionSkillException.class,()->skill.execution(scope,"e",selected,new Message("EMAIL","home","a\r\nb","body"),false));
         verify(rows,never()).consume(any(),anyLong());
