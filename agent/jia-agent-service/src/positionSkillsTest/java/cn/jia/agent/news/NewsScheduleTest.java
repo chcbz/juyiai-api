@@ -1,6 +1,11 @@
 package cn.jia.agent.news;
 
 import cn.jia.agent.api.MySchedulesController;
+import cn.jia.agent.api.PublishedToolOrders;
+import cn.jia.agent.hosting.HostingRentHttp.Actor;
+import cn.jia.agent.mapper.QuickToolMapper;
+import cn.jia.agent.service.PersonalWorkspaceExecutionService;
+import static cn.jia.agent.position.PositionSkillService.hash;
 import cn.jia.agent.mapper.NewsScheduleMapper;
 import cn.jia.agent.mapper.NewsScheduleMapper.*;
 import cn.jia.agent.position.PositionSkillException;
@@ -26,7 +31,11 @@ class NewsScheduleTest {
     final NewsGateway gateway=mock(NewsGateway.class);
     final TaskService plans=mock(TaskService.class);
     final FixedTenantAdmissionPolicy scope=new FixedTenantAdmissionPolicy("t","c");
-    final NewsSchedules service=new NewsSchedules(rows,scheduler,plans,scope,gateway);
+    final NewsMatters matters=mock(NewsMatters.class);
+    final NewsSchedules service=new NewsSchedules(rows,scheduler,plans,scope,gateway,matters);
+    final PlatformTransactionManager manager=mock(PlatformTransactionManager.class);
+    final NewsScheduleJob job=new NewsScheduleJob(rows,scheduler,scope,manager,gateway,matters);
+    final Pin pin=new Pin("payer","t_"+"x".repeat(22),"a".repeat(64));
     final OwnerScope owner=new OwnerScope("t","c","me");
     final String id="4a4e4a5d-8cfc-44b9-a293-321cf3b9bfab";
     final Fields fields=new Fields("气候大会","DAILY","2099-12-31","WECHAT","news_friend");
@@ -35,18 +44,21 @@ class NewsScheduleTest {
     @Test void wireAndOwnership() throws Exception {
         when(rows.linchong("t","c","me","a")).thenReturn(null);
         var mvc=MockMvcBuilders.standaloneSetup(new MySchedulesController(service)).build();
-        var jwt=Jwt.withTokenValue("fixture").header("alg","none").claim("tenant_id","t").claim("client_id","c").claim("jiacn","me").build();
+        var jwt=Jwt.withTokenValue("fixture").header("alg","none").subject("payer").claim("tenant_id","t").claim("client_id","c").claim("jiacn","me").build();
         var auth=new JwtAuthenticationToken(jwt,List.of());
         String json="""
-            {"protocolVersion":1,"requestId":"subscribe","data":{"id":"4a4e4a5d-8cfc-44b9-a293-321cf3b9bfab","agentId":"a",
+            {"protocolVersion":1,"requestId":"subscribe","data":{"id":"4a4e4a5d-8cfc-44b9-a293-321cf3b9bfab","agentId":"a","autoConsent":true,
             "fields":{"topic":"气候大会","period":"DAILY","endDate":"2099-12-31","channel":"WECHAT","account":"news_friend"}}}
             """;
         var req=post("/agent/my-schedules/news").contentType("application/json").characterEncoding("UTF-8").content(json);
         mvc.perform(req).andExpect(status().isUnauthorized());
         mvc.perform(req.principal(auth)).andExpect(status().isForbidden());
+        mvc.perform(req.content(json.replace("true","false"))).andExpect(status().isBadRequest());
+        req.content(json);
         verifyNoInteractions(scheduler);
+        when(matters.pin("payer")).thenReturn(pin);
         when(rows.linchong("t","c","me","a")).thenReturn(1L);
-        when(rows.insert(eq(owner),eq(id),eq("a"),anyString(),eq(fields),anyLong(),anyLong())).thenAnswer(call->{
+        when(rows.insert(eq(owner),eq(id),eq("a"),anyString(),eq(fields),anyLong(),anyLong(),eq(pin))).thenAnswer(call->{
             when(rows.receipt(owner,id)).thenReturn(new Receipt(call.getArgument(3),"ACTIVE")); return 1;
         });
         mvc.perform(req).andExpect(status().isOk());
@@ -66,29 +78,96 @@ class NewsScheduleTest {
     @Test void otherOwnerOrStaleRevisionCannotCancel() {
         when(rows.lockReminder(owner,1)).thenReturn(null);
         assertThrows(PositionSkillException.class,()->service.cancelReminder(owner,1));
-        assertThrows(PositionSkillException.class,()->service.change(owner,id,1,"delete",null));
-        when(rows.lock(owner,id)).thenReturn(new Item(id,2,"x","DAILY","2099-12-31","SMS","123456789","ACTIVE",1L,null,null));
-        assertThrows(PositionSkillException.class,()->service.change(owner,id,1,"pause",null));
+        assertThrows(PositionSkillException.class,()->service.change(owner,"payer",id,1,"delete",null));
+        when(rows.lock(owner,id)).thenReturn(new Item(id,2,"x","DAILY","2099-12-31","SMS","123456789","ACTIVE",1L,null,null,null));
+        assertThrows(PositionSkillException.class,()->service.change(owner,"payer",id,1,"pause",null));
         verifyNoInteractions(plans,scheduler);
         when(rows.change(eq(owner),eq(id),eq(2L),eq("PAUSED"),isNull(),any())).thenReturn(1);
-        service.change(owner,id,2,"pause",null);
+        service.change(owner,"payer",id,2,"pause",null);
         verify(scheduler).cancel(key);
     }
-    @Test void occurrenceAdvancesBeforeProviderAndLeaseReplayIsInert() {
-        var manager=mock(PlatformTransactionManager.class);
-        var job=new NewsScheduleJob(rows,scheduler,scope,manager,gateway);
+    final long at=System.currentTimeMillis()-1000;
+    final Dispatch due=new Dispatch("me","a","气候大会","DAILY","2099-01-01",at,"payer",pin.code(),pin.sha(),1);
+    final Pending pending=new Pending("me","a","EMAIL","a@example.org","2099-01-01",at,"task","payer",pin.code(),pin.sha());
+    final ScheduleKey poll=new ScheduleKey("c",NewsSchedules.HANDLER,"result:"+id+":"+at,"");
+    final Result accepted=new Result("accepted","ADMITTED","RESULT_COMMITTED","RESULT_COMMITTED","exec","conv","agent","output",hash("简报"));
+
+    @Test void occurrenceCreatesOneMatterAndRegistersReviewInSameTransaction() {
         var input=new ScheduledInvocation("t",key,1);
-        var due=new Dispatch("me","a","x","DAILY","2099-01-01","EMAIL","a@example.org",1L);
         when(rows.due(eq("t"),eq("c"),eq(id),anyLong())).thenReturn(due).thenReturn(null);
         when(rows.linchong("t","c","me","a")).thenReturn(1L);
-        when(rows.advance(eq(owner),eq(id),eq(1L),anyLong(),eq("ACTIVE"),eq("PENDING"))).thenReturn(1);
-        when(gateway.deliver(owner,id,due)).thenReturn("UNKNOWN");
+        when(matters.place(owner,id,due)).thenReturn("task");
+        when(rows.advance(eq(owner),eq(id),eq(at),anyLong(),eq("ACTIVE"),eq("PENDING"),eq("task"))).thenReturn(1);
         job.executeScheduled(input); job.executeScheduled(input);
-        var order=inOrder(scheduler,manager,gateway,rows);
+        var order=inOrder(scheduler,manager,matters);
+        order.verify(matters).place(owner,id,due);
         order.verify(scheduler).reschedule(eq(key),anyLong());
+        order.verify(scheduler).reschedule(eq(poll),anyLong());
+        order.verify(manager,times(2)).commit(any());
+        verifyNoMoreInteractions(matters,gateway);
+    }
+
+    @Test void rejectedAssignmentRollsBackBeforePausing() {
+        when(rows.due(eq("t"),eq("c"),eq(id),anyLong())).thenReturn(due);
+        when(rows.linchong("t","c","me","a")).thenReturn(1L);
+        when(matters.place(owner,id,due)).thenThrow(new PositionSkillException(409,"TOOL_PUBLICATION_CHANGED"));
+        when(rows.advance(owner,id,at,null,"PAUSED","UNAVAILABLE",null)).thenReturn(1);
+        job.executeScheduled(new ScheduledInvocation("t",key,1));
+        var order=inOrder(manager,rows);
+        order.verify(manager).rollback(any());
+        order.verify(rows).advance(owner,id,at,null,"PAUSED","UNAVAILABLE",null);
         order.verify(manager).commit(any());
-        order.verify(gateway).deliver(owner,id,due);
-        order.verify(rows).finish(owner,id,1,"UNKNOWN");
-        verify(gateway,times(1)).deliver(owner,id,due);
+        verifyNoInteractions(gateway,scheduler);
+    }
+
+    @Test void pendingWaitsAndOnlyCommittedClaimDeliversOnce() throws Exception {
+        var input=new ScheduledInvocation("t",poll,1);
+        when(rows.pending("t","c",id,at)).thenReturn(pending);
+        when(rows.results(owner,pending)).thenReturn(List.of(new Result("pending",null,null,null,null,null,null,null,null)))
+                .thenReturn(List.of(accepted));
+        when(rows.linchong("t","c","me","a")).thenReturn(1L);
+        when(matters.readAccepted(owner,pending,accepted)).thenReturn("简报");
+        when(rows.finish(owner,id,pending,"PENDING","SENDING")).thenReturn(1,0);
+        when(gateway.deliver(owner,id,pending,"简报")).thenReturn("UNKNOWN");
+        job.executeScheduled(input);
+        verify(scheduler).reschedule(eq(poll),anyLong()); verifyNoInteractions(gateway,matters);
+        job.executeScheduled(input); job.executeScheduled(input);
+        var order=inOrder(manager,gateway,rows);
+        order.verify(manager).commit(any());
+        order.verify(gateway).deliver(owner,id,pending,"简报");
+        order.verify(rows).finish(owner,id,pending,"SENDING","UNKNOWN");
+        verifyNoMoreInteractions(gateway);
+    }
+
+    @Test void onlyPinnedFreeAutoToolMayCreateAndOwnerSubIsNotTheRecipient() {
+        var tools=mock(QuickToolMapper.class); var orders=mock(PublishedToolOrders.class);
+        String pub="{\"acceptanceMode\":\"auto\",\"mime\":\"text/plain\",\"priceWen\":0}";
+        String sha=hash(pub);
+        var news=new NewsMatters(tools,orders,null,pin.code(),sha,true,true,true);
+        when(tools.published(pin.code())).thenReturn("{\"publication\":"+pub+"}");
+        assertThrows(PositionSkillException.class,()->news.place(owner,id,due));
+        verifyNoInteractions(orders);
+        var actor=new Actor("payer","t","c","me");
+        var d=new Dispatch("me","a","气候大会","DAILY","2099-01-01",at,"payer",pin.code(),sha,1);
+        when(orders.place(eq(actor),eq(pin.code()),anyString(),eq(sha),contains("气候大会"),eq(false),eq(List.of()),eq(true)))
+                .thenReturn(new PublishedToolOrders.Receipt(pin.code(),"task",sha,0,"auto","pending",null));
+        assertEquals("task",news.place(owner,id,d));
+        String paid=pub.replace(":0",":9");
+        when(tools.published(pin.code())).thenReturn("{\"publication\":"+paid+"}");
+        assertThrows(PositionSkillException.class,()->new NewsMatters(tools,orders,null,pin.code(),hash(paid),true,true,true).pin("payer"));
+    }
+
+    @Test void exactAcceptedArtifactOnly() throws Exception {
+        var exec=mock(PersonalWorkspaceExecutionService.class);
+        var news=new NewsMatters(null,null,exec,"","",false,false,false);
+        var own=new PersonalWorkspaceExecutionService.OwnerScope("t","c","me");
+        when(exec.get(own,"exec")).thenReturn(new PersonalWorkspaceExecutionService.ExecutionView("exec","task","run","conv","agent",
+                "OUTPUT_COMMITTED",null,null,1,"text/plain",List.of(),null,"CONVERSATION",null,null,null));
+        byte[] bytes="简报".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        when(exec.openConversationOutput(own,"exec","run","output")).thenReturn(
+                new PersonalWorkspaceExecutionService.ConversationDownload("exec","output","news.txt","text/plain",accepted.hash(),bytes.length,new java.io.ByteArrayInputStream(bytes)),
+                new PersonalWorkspaceExecutionService.ConversationDownload("exec","output","news.txt","text/plain",accepted.hash(),bytes.length,new java.io.ByteArrayInputStream(new byte[bytes.length])));
+        assertEquals("简报",news.readAccepted(owner,pending,accepted));
+        assertNull(news.readAccepted(owner,pending,accepted));
     }
 }

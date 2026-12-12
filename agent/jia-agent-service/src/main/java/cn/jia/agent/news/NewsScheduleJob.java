@@ -1,8 +1,12 @@
 package cn.jia.agent.news;
 
 import cn.jia.agent.mapper.NewsScheduleMapper;
+import cn.jia.agent.mapper.NewsScheduleMapper.Dispatch;
+import cn.jia.agent.position.PositionSkillException;
 import cn.jia.agent.service.HallRequestDraftService.OwnerScope;
+import cn.jia.agent.service.PersonalWorkspaceExecutionService;
 import cn.jia.core.security.FixedTenantAdmissionPolicy;
+import cn.jia.task.scheduling.ScheduleKey;
 import cn.jia.task.scheduling.ScheduleService;
 import cn.jia.task.scheduling.ScheduledInvocation;
 import cn.jia.task.scheduling.ScheduledJobHandler;
@@ -10,19 +14,23 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import java.io.IOException;
+import java.util.Set;
 
 @Component
 @ConditionalOnProperty(name="cyf.task.scheduling.enabled", havingValue="true")
 public final class NewsScheduleJob implements ScheduledJobHandler {
+    private static final Set<String> FAILED=Set.of("FAILED","CANCELLED","ABANDONED","REVOKED");
     private final NewsScheduleMapper rows;
     private final ScheduleService scheduler;
     private final FixedTenantAdmissionPolicy scope;
     private final TransactionTemplate transaction;
     private final NewsGateway gateway;
+    private final NewsMatters matters;
 
     public NewsScheduleJob(NewsScheduleMapper rows, ScheduleService scheduler, FixedTenantAdmissionPolicy scope,
-                           PlatformTransactionManager manager, NewsGateway gateway) {
-        this.rows=rows; this.scheduler=scheduler; this.scope=scope; this.gateway=gateway;
+                           PlatformTransactionManager manager, NewsGateway gateway,NewsMatters matters) {
+        this.rows=rows; this.scheduler=scheduler; this.scope=scope; this.gateway=gateway; this.matters=matters;
         transaction=new TransactionTemplate(manager);
         transaction.setPropagationBehavior(TransactionTemplate.PROPAGATION_REQUIRES_NEW);
     }
@@ -31,24 +39,85 @@ public final class NewsScheduleJob implements ScheduledJobHandler {
     @Override public void executeScheduled(ScheduledInvocation invocation) {
         var key=invocation.key(); String id=key.businessKey();
         scope.requireAdmitted(invocation.tenantId(),key.clientId());
-        // Commit the occurrence and next deadline before any external IO. A stale lease cannot replay it.
-        var delivery=transaction.execute(status -> {
-            long now=System.currentTimeMillis();
-            var d=rows.due(invocation.tenantId(),key.clientId(),id,now);
-            if(d==null) return null;
-            var s=new OwnerScope(invocation.tenantId(),key.clientId(),d.owner());
-            long end=NewsSchedules.endExclusive(d.endDate());
-            long next=NewsSchedules.next(d.period(),now);
-            boolean bound=rows.linchong(s.tenantId(),s.clientId(),s.ownerJiacn(),d.agent())!=null;
-            String outcome=now>=end?"EXPIRED":bound?"PENDING":"UNBOUND";
-            Long future=bound && next<end ? next : null;
-            String state=now>=end?"ENDED":!bound?"PAUSED":future==null?"ENDED":"ACTIVE";
-            if(rows.advance(s,id,d.nextAt(),future,state,outcome)!=1) throw new IllegalStateException("Occurrence changed");
-            if(future!=null) scheduler.reschedule(key,future);
-            return outcome.equals("PENDING")?d:null;
-        });
-        if(delivery==null) return;
-        var owner=new OwnerScope(invocation.tenantId(),key.clientId(),delivery.owner());
-        rows.finish(owner,id,delivery.nextAt(),gateway.deliver(owner,id,delivery));
+        if(id.startsWith("result:")) {
+            var parts=id.split(":");
+            poll(invocation,parts[1],Long.parseLong(parts[2]));
+            return;
+        }
+        try {
+            transaction.executeWithoutResult(status -> start(invocation,id));
+        } catch (OrderRejected rejection) {
+            // A rejected assignment rolls back the whole task. Pause only the exact failed version.
+            transaction.executeWithoutResult(status -> {
+                var d=rows.due(invocation.tenantId(),key.clientId(),id,System.currentTimeMillis());
+                if(rejection.attempt.equals(d)) {
+                    var s=new OwnerScope(invocation.tenantId(),key.clientId(),d.owner());
+                    advance(s,id,d,null,"PAUSED","UNAVAILABLE",null);
+                }
+            });
+        }
+    }
+
+    private static final class OrderRejected extends RuntimeException {
+        final Dispatch attempt;
+        OrderRejected(Dispatch attempt,RuntimeException cause) { super(cause); this.attempt=attempt; }
+    }
+
+    private void advance(OwnerScope s,String id,Dispatch d,Long next,String state,String outcome,String task) {
+        if(rows.advance(s,id,d.nextAt(),next,state,outcome,task)!=1) throw new IllegalStateException("Occurrence changed");
+    }
+
+    private void start(ScheduledInvocation invocation,String id) {
+        long now=System.currentTimeMillis();
+        var key=invocation.key();
+        var d=rows.due(invocation.tenantId(),key.clientId(),id,now);
+        if(d==null) return;
+        var s=new OwnerScope(invocation.tenantId(),key.clientId(),d.owner());
+        long end=NewsSchedules.endExclusive(d.endDate());
+        if(now>=end) { advance(s,id,d,null,"ENDED","EXPIRED",null); return; }
+        if(rows.linchong(s.tenantId(),s.clientId(),s.ownerJiacn(),d.agent())==null) {
+            advance(s,id,d,null,"PAUSED","UNBOUND",null); return;
+        }
+        String task;
+        try { task=matters.place(s,id,d); }
+        catch(PositionSkillException failure) {
+            if(failure.status()>=500) throw failure;
+            throw new OrderRejected(d,failure);
+        }
+        long next=NewsSchedules.next(d.period(),now);
+        advance(s,id,d,next<end?next:null,next<end?"ACTIVE":"ENDED","PENDING",task);
+        if(next<end) scheduler.reschedule(key,next);
+        scheduler.reschedule(new ScheduleKey(s.clientId(),getName(),"result:"+id+":"+d.nextAt(),""),now+15000);
+    }
+
+    private void poll(ScheduledInvocation invocation,String id,long at) {
+        var key=invocation.key();
+        var p=rows.pending(invocation.tenantId(),key.clientId(),id,at);
+        if(p==null) return;
+        var s=new OwnerScope(invocation.tenantId(),key.clientId(),p.owner());
+        long now=System.currentTimeMillis();
+        if(now>=NewsSchedules.endExclusive(p.endDate()) || now>=at+86400000L) {
+            rows.finish(s,id,p,"PENDING","TIMEOUT"); return;
+        }
+        var results=rows.results(s,p);
+        if(results.size()!=1) { rows.finish(s,id,p,"PENDING","INVALID_OUTPUT"); return; }
+        var r=results.getFirst();
+        if("failed".equals(r.status())) { rows.finish(s,id,p,"PENDING","REVIEW_FAILED"); return; }
+        if("DEAD".equals(r.bootstrap()) || r.step()!=null && FAILED.contains(r.step())) {
+            rows.finish(s,id,p,"PENDING","FAILED"); return;
+        }
+        if("pending".equals(r.status())) { scheduler.reschedule(key,now+60000); return; }
+        String content;
+        try { content=matters.readAccepted(s,p,r); }
+        catch(IOException | PersonalWorkspaceExecutionService.Failure unavailable) { content=null; }
+        if(content==null) { rows.finish(s,id,p,"PENDING","INVALID_OUTPUT"); return; }
+        // A pause, deletion, edit or newer occurrence invalidates PENDING. Commit before external IO.
+        boolean claimed=Boolean.TRUE.equals(transaction.execute(status -> {
+            if(rows.linchong(s.tenantId(),s.clientId(),s.ownerJiacn(),p.agent())==null) {
+                rows.finish(s,id,p,"PENDING","UNBOUND"); return false;
+            }
+            return rows.finish(s,id,p,"PENDING","SENDING")==1;
+        }));
+        if(claimed) rows.finish(s,id,p,"SENDING",gateway.deliver(s,id,p,content));
     }
 }

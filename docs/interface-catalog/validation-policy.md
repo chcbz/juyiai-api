@@ -187,8 +187,10 @@ AMQP/WS同一wire重复限制128KiB无独立依据，改为与transport真实MED
 
 ### 我的定时任务 / 林冲国际消息订阅
 
-`GET /agent/my-schedules` 只返回 JWT 三元组对应的订阅 items 与非长期、非资金的个人定时提醒 reminders。`POST /agent/my-schedules/news` 使用公共 Q，data 为 `{id,agentId,fields:{topic,period,endDate,channel,account}}`。id 为客户端一次提交 UUID；同人同载荷重试不重排，异载荷或已删除冲突。创建与执行核验林冲绑定，防止以昵称冒用。`POST /agent/my-schedules/news/{id}/{edit|pause|resume|delete}` data 为 `{revision}`，编辑带完整 fields；版本冲突需刷新。暂停、删除只阻止未来触发。`POST /agent/my-schedules/reminders/cancel` data 为 `{id}`（十进制字符串），只允许取消本人普通定时提醒。禁止直接管理系统 handler、财务计划或普通办事事项。
+`GET /agent/my-schedules` 只返回 JWT 三元组对应的订阅 items 与非长期、非资金的个人定时提醒 reminders。`POST /agent/my-schedules/news` 使用公共 Q，data 为 `{id,agentId,autoConsent:true,fields:{topic,period,endDate,channel,account}}`。id 为客户端一次提交 UUID；同人同载荷重试不重排，异载荷或已删除冲突。创建与执行核验林冲绑定，防止以昵称冒用。`POST /agent/my-schedules/news/{id}/{edit|pause|resume|delete}` data 为 `{revision}`，编辑带 autoConsent:true 和完整 fields；版本冲突需刷新。暂停、删除和编辑阻止未开始的投递，不中断已派发的事项或已开始的投递。`POST /agent/my-schedules/reminders/cancel` data 为 `{id}`（十进制字符串），只允许取消本人普通定时提醒。禁止直接管理系统 handler、财务计划或普通办事事项。
 
 执行时间为北京时间每天、每周一或每月一日 09:00，结束日含当天；无执行点拒绝，避免空任务。限制主题 200 字符及单个邮箱/短信号码/微信账号，拒绝控制字符和多收件人。回归：`positionSkillsTest --tests '*NewsScheduleTest'`。
 
-上线前需显式执行 `agent-news-schedule-v1.sql`，启用现有 `cyf.task.scheduling.enabled`。未配置国际消息供应方时可管理订阅，界面提示未接通，不宣称送达。`jia.news.endpoint` 为受信 HTTPS 第三方国际新闻检索与投递接口，`jia.news.token` 为私有 Bearer 凭据。POST JSON 含 tenantId/clientId/ownerJiacn、topic、period、scheduledAt/expiresAt（毫秒）、channel、account；要求供应方按 Idempotency-Key 去重、验证收件授权和微信好友关系、执行限流及截止时间，202 仅表示受理，其他结果不自动重发。不得将接收账号放入聊天或运行日志。
+上线前显式执行 `agent-news-schedule-v1.sql`，需有现行调度、工具订单、执行和自动验收表，开启 `cyf.task.scheduling.enabled`、`jia.agent.quick-tools.task-orders-enabled`、`chat.delivery-review.enabled`、`chat.selected-output-finalization.enabled`。用正式发布的国际新闻检索工具配置 `jia.news.tool-code` 和公开详情的 `jia.news.publication-sha`（具备联网检索能力，固定 0 文、auto、text/plain 或 text/markdown）。未配置或条款不符不接受新订阅；下架或发布快照变更后停止派发，变更工具需重新订阅。JWT sub 与个人作用域独立，不能由表单指定。每次仅把主题和检索窗口交给工具，定时回调在同一事务创建事项、正式派单、登记结果检查和下期时间；按订阅 UUID 与计划时刻幂等。由既有 ToolOrderAutoAcceptance 提交并验收，不以执行完成替代验收。列表 taskId 为最近一期事项，最后一期停止排期后仍检查成果。最多等待到次日同一时刻或结束日截止，旧期不跨期投递。
+
+`jia.news.endpoint` 只负责投递，必须为可信 HTTPS，`jia.news.token` 为私有 Bearer 凭据。POST JSON 含 tenantId/clientId/ownerJiacn、taskId、content（已验收且关联原始执行、摘要一致的 UTF-8 正文，至多 64 KiB 以限制外发体积）、scheduledAt/expiresAt（毫秒）、channel、account；要求渠道服务按 Idempotency-Key 去重、验证收件授权和微信好友关系、执行限流及截止时间，202 仅表示受理，其他结果不自动重发。投递服务未配置不影响事项验收。不得将接收账号放入聊天或运行日志。

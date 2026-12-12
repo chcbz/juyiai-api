@@ -1,5 +1,7 @@
 package cn.jia.agent.api;
 
+import cn.jia.agent.hosting.HostingRentHttp;
+import cn.jia.agent.hosting.HostingRentApplicationException;
 import cn.jia.agent.mapper.NewsScheduleMapper.Fields;
 import cn.jia.agent.news.NewsSchedules;
 import cn.jia.agent.position.PositionSkillException;
@@ -19,8 +21,8 @@ import static cn.jia.agent.position.PositionSkillException.require;
 public final class MySchedulesController {
     private final NewsSchedules schedules;
     public MySchedulesController(NewsSchedules schedules) { this.schedules=schedules; }
-    record Create(String id, String agentId, Fields fields) {}
-    record Change(Long revision, Fields fields) {}
+    record Create(String id, String agentId, Fields fields,Boolean autoConsent) {}
+    record Change(Long revision, Fields fields,Boolean autoConsent) {}
     record Cancel(String id) {}
 
     @GetMapping public ResponseEntity<?> list(Authentication auth) {
@@ -29,7 +31,8 @@ public final class MySchedulesController {
     @PostMapping("/news") public ResponseEntity<?> create(Authentication auth,HttpServletRequest request) {
         var owner=scope(auth);
         var data=parse(readBounded(request),Create.class);
-        schedules.create(owner,data.id(),data.agentId(),data.fields());
+        require(Boolean.TRUE.equals(data.autoConsent()),400,"CONSENT_REQUIRED");
+        schedules.create(owner,HostingRentHttp.actor(auth).actorId(),data.id(),data.agentId(),data.fields());
         return RunningExecutionEndpoint.ok(Map.of("id",data.id()));
     }
     @PostMapping("/news/{id}/{action:edit|pause|resume|delete}")
@@ -37,7 +40,8 @@ public final class MySchedulesController {
         var owner=scope(auth);
         var data=parse(readBounded(request),Change.class);
         require(data.revision()!=null && action.equals("edit")== (data.fields()!=null),400,"INVALID_SUBSCRIPTION");
-        schedules.change(owner,id,data.revision(),action,data.fields());
+        require(!action.equals("edit") || Boolean.TRUE.equals(data.autoConsent()),400,"CONSENT_REQUIRED");
+        schedules.change(owner,HostingRentHttp.actor(auth).actorId(),id,data.revision(),action,data.fields());
         return RunningExecutionEndpoint.ok(Map.of("id",id));
     }
     @PostMapping("/reminders/cancel") public ResponseEntity<?> cancel(Authentication auth,HttpServletRequest request) {
@@ -49,6 +53,7 @@ public final class MySchedulesController {
     }
     @ExceptionHandler(Exception.class) public ResponseEntity<?> errorResponse(Exception failure) {
         int status=failure instanceof AuthenticationFailure a ? (a.forbidden?403:401)
+                : failure instanceof HostingRentApplicationException h ? h.status()
                 : failure instanceof PositionSkillException p ? p.status()
                 : failure instanceof RequestFailure || failure instanceof IllegalArgumentException ? 400 : 503;
         String code=failure instanceof PositionSkillException p?p.getMessage():"SCHEDULE_UNAVAILABLE";

@@ -28,10 +28,12 @@ public class NewsSchedules {
     private final ScheduleService scheduler;
     private final TaskService plans;
     private final FixedTenantAdmissionPolicy scope;
+    private final NewsMatters matters;
     private final NewsGateway gateway;
 
     public NewsSchedules(NewsScheduleMapper rows, ScheduleService scheduler, TaskService plans,
-                         FixedTenantAdmissionPolicy scope, NewsGateway gateway) {
+                         FixedTenantAdmissionPolicy scope, NewsGateway gateway,NewsMatters matters) {
+        this.matters=matters;
         this.rows=rows; this.scheduler=scheduler; this.plans=plans; this.scope=scope; this.gateway=gateway;
     }
 
@@ -81,26 +83,29 @@ public class NewsSchedules {
     static ScheduleKey key(OwnerScope s,String id) { return new ScheduleKey(s.clientId(),HANDLER,id,""); }
 
     @Transactional
-    public void create(OwnerScope s,String id,String agent,Fields f) {
+    public void create(OwnerScope s,String payer,String id,String agent,Fields f) {
         scope.requireAdmitted(s.tenantId(),s.clientId());
         require(clean(id,36) && UUID.fromString(id).toString().equals(id) && clean(agent,128) && f!=null,400,"INVALID_SUBSCRIPTION");
         require(rows.linchong(s.tenantId(),s.clientId(),s.ownerJiacn(),agent)!=null,403,"LINCHONG_REQUIRED");
-        String digest=hash(String.join("\u0000",agent,f.topic(),f.period(),f.endDate(),f.channel(),f.account()));
+        String digest=hash(cn.jia.agent.service.SkillCanonicalJson.write(java.util.Arrays.asList(payer,agent,f.topic(),f.period(),f.endDate(),f.channel(),f.account())));
         var old=rows.receipt(s,id);
         if(old!=null) {
             require(old.creationHash().equals(digest) && !old.state().equals("DELETED"),409,"SUBSCRIPTION_CONFLICT");
             return;
         }
         long now=System.currentTimeMillis(), due=validate(f,now);
-        require(rows.insert(s,id,agent,digest,f,due,now)==1,409,"SUBSCRIPTION_CONFLICT");
+        require(rows.insert(s,id,agent,digest,f,due,now,matters.pin(payer))==1,409,"SUBSCRIPTION_CONFLICT");
         scheduler.reschedule(key(s,id),due);
     }
 
     @Transactional
-    public void change(OwnerScope s,String id,long revision,String action,Fields edit) {
+    public void change(OwnerScope s,String payer,String id,long revision,String action,Fields edit) {
         scope.requireAdmitted(s.tenantId(),s.clientId());
         Item row=rows.lock(s,id);
         require(row!=null && row.revision()==revision,409,"SUBSCRIPTION_CONFLICT");
+        if (action.equals("edit") || action.equals("resume")) {
+            require(matters.pin(payer).equals(rows.pin(s,id)),409,"NEWS_TOOL_UNAVAILABLE");
+        }
         var f=new Fields(row.topic(),row.period(),row.endDate(),row.channel(),row.account());
         String state=row.state();
         Long due=null;
