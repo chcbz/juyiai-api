@@ -1,0 +1,11 @@
+-- Apply explicitly alongside task-scheduled-work-v1. Never store recipients in scheduler keys.
+CREATE TABLE agent_news_schedule (
+  id CHAR(36) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL, client_id VARCHAR(64) NOT NULL, owner_jiacn VARCHAR(64) NOT NULL,
+  agent_id VARCHAR(128) NOT NULL, creation_hash CHAR(64) NOT NULL,
+  revision BIGINT NOT NULL DEFAULT 1, topic VARCHAR(200) NOT NULL, period VARCHAR(10) NOT NULL,
+  end_date CHAR(10) NOT NULL, channel VARCHAR(10) NOT NULL, account VARCHAR(254) NOT NULL,
+  state VARCHAR(10) NOT NULL, next_at BIGINT, last_at BIGINT, outcome VARCHAR(16),
+  created_at BIGINT NOT NULL,
+  INDEX news_owner (tenant_id,client_id,owner_jiacn,created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;

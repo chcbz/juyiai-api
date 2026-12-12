@@ -184,3 +184,11 @@ AMQP/WS同一wire重复限制128KiB无独立依据，改为与transport真实MED
 历史追溯：图片拒绝始于`29bd0b302a`（2026-10-22），`0ab9e72a54`（2026-10-31）清理存储/执行格式限制时漏改本类，`5b96cd8d6e`（2026-11-04）添加LOCAL_FILE仍保留；`6e57eead938`开源导入继承旧残留，不是本周重新添加。
 
 定向入口：现有`runtimeCapabilityRegression`中的`ChatMaterialsImageContractTest`、`ChatMaterialsLocalFileContractTest`、`ChatMaterialsFenceTest`、`ChatRetainedOutputSourcesTest`、`ChatRetainedOutputAdmissionTest`、`TypedDeliberationSessionRegistryTest`、`ChatActionCapabilityServiceTest`和`ChatBountyBootstrapRelayRecoveryTest`。保留实际载体适配、选中技能参数合同、文件输出合同及退役入口的安全拒绝，不把全仓检索命中当作全量删除结论。完整任务证据见根handoff `MATERIAL-RESPONSIBILITY-20261116`；测试与上线状态分别记录。
+
+### 我的定时任务 / 林冲国际消息订阅
+
+`GET /agent/my-schedules` 只返回 JWT 三元组对应的订阅 items 与非长期、非资金的个人定时提醒 reminders。`POST /agent/my-schedules/news` 使用公共 Q，data 为 `{id,agentId,fields:{topic,period,endDate,channel,account}}`。id 为客户端一次提交 UUID；同人同载荷重试不重排，异载荷或已删除冲突。创建与执行核验林冲绑定，防止以昵称冒用。`POST /agent/my-schedules/news/{id}/{edit|pause|resume|delete}` data 为 `{revision}`，编辑带完整 fields；版本冲突需刷新。暂停、删除只阻止未来触发。`POST /agent/my-schedules/reminders/cancel` data 为 `{id}`（十进制字符串），只允许取消本人普通定时提醒。禁止直接管理系统 handler、财务计划或普通办事事项。
+
+执行时间为北京时间每天、每周一或每月一日 09:00，结束日含当天；无执行点拒绝，避免空任务。限制主题 200 字符及单个邮箱/短信号码/微信账号，拒绝控制字符和多收件人。回归：`positionSkillsTest --tests '*NewsScheduleTest'`。
+
+上线前需显式执行 `agent-news-schedule-v1.sql`，启用现有 `cyf.task.scheduling.enabled`。未配置国际消息供应方时可管理订阅，界面提示未接通，不宣称送达。`jia.news.endpoint` 为受信 HTTPS 第三方国际新闻检索与投递接口，`jia.news.token` 为私有 Bearer 凭据。POST JSON 含 tenantId/clientId/ownerJiacn、topic、period、scheduledAt/expiresAt（毫秒）、channel、account；要求供应方按 Idempotency-Key 去重、验证收件授权和微信好友关系、执行限流及截止时间，202 仅表示受理，其他结果不自动重发。不得将接收账号放入聊天或运行日志。

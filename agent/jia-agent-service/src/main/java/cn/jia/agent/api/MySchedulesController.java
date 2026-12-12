@@ -1,0 +1,58 @@
+package cn.jia.agent.api;
+
+import cn.jia.agent.mapper.NewsScheduleMapper.Fields;
+import cn.jia.agent.news.NewsSchedules;
+import cn.jia.agent.position.PositionSkillException;
+import cn.jia.core.entity.JsonResult;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.*;
+import java.util.Map;
+import static cn.jia.agent.api.HallRequestDraftController.*;
+import static cn.jia.agent.position.PositionSkillException.require;
+
+@RestController
+@RequestMapping("/agent/my-schedules")
+@ConditionalOnProperty(name="cyf.task.scheduling.enabled", havingValue="true")
+public final class MySchedulesController {
+    private final NewsSchedules schedules;
+    public MySchedulesController(NewsSchedules schedules) { this.schedules=schedules; }
+    record Create(String id, String agentId, Fields fields) {}
+    record Change(Long revision, Fields fields) {}
+    record Cancel(String id) {}
+
+    @GetMapping public ResponseEntity<?> list(Authentication auth) {
+        return RunningExecutionEndpoint.ok(schedules.list(scope(auth)));
+    }
+    @PostMapping("/news") public ResponseEntity<?> create(Authentication auth,HttpServletRequest request) {
+        var owner=scope(auth);
+        var data=parse(readBounded(request),Create.class);
+        schedules.create(owner,data.id(),data.agentId(),data.fields());
+        return RunningExecutionEndpoint.ok(Map.of("id",data.id()));
+    }
+    @PostMapping("/news/{id}/{action:edit|pause|resume|delete}")
+    public ResponseEntity<?> change(Authentication auth,@PathVariable String id,@PathVariable String action,HttpServletRequest request) {
+        var owner=scope(auth);
+        var data=parse(readBounded(request),Change.class);
+        require(data.revision()!=null && action.equals("edit")== (data.fields()!=null),400,"INVALID_SUBSCRIPTION");
+        schedules.change(owner,id,data.revision(),action,data.fields());
+        return RunningExecutionEndpoint.ok(Map.of("id",id));
+    }
+    @PostMapping("/reminders/cancel") public ResponseEntity<?> cancel(Authentication auth,HttpServletRequest request) {
+        var owner=scope(auth);
+        var data=parse(readBounded(request),Cancel.class);
+        require(data.id()!=null && data.id().matches("[1-9][0-9]{0,18}"),400,"INVALID_REMINDER");
+        schedules.cancelReminder(owner,Long.parseLong(data.id()));
+        return RunningExecutionEndpoint.ok(Map.of("id",data.id()));
+    }
+    @ExceptionHandler(Exception.class) public ResponseEntity<?> errorResponse(Exception failure) {
+        int status=failure instanceof AuthenticationFailure a ? (a.forbidden?403:401)
+                : failure instanceof PositionSkillException p ? p.status()
+                : failure instanceof RequestFailure || failure instanceof IllegalArgumentException ? 400 : 503;
+        String code=failure instanceof PositionSkillException p?p.getMessage():"SCHEDULE_UNAVAILABLE";
+        return ResponseEntity.status(status).header("Cache-Control","private, no-store")
+                .body(JsonResult.failure(code,"定时任务操作未完成"));
+    }
+}
