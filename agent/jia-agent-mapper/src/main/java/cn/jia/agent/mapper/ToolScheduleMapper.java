@@ -14,7 +14,7 @@ public interface ToolScheduleMapper {
     record Dispatch(String owner, String agent, String input, String period, String endDate,
                     long nextAt, String payer, String code, String sha, long revision,String persona) {}
     record Pending(String owner,String agent,String channel,String account,String endDate,long at,String taskId,
-                   String payer,String code,String sha,String persona) {}
+                   String payer,String code,String sha,String persona,String title) {}
     record Result(String status,String bootstrap,String step,String link,String execution,String conversation,
                   String target,String output,String hash) {}
     record Reminder(String id, String title, int period, Long endTime, int status) {}
@@ -74,7 +74,7 @@ public interface ToolScheduleMapper {
     int advance(@Param("s") OwnerScope s, @Param("id") String id, @Param("at") long at,
                 @Param("next") Long next, @Param("state") String state, @Param("result") String result,@Param("task") String task);
     @Select("""
-        SELECT owner_jiacn,agent_id,channel,account,end_date,last_at,task_id,payer,tool_code,publication_sha,persona_code
+        SELECT owner_jiacn,agent_id,channel,account,end_date,last_at,task_id,payer,tool_code,publication_sha,persona_code,tool_title
         FROM agent_tool_schedule WHERE tenant_id=#{tenant} AND client_id=#{client} AND id=#{id}
           AND last_at=#{at} AND outcome='PENDING' AND state IN ('ACTIVE','ENDED')
         """)

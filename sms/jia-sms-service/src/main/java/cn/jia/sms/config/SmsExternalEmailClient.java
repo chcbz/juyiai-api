@@ -21,18 +21,40 @@ public class SmsExternalEmailClient {
 
     public boolean send(SmsExternalHttpClient.OperationBudget budget, String title, String content,
             String from, String to, String username, String password, String smtpHost) {
+        return deliver(budget,title,content,from,to,username,password,smtpHost,false);
+    }
+
+    public boolean sendPlain(String title,String content,String from,String to,String username,String password,String smtpHost) {
+        return deliver(externalHttpClient.beginOperation(),title,content,from,to,username,password,smtpHost,true);
+    }
+
+    private boolean deliver(SmsExternalHttpClient.OperationBudget budget,String title,String content,String from,
+            String to,String username,String password,String smtpHost,boolean plain) {
         SmsExternalHttpClient.CallTimeouts callTimeouts = externalHttpClient.prepareSdkCall(budget);
         long startedNanos = budget.markCallStarted();
         String outcome = "success";
         Properties properties = smtpProperties(smtpHost, System.getProperties(), callTimeouts);
 
+        if (plain) {
+            properties.setProperty("mail.smtp.starttls.enable", "true");
+            properties.setProperty("mail.smtp.starttls.required", "true");
+            properties.setProperty("mail.smtp.ssl.checkserveridentity", "true");
+            for (String key : new String[]{"connectiontimeout","timeout","writetimeout"}) {
+                if (properties.getProperty("mail.smtp."+key)==null) properties.setProperty("mail.smtp."+key,"15000");
+            }
+        }
         Transport transport = null;
         try {
             Session session = Session.getInstance(properties);
             MimeMessage message = new MimeMessage(session);
-            message.setSubject(title);
-            message.setContent("<meta http-equiv=Content-Type content=text/html; charset=gb2312>" + content,
-                    "text/html;charset=GB2312");
+            if (plain) {
+                message.setSubject(title,"UTF-8");
+                message.setText(content,"UTF-8");
+            } else {
+                message.setSubject(title);
+                message.setContent("<meta http-equiv=Content-Type content=text/html; charset=gb2312>" + content,
+                        "text/html;charset=GB2312");
+            }
             message.setFrom(new InternetAddress(from));
             message.setRecipients(Message.RecipientType.TO, InternetAddress.parse(to));
             message.saveChanges();

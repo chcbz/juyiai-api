@@ -195,6 +195,12 @@ AMQP/WS同一wire重复限制128KiB无独立依据，改为与transport真实MED
 
 上线需 `agent-tool-schedule-v1.sql` 和现行调度、工具订单、执行、自动验收表，开启 `cyf.task.scheduling.enabled`、`jia.agent.quick-tools.task-orders-enabled`、`chat.bounty-bootstrap.enabled`、`chat.bounty-asset.enabled`、`chat.delivery-review.enabled`、`chat.selected-output-finalization.enabled` 及对应执行能力。未部署过的旧专用草案无需建表或迁移。兵工坊 task 文档可选 schedulePersona（目标密议角色编码，区别于承办 agentId）。只支持 0 文、auto、text/plain 或 text/markdown；每次使用已发布版本，撤回或改版不替换原授权。目录只读已发布摘要，不从草稿取代码。通过原 `/public-tools/{code}` 加载三文件沙箱，`juyi.schedules.create({input,period,endDate,channel,account})` 需真实点击并在宿主核对同意；身份、发布摘要、定时任务 ID 及授权均由宿主提供。草稿不得创建定时任务。关闭或换号清除页面内输入。账号由用户填入工具，宿主不回传已存账号或身份给沙箱。
 
-示例见 Web 兵工坊模板 international-brief.json。以真实可公开承办的联网检索好汉和技能创建事项工具草稿，应用模板并发布。检索要求及微信提示在三文件工具文档内，不配置工具编号、版本或角色白名单。我的编辑提示由 `jia.agent.schedule-delivery.wechat-contact` 提供。
+示例见 Web 兵工坊模板 international-brief.json。以真实可公开承办的联网检索好汉和技能创建事项工具草稿，应用模板并发布。检索要求及微信提示在三文件工具文档内，不配置工具编号、版本或角色白名单。我的编辑提示由 `jia.message.wechat.contact` 提供。
 
-`jia.agent.schedule-delivery.endpoint` 只负责投递，必须为可信 HTTPS，`jia.agent.schedule-delivery.token` 为私有 Bearer 凭据。POST JSON 含 tenantId/clientId/ownerJiacn、taskId、content（已验收且关联原始执行、摘要一致的 UTF-8 正文，至多 64 KiB 以限制外发体积）、scheduledAt/expiresAt（毫秒）、channel、account；要求渠道服务按 Idempotency-Key 去重、验证收件授权和微信好友关系、执行限流及截止时间，202 仅表示受理，其他结果不自动重发。投递服务未配置不影响事项验收。不得将接收账号放入聊天或运行日志。
+### 消息发送技能 message-send 1.0.0（替代订阅专属 HTTP 投递）
+
+采用现有执行租约与业务 socket。技能脚本 POST `/message-send/commit`，完整本机请求 `{"payload":{"channel":"EMAIL","recipient":"home","title":"报告","content":"已完成"}}`；查询本次执行 POST `/message-send/receipt`，请求 `{"payload":null}`。Runtime 添加原有 fence、snapshotSha256 与 Q，并发往 `/internal/agent/executions/{e}/runs/{r}/business/message-send/{verb}`。R.data 示例 `{"operation":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","status":"ACCEPTED"}`。脚本不得提交凭据、账号、任意 URL 或身份。要求本人执行、当前已选且获业务 API 权限的在岗技能。定时自动调用同一个服务端技能动作，不发起额外模型轮次；用订阅好汉的当前受管 INSTRUCTION 安装、原授权账号和验收成果，不将接收账号交给检索好汉。
+
+显式应用 `agent-message-send-v1.sql`。只有可信验证方可授予 agent_message_grant，绑定租户、客户端、本人、好汉、安装 ID、包 SHA、渠道、别名、真实单账号、验证时间、失效时间、正的最小间隔（毫秒）；执行和定时用途分别授权，默认均禁用。无收件授权不投递，填写账号不等于验证。安装更新须重新授权。一次执行只允许一个意图；定时每期一个。先提交限流与去重凭据，再调用渠道；仅记摘要、授权引用与结果。SENDING/UNKNOWN 不重投，ACCEPTED 只表示受理。脚本回执查询限本次活跃执行。
+
+`jia.message.smtp.{host,from,username,password}` 复用邮件客户端，要求 STARTTLS 与证书主机名校验，UTF-8 纯文本。`sms.provider.type=aliyun`、已有 `sms.aliyun` 凭据及 `jia.message.sms.{template,signature}`，需获批模板使用 title/content 变量，超限不拆分、不改发其他渠道。`jia.message.wechat.{endpoint,token}` 只允许受信任的个人微信好友连接器；HTTPS POST Bearer、Idempotency-Key 为操作摘要，JSON 字段 account/title/content/requireFriend=true/expiresAt（毫秒）。必须按键去重、验证好友和期限，202 才算受理。公众号不是个人微信。不配置、未验证或未安装不得假报送达。定向用例 MessageSendSkillTest、ToolScheduleTest、OutboundMessageTransportTest、SmsExternalEmailClientTest 和 Runtime message-send-socket.test.mjs。

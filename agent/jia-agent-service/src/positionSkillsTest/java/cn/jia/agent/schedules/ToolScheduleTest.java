@@ -89,7 +89,7 @@ class ToolScheduleTest {
     }
     final long at=System.currentTimeMillis()-1000;
     final Dispatch due=new Dispatch("me","a","气候大会","DAILY","2099-01-01",at,"payer",pin.code(),pin.sha(),1,"linchong");
-    final Pending pending=new Pending("me","a","EMAIL","a@example.org","2099-01-01",at,"task","payer",pin.code(),pin.sha(),"linchong");
+    final Pending pending=new Pending("me","a","EMAIL","a@example.org","2099-01-01",at,"task","payer",pin.code(),pin.sha(),"linchong","国际消息订阅");
     final ScheduleKey poll=new ScheduleKey("c",ToolSchedules.HANDLER,"result:"+id+":"+at,"");
     final Result accepted=new Result("accepted","ADMITTED","RESULT_COMMITTED","RESULT_COMMITTED","exec","conv","agent","output",hash("简报"));
 

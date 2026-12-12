@@ -1,46 +1,38 @@
 package cn.jia.agent.schedules;
 
 import cn.jia.agent.mapper.ToolScheduleMapper.Pending;
+import cn.jia.agent.messaging.MessageSendSkill;
+import cn.jia.agent.position.PositionSkillException;
 import cn.jia.agent.service.HallRequestDraftService.OwnerScope;
+import cn.jia.agent.service.InstalledSkillDescriptorLookup;
+import cn.jia.agent.service.SkillCapabilityLookup.Scope;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
-import tools.jackson.databind.json.JsonMapper;
-import java.net.URI;
-import java.net.http.*;
-import java.time.Duration;
-import java.util.Map;
 
-/** Delivery only: send the accepted matter output to a verified recipient. No user-supplied URLs. */
+/** Maps an accepted occurrence to the same domain action as the installed message-send skill. */
 @Component
 public class ScheduleDelivery {
-    private final String endpoint;
-    private final String token;
+    private final MessageSendSkill skill;
     private final String wechatContact;
-    private final JsonMapper json=JsonMapper.builder().build();
-    private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-
-    public ScheduleDelivery(@Value("${jia.agent.schedule-delivery.endpoint:}") String endpoint, @Value("${jia.agent.schedule-delivery.token:}") String token,
-                            @Value("${jia.agent.schedule-delivery.wechat-contact:}") String wechatContact) {
-        this.wechatContact=wechatContact;
-        this.endpoint=endpoint; this.token=token;
+    public ScheduleDelivery(MessageSendSkill skill,@Value("${jia.message.wechat.contact:}") String wechatContact) {
+        this.skill=skill;this.wechatContact=wechatContact;
     }
-    String wechatContact() { return wechatContact; }
-    boolean configured() { return endpoint.startsWith("https://") && !token.isBlank(); }
-
+    String wechatContact(){return wechatContact;}
+    boolean configured(String channel){return skill.configured(channel);}
     String deliver(OwnerScope s,String id,Pending d,String content) {
-        if (!configured()) return "UNCONFIGURED";
+        var scope=new Scope(s.tenantId(),s.clientId(),s.ownerJiacn(),d.agent());
+        var message=new MessageSendSkill.Message(d.channel(),d.account(),d.title(),content);
         try {
-            String body=json.writeValueAsString(Map.of("tenantId",s.tenantId(),"clientId",s.clientId(),
-                    "ownerJiacn",s.ownerJiacn(),"taskId",d.taskId(),"content",content,"scheduledAt",d.at(),
-                    "channel",d.channel(),"account",d.account(),"expiresAt",ToolSchedules.endExclusive(d.endDate())));
-            var request=HttpRequest.newBuilder(URI.create(endpoint)).timeout(Duration.ofSeconds(30))
-                    .header("Authorization","Bearer "+token).header("Content-Type","application/json")
-                    .header("Idempotency-Key",id+":"+d.at()).POST(HttpRequest.BodyPublishers.ofString(body)).build();
-            int status=http.send(request,HttpResponse.BodyHandlers.discarding()).statusCode();
-            if(status==202) return "ACCEPTED";
-            return status>=400 && status<500 ? "REJECTED" : "UNKNOWN";
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt(); return "UNKNOWN";
-        } catch (Exception unavailable) { return "UNKNOWN"; }
+            var claim=skill.scheduled(scope,id+":"+d.at(),message,Math.min(ToolSchedules.endExclusive(d.endDate()),d.at()+86400000L));
+            return skill.dispatch(claim).status();
+        } catch(PositionSkillException denied) {
+            return switch(denied.getMessage()) {
+                case "SKILL_REQUIRED" -> "SKILL_REQUIRED";
+                case "RECIPIENT_REQUIRED" -> "NO_GRANT";
+                case "MESSAGE_LIMIT" -> "RATE_LIMIT";
+                default -> "REJECTED";
+            };
+        } catch(InstalledSkillDescriptorLookup.SourceUnavailable unavailable){return "UNCONFIGURED";}
+        catch(RuntimeException uncertain){return "UNKNOWN";}
     }
 }

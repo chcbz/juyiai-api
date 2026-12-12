@@ -60,7 +60,8 @@ public class ToolSchedules {
     }
     public Page list(OwnerScope s) {
         scope.requireAdmitted(s.tenantId(),s.clientId());
-        return new Page(rows.list(s),rows.reminders(s),gateway.configured(),gateway.wechatContact());
+        var items=rows.list(s);
+        return new Page(items,rows.reminders(s),items.stream().allMatch(item->gateway.configured(item.channel())),gateway.wechatContact());
     }
 
     static long next(String period, long now) {
