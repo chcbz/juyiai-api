@@ -1,7 +1,7 @@
-package cn.jia.agent.news;
+package cn.jia.agent.schedules;
 
-import cn.jia.agent.mapper.NewsScheduleMapper;
-import cn.jia.agent.mapper.NewsScheduleMapper.*;
+import cn.jia.agent.mapper.ToolScheduleMapper;
+import cn.jia.agent.mapper.ToolScheduleMapper.*;
 import cn.jia.agent.position.PositionSkillException;
 import cn.jia.agent.service.HallRequestDraftService.OwnerScope;
 import cn.jia.core.security.FixedTenantAdmissionPolicy;
@@ -21,26 +21,39 @@ import static cn.jia.agent.position.PositionSkillService.hash;
 
 @Service
 @ConditionalOnProperty(name="cyf.task.scheduling.enabled", havingValue="true")
-public class NewsSchedules {
+public class ToolSchedules {
     static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
-    static final String HANDLER = "agent.international-news";
-    private final NewsScheduleMapper rows;
+    static final String HANDLER = "agent.scheduled-tool";
+    private final ToolScheduleMapper rows;
     private final ScheduleService scheduler;
     private final TaskService plans;
     private final FixedTenantAdmissionPolicy scope;
-    private final NewsMatters matters;
-    private final NewsGateway gateway;
+    private final ScheduledOrders matters;
+    private final ScheduleDelivery gateway;
 
-    public NewsSchedules(NewsScheduleMapper rows, ScheduleService scheduler, TaskService plans,
-                         FixedTenantAdmissionPolicy scope, NewsGateway gateway,NewsMatters matters) {
+    public ToolSchedules(ToolScheduleMapper rows, ScheduleService scheduler, TaskService plans,
+                         FixedTenantAdmissionPolicy scope, ScheduleDelivery gateway,ScheduledOrders matters) {
         this.matters=matters;
         this.rows=rows; this.scheduler=scheduler; this.plans=plans; this.scope=scope; this.gateway=gateway;
     }
 
-    public record Page(List<Item> items, List<Reminder> reminders, boolean deliveryConfigured) {}
+    public record Page(List<Item> items, List<Reminder> reminders, boolean deliveryConfigured,String wechatContact) {}
+    public record Catalog(List<ScheduledOrders.Tool> items, String wechatContact) {}
+
+    private String persona(OwnerScope s,String agent) {
+        require(clean(agent,128),400,"INVALID_AGENT");
+        String persona=rows.persona(s.tenantId(),s.clientId(),s.ownerJiacn(),agent);
+        require(persona!=null,403,"AGENT_REQUIRED");
+        return persona;
+    }
+
+    public Catalog tools(OwnerScope s,String agent) {
+        scope.requireAdmitted(s.tenantId(),s.clientId());
+        return new Catalog(matters.catalog(s,persona(s,agent)),gateway.wechatContact());
+    }
     public Page list(OwnerScope s) {
         scope.requireAdmitted(s.tenantId(),s.clientId());
-        return new Page(rows.list(s),rows.reminders(s),gateway.configured());
+        return new Page(rows.list(s),rows.reminders(s),gateway.configured(),gateway.wechatContact());
     }
 
     static long next(String period, long now) {
@@ -67,7 +80,7 @@ public class NewsSchedules {
                 && text.chars().noneMatch(Character::isISOControl);
     }
     static long validate(Fields f,long now) {
-        require(f!=null && clean(f.topic(),200) && f.period()!=null && f.channel()!=null,400,"INVALID_SUBSCRIPTION");
+        require(f!=null && clean(f.input(),200) && f.period()!=null && f.channel()!=null,400,"INVALID_SUBSCRIPTION");
         String account=f.account();
         require(clean(account,254) && switch(f.channel()) {
             case "EMAIL" -> account.matches("[A-Za-z0-9._%+\\-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+");
@@ -83,18 +96,19 @@ public class NewsSchedules {
     static ScheduleKey key(OwnerScope s,String id) { return new ScheduleKey(s.clientId(),HANDLER,id,""); }
 
     @Transactional
-    public void create(OwnerScope s,String payer,String id,String agent,Fields f) {
+    public void create(OwnerScope s,String payer,String id,String agent,String code,String publicationSha,Fields f) {
         scope.requireAdmitted(s.tenantId(),s.clientId());
         require(clean(id,36) && UUID.fromString(id).toString().equals(id) && clean(agent,128) && f!=null,400,"INVALID_SUBSCRIPTION");
-        require(rows.linchong(s.tenantId(),s.clientId(),s.ownerJiacn(),agent)!=null,403,"LINCHONG_REQUIRED");
-        String digest=hash(cn.jia.agent.service.SkillCanonicalJson.write(java.util.Arrays.asList(payer,agent,f.topic(),f.period(),f.endDate(),f.channel(),f.account())));
+        String persona=persona(s,agent);
+        require(clean(code,24) && clean(publicationSha,64),400,"INVALID_TOOL");
+        String digest=hash(cn.jia.agent.service.SkillCanonicalJson.write(java.util.Arrays.asList(payer,agent,code,publicationSha,f.input(),f.period(),f.endDate(),f.channel(),f.account())));
         var old=rows.receipt(s,id);
         if(old!=null) {
             require(old.creationHash().equals(digest) && !old.state().equals("DELETED"),409,"SUBSCRIPTION_CONFLICT");
             return;
         }
         long now=System.currentTimeMillis(), due=validate(f,now);
-        require(rows.insert(s,id,agent,digest,f,due,now,matters.pin(payer))==1,409,"SUBSCRIPTION_CONFLICT");
+        require(rows.insert(s,id,agent,digest,f,due,now,matters.pin(s,payer,persona,code,publicationSha))==1,409,"SUBSCRIPTION_CONFLICT");
         scheduler.reschedule(key(s,id),due);
     }
 
@@ -104,9 +118,11 @@ public class NewsSchedules {
         Item row=rows.lock(s,id);
         require(row!=null && row.revision()==revision,409,"SUBSCRIPTION_CONFLICT");
         if (action.equals("edit") || action.equals("resume")) {
-            require(matters.pin(payer).equals(rows.pin(s,id)),409,"NEWS_TOOL_UNAVAILABLE");
+            var pin=rows.pin(s,id);
+            require(pin!=null && pin.payer().equals(payer),403,"AGENT_REQUIRED");
+            require(pin.equals(matters.pin(s,payer,persona(s,row.agentId()),pin.code(),pin.sha())),409,"TOOL_UNAVAILABLE");
         }
-        var f=new Fields(row.topic(),row.period(),row.endDate(),row.channel(),row.account());
+        var f=new Fields(row.input(),row.period(),row.endDate(),row.channel(),row.account());
         String state=row.state();
         Long due=null;
         switch(action) {

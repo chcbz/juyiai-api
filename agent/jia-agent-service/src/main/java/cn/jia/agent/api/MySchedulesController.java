@@ -2,8 +2,8 @@ package cn.jia.agent.api;
 
 import cn.jia.agent.hosting.HostingRentHttp;
 import cn.jia.agent.hosting.HostingRentApplicationException;
-import cn.jia.agent.mapper.NewsScheduleMapper.Fields;
-import cn.jia.agent.news.NewsSchedules;
+import cn.jia.agent.mapper.ToolScheduleMapper.Fields;
+import cn.jia.agent.schedules.ToolSchedules;
 import cn.jia.agent.position.PositionSkillException;
 import cn.jia.core.entity.JsonResult;
 import jakarta.servlet.http.HttpServletRequest;
@@ -19,23 +19,26 @@ import static cn.jia.agent.position.PositionSkillException.require;
 @RequestMapping("/agent/my-schedules")
 @ConditionalOnProperty(name="cyf.task.scheduling.enabled", havingValue="true")
 public final class MySchedulesController {
-    private final NewsSchedules schedules;
-    public MySchedulesController(NewsSchedules schedules) { this.schedules=schedules; }
-    record Create(String id, String agentId, Fields fields,Boolean autoConsent) {}
+    private final ToolSchedules schedules;
+    public MySchedulesController(ToolSchedules schedules) { this.schedules=schedules; }
+    record Create(String id, String agentId, String code, String publicationSha, Fields fields,Boolean autoConsent) {}
     record Change(Long revision, Fields fields,Boolean autoConsent) {}
     record Cancel(String id) {}
 
     @GetMapping public ResponseEntity<?> list(Authentication auth) {
         return RunningExecutionEndpoint.ok(schedules.list(scope(auth)));
     }
-    @PostMapping("/news") public ResponseEntity<?> create(Authentication auth,HttpServletRequest request) {
+    @GetMapping("/tools") public ResponseEntity<?> tools(Authentication auth,@RequestParam String agentId) {
+        return RunningExecutionEndpoint.ok(schedules.tools(scope(auth),agentId));
+    }
+    @PostMapping("/subscriptions") public ResponseEntity<?> create(Authentication auth,HttpServletRequest request) {
         var owner=scope(auth);
         var data=parse(readBounded(request),Create.class);
         require(Boolean.TRUE.equals(data.autoConsent()),400,"CONSENT_REQUIRED");
-        schedules.create(owner,HostingRentHttp.actor(auth).actorId(),data.id(),data.agentId(),data.fields());
+        schedules.create(owner,HostingRentHttp.actor(auth).actorId(),data.id(),data.agentId(),data.code(),data.publicationSha(),data.fields());
         return RunningExecutionEndpoint.ok(Map.of("id",data.id()));
     }
-    @PostMapping("/news/{id}/{action:edit|pause|resume|delete}")
+    @PostMapping("/subscriptions/{id}/{action:edit|pause|resume|delete}")
     public ResponseEntity<?> change(Authentication auth,@PathVariable String id,@PathVariable String action,HttpServletRequest request) {
         var owner=scope(auth);
         var data=parse(readBounded(request),Change.class);

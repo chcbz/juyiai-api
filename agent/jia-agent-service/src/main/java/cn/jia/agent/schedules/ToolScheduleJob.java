@@ -1,7 +1,7 @@
-package cn.jia.agent.news;
+package cn.jia.agent.schedules;
 
-import cn.jia.agent.mapper.NewsScheduleMapper;
-import cn.jia.agent.mapper.NewsScheduleMapper.Dispatch;
+import cn.jia.agent.mapper.ToolScheduleMapper;
+import cn.jia.agent.mapper.ToolScheduleMapper.Dispatch;
 import cn.jia.agent.position.PositionSkillException;
 import cn.jia.agent.service.HallRequestDraftService.OwnerScope;
 import cn.jia.agent.service.PersonalWorkspaceExecutionService;
@@ -19,22 +19,22 @@ import java.util.Set;
 
 @Component
 @ConditionalOnProperty(name="cyf.task.scheduling.enabled", havingValue="true")
-public final class NewsScheduleJob implements ScheduledJobHandler {
+public final class ToolScheduleJob implements ScheduledJobHandler {
     private static final Set<String> FAILED=Set.of("FAILED","CANCELLED","ABANDONED","REVOKED");
-    private final NewsScheduleMapper rows;
+    private final ToolScheduleMapper rows;
     private final ScheduleService scheduler;
     private final FixedTenantAdmissionPolicy scope;
     private final TransactionTemplate transaction;
-    private final NewsGateway gateway;
-    private final NewsMatters matters;
+    private final ScheduleDelivery gateway;
+    private final ScheduledOrders matters;
 
-    public NewsScheduleJob(NewsScheduleMapper rows, ScheduleService scheduler, FixedTenantAdmissionPolicy scope,
-                           PlatformTransactionManager manager, NewsGateway gateway,NewsMatters matters) {
+    public ToolScheduleJob(ToolScheduleMapper rows, ScheduleService scheduler, FixedTenantAdmissionPolicy scope,
+                           PlatformTransactionManager manager, ScheduleDelivery gateway,ScheduledOrders matters) {
         this.rows=rows; this.scheduler=scheduler; this.scope=scope; this.gateway=gateway; this.matters=matters;
         transaction=new TransactionTemplate(manager);
         transaction.setPropagationBehavior(TransactionTemplate.PROPAGATION_REQUIRES_NEW);
     }
-    @Override public String getName() { return NewsSchedules.HANDLER; }
+    @Override public String getName() { return ToolSchedules.HANDLER; }
 
     @Override public void executeScheduled(ScheduledInvocation invocation) {
         var key=invocation.key(); String id=key.businessKey();
@@ -73,9 +73,9 @@ public final class NewsScheduleJob implements ScheduledJobHandler {
         var d=rows.due(invocation.tenantId(),key.clientId(),id,now);
         if(d==null) return;
         var s=new OwnerScope(invocation.tenantId(),key.clientId(),d.owner());
-        long end=NewsSchedules.endExclusive(d.endDate());
+        long end=ToolSchedules.endExclusive(d.endDate());
         if(now>=end) { advance(s,id,d,null,"ENDED","EXPIRED",null); return; }
-        if(rows.linchong(s.tenantId(),s.clientId(),s.ownerJiacn(),d.agent())==null) {
+        if(!d.persona().equals(rows.persona(s.tenantId(),s.clientId(),s.ownerJiacn(),d.agent()))) {
             advance(s,id,d,null,"PAUSED","UNBOUND",null); return;
         }
         String task;
@@ -84,7 +84,7 @@ public final class NewsScheduleJob implements ScheduledJobHandler {
             if(failure.status()>=500) throw failure;
             throw new OrderRejected(d,failure);
         }
-        long next=NewsSchedules.next(d.period(),now);
+        long next=ToolSchedules.next(d.period(),now);
         advance(s,id,d,next<end?next:null,next<end?"ACTIVE":"ENDED","PENDING",task);
         if(next<end) scheduler.reschedule(key,next);
         scheduler.reschedule(new ScheduleKey(s.clientId(),getName(),"result:"+id+":"+d.nextAt(),""),now+15000);
@@ -96,7 +96,7 @@ public final class NewsScheduleJob implements ScheduledJobHandler {
         if(p==null) return;
         var s=new OwnerScope(invocation.tenantId(),key.clientId(),p.owner());
         long now=System.currentTimeMillis();
-        if(now>=NewsSchedules.endExclusive(p.endDate()) || now>=at+86400000L) {
+        if(now>=ToolSchedules.endExclusive(p.endDate()) || now>=at+86400000L) {
             rows.finish(s,id,p,"PENDING","TIMEOUT"); return;
         }
         var results=rows.results(s,p);
@@ -113,7 +113,7 @@ public final class NewsScheduleJob implements ScheduledJobHandler {
         if(content==null) { rows.finish(s,id,p,"PENDING","INVALID_OUTPUT"); return; }
         // A pause, deletion, edit or newer occurrence invalidates PENDING. Commit before external IO.
         boolean claimed=Boolean.TRUE.equals(transaction.execute(status -> {
-            if(rows.linchong(s.tenantId(),s.clientId(),s.ownerJiacn(),p.agent())==null) {
+            if(!p.persona().equals(rows.persona(s.tenantId(),s.clientId(),s.ownerJiacn(),p.agent()))) {
                 rows.finish(s,id,p,"PENDING","UNBOUND"); return false;
             }
             return rows.finish(s,id,p,"PENDING","SENDING")==1;

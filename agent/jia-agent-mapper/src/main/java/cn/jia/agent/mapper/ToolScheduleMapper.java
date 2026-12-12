@@ -4,52 +4,53 @@ import cn.jia.agent.service.HallRequestDraftService.OwnerScope;
 import org.apache.ibatis.annotations.*;
 import java.util.List;
 
-public interface NewsScheduleMapper {
-    record Fields(String topic, String period, String endDate, String channel, String account) {}
-    record Item(String id, long revision, String topic, String period, String endDate, String channel,
-                String account, String state, Long nextAt, Long lastAt, String outcome, String taskId) {}
+public interface ToolScheduleMapper {
+    record Fields(String input, String period, String endDate, String channel, String account) {}
+    record Item(String id, long revision, String input, String period, String endDate, String channel,
+                String account, String state, Long nextAt, Long lastAt, String outcome, String taskId, String agentId,
+                String title, String inputLabel, String delivery) {}
     record Receipt(String creationHash, String state) {}
-    record Pin(String payer,String code,String sha) {}
-    record Dispatch(String owner, String agent, String topic, String period, String endDate,
-                    long nextAt, String payer, String code, String sha, long revision) {}
+    record Pin(String payer,String code,String sha,String persona,String title,String inputLabel,String delivery) {}
+    record Dispatch(String owner, String agent, String input, String period, String endDate,
+                    long nextAt, String payer, String code, String sha, long revision,String persona) {}
     record Pending(String owner,String agent,String channel,String account,String endDate,long at,String taskId,
-                   String payer,String code,String sha) {}
+                   String payer,String code,String sha,String persona) {}
     record Result(String status,String bootstrap,String step,String link,String execution,String conversation,
                   String target,String output,String hash) {}
     record Reminder(String id, String title, int period, Long endTime, int status) {}
 
     String OWN = "tenant_id=#{s.tenantId} AND client_id=#{s.clientId} AND owner_jiacn=#{s.ownerJiacn}";
-    String ITEMS = "SELECT id,revision,topic,period,end_date,channel,account,state,next_at,last_at,outcome,task_id "
-            + "FROM agent_news_schedule WHERE " + OWN + " AND state!='DELETED'";
+    String ITEMS = "SELECT id,revision,tool_input,period,end_date,channel,account,state,next_at,last_at,outcome,task_id,agent_id,tool_title,input_label,delivery "
+            + "FROM agent_tool_schedule WHERE " + OWN + " AND state!='DELETED'";
     @Select(ITEMS + " ORDER BY created_at DESC,id")
     List<Item> list(@Param("s") OwnerScope s);
     @Select(ITEMS + " AND id=#{id} FOR UPDATE")
     Item lock(@Param("s") OwnerScope s, @Param("id") String id);
-    @Select("SELECT creation_hash,state FROM agent_news_schedule WHERE " + OWN + " AND id=#{id}")
+    @Select("SELECT creation_hash,state FROM agent_tool_schedule WHERE " + OWN + " AND id=#{id}")
     Receipt receipt(@Param("s") OwnerScope s, @Param("id") String id);
 
-    @Select("SELECT i.id " + AgentExternalServicePolicyMapper.BOUND_IDENTITIES + """
+    @Select("SELECT b.persona_code " + AgentExternalServicePolicyMapper.BOUND_IDENTITIES + """
             WHERE BINARY i.tenant_id=BINARY #{tenant} AND BINARY i.client_id=BINARY #{client}
               AND BINARY i.owner_jiacn=BINARY #{owner} AND BINARY i.canonical_agent_id=BINARY #{agent}
-              AND i.lifecycle_status='ACTIVE' AND i.canonical_type!='SYSTEM' AND BINARY b.persona_code='linchong'
+              AND i.lifecycle_status='ACTIVE' AND i.canonical_type!='SYSTEM'
             FOR SHARE
             """)
-    Long linchong(@Param("tenant") String tenant, @Param("client") String client,
+    String persona(@Param("tenant") String tenant, @Param("client") String client,
                   @Param("owner") String owner, @Param("agent") String agent);
 
     @Insert("""
-        INSERT INTO agent_news_schedule(id,tenant_id,client_id,owner_jiacn,agent_id,creation_hash,payer,tool_code,publication_sha,
-            topic,period,end_date,channel,account,state,next_at,created_at)
+        INSERT INTO agent_tool_schedule(id,tenant_id,client_id,owner_jiacn,agent_id,creation_hash,payer,tool_code,publication_sha,
+            persona_code,tool_title,input_label,delivery,tool_input,period,end_date,channel,account,state,next_at,created_at)
         VALUES(#{id},#{s.tenantId},#{s.clientId},#{s.ownerJiacn},#{agent},#{hash},#{pin.payer},#{pin.code},#{pin.sha},
-            #{f.topic},#{f.period},#{f.endDate},#{f.channel},#{f.account},'ACTIVE',#{next},#{now})
+            #{pin.persona},#{pin.title},#{pin.inputLabel},#{pin.delivery},#{f.input},#{f.period},#{f.endDate},#{f.channel},#{f.account},'ACTIVE',#{next},#{now})
         """)
     int insert(@Param("s") OwnerScope s, @Param("id") String id, @Param("agent") String agent,
                @Param("hash") String hash, @Param("f") Fields fields, @Param("next") long next, @Param("now") long now,@Param("pin") Pin pin);
 
-    @Select("SELECT payer,tool_code,publication_sha FROM agent_news_schedule WHERE " + OWN + " AND id=#{id}")
+    @Select("SELECT payer,tool_code,publication_sha,persona_code,tool_title,input_label,delivery FROM agent_tool_schedule WHERE " + OWN + " AND id=#{id}")
     Pin pin(@Param("s") OwnerScope s,@Param("id") String id);
 
-    @Update("UPDATE agent_news_schedule SET topic=#{f.topic},period=#{f.period},end_date=#{f.endDate},"
+    @Update("UPDATE agent_tool_schedule SET tool_input=#{f.input},period=#{f.period},end_date=#{f.endDate},"
             + "channel=#{f.channel},account=#{f.account},state=#{state},next_at=#{next},revision=revision+1,"
             + "outcome=IF(outcome='PENDING','STOPPED',outcome) WHERE "
             + OWN + " AND id=#{id} AND revision=#{rev} AND state!='DELETED'")
@@ -57,17 +58,17 @@ public interface NewsScheduleMapper {
                @Param("state") String state, @Param("next") Long next, @Param("f") Fields fields);
 
     @Select("""
-        SELECT owner_jiacn,agent_id,topic,period,end_date,next_at,payer,tool_code,publication_sha,revision FROM agent_news_schedule
+        SELECT owner_jiacn,agent_id,tool_input,period,end_date,next_at,payer,tool_code,publication_sha,revision,persona_code FROM agent_tool_schedule
         WHERE tenant_id=#{tenant} AND client_id=#{client} AND id=#{id} AND state='ACTIVE' AND next_at<=#{now} FOR UPDATE
         """)
     Dispatch due(@Param("tenant") String tenant, @Param("client") String client, @Param("id") String id, @Param("now") long now);
-    @Update("UPDATE agent_news_schedule SET task_id=#{task},next_at=#{next},state=#{state},last_at=#{at},outcome=#{result},"
+    @Update("UPDATE agent_tool_schedule SET task_id=#{task},next_at=#{next},state=#{state},last_at=#{at},outcome=#{result},"
             + "revision=revision+1 WHERE " + OWN + " AND id=#{id} AND next_at=#{at} AND state='ACTIVE'")
     int advance(@Param("s") OwnerScope s, @Param("id") String id, @Param("at") long at,
                 @Param("next") Long next, @Param("state") String state, @Param("result") String result,@Param("task") String task);
     @Select("""
-        SELECT owner_jiacn,agent_id,channel,account,end_date,last_at,task_id,payer,tool_code,publication_sha
-        FROM agent_news_schedule WHERE tenant_id=#{tenant} AND client_id=#{client} AND id=#{id}
+        SELECT owner_jiacn,agent_id,channel,account,end_date,last_at,task_id,payer,tool_code,publication_sha,persona_code
+        FROM agent_tool_schedule WHERE tenant_id=#{tenant} AND client_id=#{client} AND id=#{id}
           AND last_at=#{at} AND outcome='PENDING' AND state IN ('ACTIVE','ENDED')
         """)
     Pending pending(@Param("tenant") String tenant,@Param("client") String client,@Param("id") String id,@Param("at") long at);
@@ -90,7 +91,7 @@ public interface NewsScheduleMapper {
         """)
     List<Result> results(@Param("s") OwnerScope s,@Param("p") Pending p);
 
-    @Update("UPDATE agent_news_schedule SET outcome=#{result} WHERE " + OWN
+    @Update("UPDATE agent_tool_schedule SET outcome=#{result} WHERE " + OWN
             + " AND id=#{id} AND last_at=#{p.at} AND task_id=#{p.taskId} AND outcome=#{expected} AND state!='DELETED'")
     int finish(@Param("s") OwnerScope s,@Param("id") String id,@Param("p") Pending p,
                @Param("expected") String expected,@Param("result") String result);
