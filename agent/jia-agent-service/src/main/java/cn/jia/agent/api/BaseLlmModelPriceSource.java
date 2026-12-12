@@ -2,13 +2,18 @@ package cn.jia.agent.api;
 
 import cn.jia.agent.position.PositionSkillException;
 import java.nio.charset.StandardCharsets;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.net.InetSocketAddress;
+import java.net.ProxySelector;
 import java.math.BigDecimal;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -19,12 +24,14 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.HexFormat;
+import java.util.Locale;
 import java.util.Map;
 import java.util.List;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Flow;
+import java.util.zip.GZIPInputStream;
 
 /** Exact-model import of the supported tier expression format. No expression execution. */
 @Component
@@ -41,8 +48,25 @@ public final class BaseLlmModelPriceSource {
             +TERMS+"\\s*\\)\\s*:\\s*tier\\(\"[a-zA-Z0-9_]+\",\\s*"+TERMS+"\\s*\\)$");
     private static final String[] CATEGORIES={"INPUT","CACHED_INPUT","cc","cc12h","ai","OUTPUT"};
     private static final int MAX_BYTES=2*1024*1024;
-    private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
-            .followRedirects(HttpClient.Redirect.NEVER).build();
+    private final HttpClient http;
+
+    BaseLlmModelPriceSource() {
+        this(0);
+    }
+
+    @Autowired
+    BaseLlmModelPriceSource(@Value("${jia.agent.basellm.local-http-proxy-port:0}") int proxyPort) {
+        this.http = newHttpClient(proxyPort);
+    }
+
+    static HttpClient newHttpClient(int proxyPort) {
+        var builder = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
+                .followRedirects(HttpClient.Redirect.NEVER);
+        if (proxyPort != 0) {
+            builder.proxy(ProxySelector.of(new InetSocketAddress("127.0.0.1", proxyPort)));
+        }
+        return builder.build();
+    }
     private final JsonMapper json=JsonMapper.builder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
 
     record Quote(String model,String version,String sourceSha256,long threshold,Map<String,String> shortUsd,Map<String,String> longUsd,Map<String,String> catalog) {
@@ -73,8 +97,13 @@ public final class BaseLlmModelPriceSource {
         } finally {for(var pending:List.of(models,vendors,prices))if(!pending.isDone())pending.cancel(true);}
     }
     private CompletableFuture<HttpResponse<byte[]>> fetch(String source){
-        var request=HttpRequest.newBuilder(URI.create(source)).timeout(Duration.ofSeconds(12)).GET().build();
-        return http.sendAsync(request,ignored->new BoundedPriceResponse(MAX_BYTES));
+        var request=HttpRequest.newBuilder(URI.create(source)).timeout(Duration.ofSeconds(12))
+                .header("Accept-Encoding", "gzip").GET().build();
+        return http.sendAsync(request, response -> {
+            if (response.statusCode() != 200) return HttpResponse.BodySubscribers.replacing(new byte[0]);
+            var encoding = String.join(",", response.headers().allValues("Content-Encoding"));
+            return new BoundedPriceResponse(encoding);
+        });
     }
     private static byte[] body(CompletableFuture<HttpResponse<byte[]>> pending){
         var response=pending.join();if(response.statusCode()!=200)throw new PositionSkillException(503,"MODEL_PRICE_SOURCE_UNAVAILABLE");return response.body();
@@ -127,17 +156,32 @@ public final class BaseLlmModelPriceSource {
         }
         return rates;
     }
+    // Limit both wire and expanded JSON. Hash and parse the actual source JSON, not the gzip stream.
+    static byte[] decodeBody(byte[] bytes, String encoding) throws IOException {
+        return switch (encoding.strip().toLowerCase(Locale.ROOT)) {
+            case "", "identity" -> bytes;
+            case "gzip" -> {
+                try (var input = new GZIPInputStream(new ByteArrayInputStream(bytes))) {
+                    var expanded = input.readNBytes(MAX_BYTES + 1);
+                    if (expanded.length > MAX_BYTES) throw new IOException("Expanded price response exceeds bound");
+                    yield expanded;
+                }
+            }
+            default -> throw new IOException("Unsupported price response encoding");
+        };
+    }
+
     private static final class BoundedPriceResponse implements HttpResponse.BodySubscriber<byte[]> {
         private final CompletableFuture<byte[]> body=new CompletableFuture<>();
         private final ByteArrayOutputStream bytes=new ByteArrayOutputStream();
-        private final int limit;
+        private final String encoding;
         private Flow.Subscription upstream;
-        BoundedPriceResponse(int limit) {this.limit=limit;}
+        BoundedPriceResponse(String encoding) {this.encoding=encoding;}
         @Override public CompletableFuture<byte[]> getBody(){return body;}
         @Override public void onSubscribe(Flow.Subscription subscription){upstream=subscription;upstream.request(1);}
         @Override public void onNext(List<ByteBuffer> chunks) {
             for(var chunk:chunks) {
-                if(chunk.remaining()>limit-bytes.size()) {
+                if(chunk.remaining()>MAX_BYTES-bytes.size()) {
                     upstream.cancel();body.completeExceptionally(new IOException("Price response exceeds bound"));return;
                 }
                 var data=new byte[chunk.remaining()];chunk.get(data);bytes.writeBytes(data);
@@ -145,7 +189,10 @@ public final class BaseLlmModelPriceSource {
             upstream.request(1);
         }
         @Override public void onError(Throwable failure){body.completeExceptionally(failure);}
-        @Override public void onComplete(){body.complete(bytes.toByteArray());}
+        @Override public void onComplete(){
+            try { body.complete(decodeBody(bytes.toByteArray(), encoding)); }
+            catch (IOException invalid) { body.completeExceptionally(invalid); }
+        }
     }
 
     private static String sha256(byte[] bytes) {

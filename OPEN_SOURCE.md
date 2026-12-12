@@ -20,3 +20,10 @@
 工具发布与微信取码是两个独立操作。发布后可使用 H5 分享地址；要获取微信官方小程序码，由 wx 模块按小程序 AppID 精确读取 `wx_mp_info` 中已启用的账号及其 `secret`。不需要第二份配置；不要在聊天、源码或前端中填写密钥。
 
 验收使用已安装「工具制作」的自有 Agent，从密议读取本人已发布的工具并请求小程序码。应收到 PNG 或 JPEG 文件，微信扫码后 `pages/index/index` 以该工具码作为 `scene` 打开同一个工具。HTTP 503 或只有 H5 链接不代表已生成官方码；不要为重试取码重复购买、创建或发布工具。
+
+### BaseLLM 参考价出站代理（可选）
+
+BaseLLM reference-price imports can optionally use a dedicated loopback HTTP
+proxy via `jia.agent.basellm.local-http-proxy-port` (default `0`, no explicit
+proxy). This only affects the three HTTPS reads from BaseLLM, keeps normal TLS
+validation and the existing request deadline, and never changes global routing.

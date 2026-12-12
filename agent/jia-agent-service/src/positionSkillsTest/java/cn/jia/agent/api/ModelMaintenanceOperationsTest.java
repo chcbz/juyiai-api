@@ -39,6 +39,32 @@ class ModelMaintenanceOperationsTest {
     }
     private static final String EXPR="len <= 272000 ? tier(\"0_272k\", p * 2 + cr * 0.1 + cc * 2.5 + cc12h * 5 + c * 10) : tier(\"272k_plus\", p * 4 + cr * 0.2 + cc * 5 + cc12h * 10 + c * 15)";
     private static BaseLlmModelPriceSource.Quote quote(){return new BaseLlmModelPriceSource().parse(fixture(EXPR),MODEL);}
+    @Test void proxyIsScopedToImporterClientAndUsesConfiguredLoopbackPort() {
+        var client = BaseLlmModelPriceSource.newHttpClient(10809);
+        var proxy = client.proxy().orElseThrow().select(java.net.URI.create(BaseLlmModelPriceSource.URL)).getFirst();
+        assertEquals(java.net.Proxy.Type.HTTP, proxy.type());
+        assertEquals(new java.net.InetSocketAddress("127.0.0.1", 10809), proxy.address());
+        assertTrue(BaseLlmModelPriceSource.newHttpClient(0).proxy().isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> BaseLlmModelPriceSource.newHttpClient(-1));
+        assertEquals(java.net.http.HttpClient.Redirect.NEVER, client.followRedirects());
+    }
+
+    @Test void gzipKeepsRawPriceIdentityAndRejectsInvalidOrOversizedBodies() throws Exception {
+        var bytes = fixture(EXPR);
+        assertArrayEquals(bytes, BaseLlmModelPriceSource.decodeBody(gzip(bytes), "gzip"));
+        assertArrayEquals(bytes, BaseLlmModelPriceSource.decodeBody(bytes, ""));
+        assertThrows(java.io.IOException.class, () -> BaseLlmModelPriceSource.decodeBody(bytes, "gzip"));
+        assertThrows(java.io.IOException.class, () -> BaseLlmModelPriceSource.decodeBody(bytes, "gzip, gzip"));
+        var oversized = gzip(new byte[2 * 1024 * 1024 + 1]);
+        assertThrows(java.io.IOException.class, () -> BaseLlmModelPriceSource.decodeBody(oversized, "gzip"));
+    }
+
+    private static byte[] gzip(byte[] bytes) throws java.io.IOException {
+        var out = new java.io.ByteArrayOutputStream();
+        try (var encoded = new java.util.zip.GZIPOutputStream(out)) { encoded.write(bytes); }
+        return out.toByteArray();
+    }
+
     @Test void exactTierParsingKeepsReadWriteAndLongContextDistinct() {
         var q=quote();
         assertEquals("basellm-"+PositionSkillService.hash("v1\n"+MODEL+"\n6.6879\n272000\n"
