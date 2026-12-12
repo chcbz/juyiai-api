@@ -36,9 +36,16 @@ class ExecutionQuickToolsTest {
         for(boolean enabled:List.of(false,true)){
             var bundle=(Map<?,?>)QuickToolContract.describe(enabled).get("codeBundle");
             var capabilities=(List<?>)bundle.get("taskCapabilities");
-            for(String method:List.of("tasks.newRound","materials.pick","materials.watch","materials.readThumbnail"))assertEquals(enabled,capabilities.contains(method));
+            for(String method:List.of("schedules.create","tasks.newRound","materials.pick","materials.watch","materials.readThumbnail"))assertEquals(enabled,capabilities.contains(method));
             assertEquals(List.of(),bundle.get("capabilities"));
         }
+    }
+    @Test void scheduleIsAnOptionalArmoryTaskCapability(){
+        var d=new HashMap<String,Object>(Map.of("operation","task","title","例","description","说明","agentId","a","skillKey","s","delivery","结果","inputLabel","输入","priceWen",0,"output","file","files",Map.of("index.html","<p>test</p>","main.js","","style.css","")));
+        d.put("schedulePersona","role");d.put("outputMimeType","text/plain");
+        assertThrows(PositionSkillException.class,()->QuickToolContract.document(d));
+        d.put("acceptanceMode","auto");assertTrue(QuickToolContract.document(d).contains("schedulePersona"));
+        d.put("priceWen",1);assertThrows(PositionSkillException.class,()->QuickToolContract.document(d));
     }
     @Test void orderMaterialsRequireCanonicalVersionedReferencesOnly(){
         var item=Map.of("fileId","f1","version","3");

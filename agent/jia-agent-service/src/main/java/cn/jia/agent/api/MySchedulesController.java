@@ -21,7 +21,7 @@ import static cn.jia.agent.position.PositionSkillException.require;
 public final class MySchedulesController {
     private final ToolSchedules schedules;
     public MySchedulesController(ToolSchedules schedules) { this.schedules=schedules; }
-    record Create(String id, String agentId, String code, String publicationSha, Fields fields,Boolean autoConsent) {}
+    record Create(String id, String agentId, String schedulePersona, String code, String publicationSha, Fields fields,Boolean autoConsent) {}
     record Change(Long revision, Fields fields,Boolean autoConsent) {}
     record Cancel(String id) {}
 
@@ -35,7 +35,8 @@ public final class MySchedulesController {
         var owner=scope(auth);
         var data=parse(readBounded(request),Create.class);
         require(Boolean.TRUE.equals(data.autoConsent()),400,"CONSENT_REQUIRED");
-        schedules.create(owner,HostingRentHttp.actor(auth).actorId(),data.id(),data.agentId(),data.code(),data.publicationSha(),data.fields());
+        schedules.create(owner,HostingRentHttp.actor(auth).actorId(),data.id(),
+                data.agentId()==null?schedules.resolve(owner,data.schedulePersona()):data.agentId(),data.code(),data.publicationSha(),data.fields());
         return RunningExecutionEndpoint.ok(Map.of("id",data.id()));
     }
     @PostMapping("/subscriptions/{id}/{action:edit|pause|resume|delete}")

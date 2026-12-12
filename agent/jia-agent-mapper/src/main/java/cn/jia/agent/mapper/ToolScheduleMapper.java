@@ -38,6 +38,13 @@ public interface ToolScheduleMapper {
     String persona(@Param("tenant") String tenant, @Param("client") String client,
                   @Param("owner") String owner, @Param("agent") String agent);
 
+    @Select("SELECT i.canonical_agent_id " + AgentExternalServicePolicyMapper.BOUND_IDENTITIES + """
+            WHERE BINARY i.tenant_id=BINARY #{s.tenantId} AND BINARY i.client_id=BINARY #{s.clientId}
+              AND BINARY i.owner_jiacn=BINARY #{s.ownerJiacn} AND BINARY b.persona_code=BINARY #{persona}
+              AND i.lifecycle_status='ACTIVE' AND i.canonical_type!='SYSTEM' LIMIT 2
+            """)
+    List<String> agents(@Param("s") OwnerScope s,@Param("persona") String persona);
+
     @Insert("""
         INSERT INTO agent_tool_schedule(id,tenant_id,client_id,owner_jiacn,agent_id,creation_hash,payer,tool_code,publication_sha,
             persona_code,tool_title,input_label,delivery,tool_input,period,end_date,channel,account,state,next_at,created_at)

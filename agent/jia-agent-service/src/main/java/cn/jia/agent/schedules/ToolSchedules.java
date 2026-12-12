@@ -47,6 +47,13 @@ public class ToolSchedules {
         return persona;
     }
 
+    public String resolve(OwnerScope s,String persona) {
+        scope.requireAdmitted(s.tenantId(),s.clientId());
+        require(clean(persona,64),400,"INVALID_AGENT");
+        var matches=rows.agents(s,persona);
+        require(matches.size()==1,403,"AGENT_REQUIRED");
+        return matches.getFirst();
+    }
     public Catalog tools(OwnerScope s,String agent) {
         scope.requireAdmitted(s.tenantId(),s.clientId());
         return new Catalog(matters.catalog(s,persona(s,agent)),gateway.wechatContact());

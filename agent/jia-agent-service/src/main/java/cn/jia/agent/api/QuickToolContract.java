@@ -21,10 +21,11 @@ final class QuickToolContract {
     static Map<String,Object> describe() {return describe(false);}
     static Map<String,Object> describe(boolean taskOrders) {
         return Map.of("version", 1, "localPublishable", LOCAL,
-            "codeBundle", Map.of("version",1,"files",List.of("index.html","style.css","main.js"),"capabilities",List.of(),"taskCapabilities",taskOrders?List.of("tasks.submit","tasks.watch","tasks.newRound","outputs.readPreview","outputs.download","materials.pick","materials.watch","materials.readThumbnail"):List.of()),
+            "codeBundle", Map.of("version",1,"files",List.of("index.html","style.css","main.js"),"capabilities",List.of(),"taskCapabilities",taskOrders?List.of("schedules.create","tasks.submit","tasks.watch","tasks.newRound","outputs.readPreview","outputs.download","materials.pick","materials.watch","materials.readThumbnail"):List.of()),
             "task", Map.of("mode", taskOrders?"fixedTask":"draftOnly", "inputs", List.of("text"), "outputs", OUTPUT,
                 "outputMimeType", Map.of("optional", true, "appliesTo", "file", "default", GENERIC_FILE, "values", FILE_MIME_TYPES),
                 "acceptanceMode", Map.of("default","manual","values",List.of("manual","auto"),"auto","Server accepts the ordered result; preview when ready and enable download only for state.downloadableOutputIds."),
+                "schedule", "Optional schedulePersona (persona code for private chat), 0 wen, auto, text/plain or text/markdown. Scheduled tools use juyi.schedules.create({input,period,endDate,channel,account}) directly on button click instead of tasks.submit. DAILY/WEEKLY/MONTHLY, YYYY-MM-DD, EMAIL/SMS/WECHAT. Host confirms. Delivery receives input,period,from,until only.",
                 "newRound", "On a real click after ready or failed, await juyi.tasks.newRound() to edit again. Does not place or cancel an order. Only a later explicit submit starts a fresh order. Retains confirmed materials from this page session.",
                 "required", List.of("agentId", "skillKey", "inputLabel", "delivery", "output", "priceWen", "files")),
             "wechat", Map.of("fileDownload", "hostBridgeOnly", "downloadMaxBytes", 8*1024*1024,
@@ -63,6 +64,12 @@ final class QuickToolContract {
         var keys=Set.of("title","description","operation","agentId","skillKey","inputLabel","delivery","output","priceWen","files");
         validateFiles(doc);
         var actual=new java.util.HashSet<>(doc.keySet());actual.remove("acceptanceMode");actual.remove("outputMimeType");
+        if(actual.remove("schedulePersona")) {
+            require(doc.get("schedulePersona") instanceof String persona && !persona.isBlank() && persona.length()<=64
+                    && persona.equals(persona.strip()) && "auto".equals(acceptanceMode(doc))
+                    && "0".equals(String.valueOf(doc.get("priceWen")))
+                    && Set.of("text/plain","text/markdown").contains(outputMimeType(doc)),400,"INVALID_SCHEDULE_TOOL");
+        }
         acceptanceMode(doc);
         require(actual.equals(keys),400,"INVALID_TASK_TEMPLATE_FIELDS");
         for (var key: List.of("title","description","agentId","skillKey","inputLabel","delivery")) {

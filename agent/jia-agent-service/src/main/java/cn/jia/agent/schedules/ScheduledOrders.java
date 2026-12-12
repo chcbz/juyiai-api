@@ -1,9 +1,6 @@
 package cn.jia.agent.schedules;
 
 import cn.jia.agent.api.PublishedToolOrders;
-import cn.jia.agent.config.ScheduledToolProperties;
-import cn.jia.agent.config.ScheduledToolProperties.Binding;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import cn.jia.agent.hosting.HostingRentHttp.Actor;
 import cn.jia.agent.mapper.ToolScheduleMapper.*;
 import cn.jia.agent.mapper.QuickToolMapper;
@@ -28,7 +25,6 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** A scheduled tool grants no authority to choose another publication, pay, or accept another turn. */
 @Component
-@EnableConfigurationProperties(ScheduledToolProperties.class)
 @ConditionalOnProperty(name="cyf.task.scheduling.enabled",havingValue="true")
 public class ScheduledOrders {
     private static final JsonMapper JSON=JsonMapper.builder().build();
@@ -36,47 +32,45 @@ public class ScheduledOrders {
     private final QuickToolMapper tools;
     private final PublishedToolOrders orders;
     private final PersonalWorkspaceExecutionService executions;
-    private final ScheduledToolProperties config;
     private final boolean enabled;
 
     public ScheduledOrders(QuickToolMapper tools,PublishedToolOrders orders,PersonalWorkspaceExecutionService executions,
-                       ScheduledToolProperties config,
                        @Value("${jia.agent.quick-tools.task-orders-enabled:false}") boolean ordering,
                        @Value("${chat.delivery-review.enabled:false}") boolean review,
                        @Value("${chat.selected-output-finalization.enabled:false}") boolean submission) {
-        this.tools=tools; this.orders=orders; this.executions=executions; this.config=config;
+        this.tools=tools; this.orders=orders; this.executions=executions;
         enabled=ordering && review && submission;
     }
 
     public record Tool(String code,String publicationSha,String title,String inputLabel,String delivery) {}
 
-    List<Tool> catalog(OwnerScope owner,String persona) {
-        if(!enabled) return List.of();
-        return config.bindings().stream().filter(b -> persona.equals(b.persona())).distinct()
-                .map(b -> published(owner,b)).filter(java.util.Objects::nonNull).toList();
+    private QuickToolMapper.Owner authorScope(OwnerScope s) {
+        return new QuickToolMapper.Owner(s.tenantId(),s.clientId(),s.ownerJiacn());
     }
 
-    private Tool published(OwnerScope owner,Binding binding) {
-        String code=binding.code(), sha=binding.publicationSha();
-        if(code==null || !code.matches("t_[A-Za-z0-9_-]{22}") || sha==null || !sha.matches("[0-9a-f]{64}")) return null;
-        String document=tools.publishedInScope(owner.tenantId(),owner.clientId(),code);
-        if(document==null) return null;
-        var doc=JSON.readValue(document,Map.class);
-        if("task".equals(doc.get("operation")) && doc.get("publication") instanceof Map<?,?> pub
-                && sha.equals(hash(SkillCanonicalJson.write(pub))) && "auto".equals(pub.get("acceptanceMode"))
+    List<Tool> catalog(OwnerScope owner,String persona) {
+        if(!enabled) return List.of();
+        return tools.scheduled(authorScope(owner),persona).stream().map(row -> published(row,persona))
+                .filter(java.util.Objects::nonNull).toList();
+    }
+
+    private Tool published(QuickToolMapper.Scheduled row,String persona) {
+        if(row==null) return null;
+        var doc=JSON.readValue(row.document(),Map.class);
+        if(persona.equals(doc.get("schedulePersona")) && "task".equals(doc.get("operation"))
+                && doc.get("publication") instanceof Map<?,?> pub && "auto".equals(pub.get("acceptanceMode"))
                 && "0".equals(String.valueOf(pub.get("priceWen"))) && textMime(pub.get("mime"))
                 && pub.get("title") instanceof String title && pub.get("delivery") instanceof String delivery
                 && doc.get("inputLabel") instanceof String label) {
-            return new Tool(code,sha,title,label,delivery);
+            return new Tool(row.code(),hash(SkillCanonicalJson.write(pub)),title,label,delivery);
         }
         return null;
     }
 
     Pin pin(OwnerScope owner,String payer,String persona,String code,String sha) {
-        var binding=new Binding(persona,code,sha);
-        require(enabled && config.bindings().contains(binding),409,"TOOL_UNAVAILABLE");
-        var tool=published(owner,binding);
-        require(tool!=null,409,"TOOL_UNAVAILABLE");
+        require(enabled,409,"TOOL_UNAVAILABLE");
+        var tool=published(tools.scheduledByCode(authorScope(owner),code),persona);
+        require(tool!=null && code.equals(tool.code()) && sha.equals(tool.publicationSha()),409,"TOOL_UNAVAILABLE");
         return new Pin(payer,code,sha,persona,tool.title(),tool.inputLabel(),tool.delivery());
     }
 

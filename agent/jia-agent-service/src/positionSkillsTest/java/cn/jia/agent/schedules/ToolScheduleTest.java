@@ -2,8 +2,6 @@ package cn.jia.agent.schedules;
 
 import cn.jia.agent.api.MySchedulesController;
 import cn.jia.agent.api.PublishedToolOrders;
-import cn.jia.agent.config.ScheduledToolProperties;
-import cn.jia.agent.config.ScheduledToolProperties.Binding;
 import cn.jia.agent.hosting.HostingRentHttp.Actor;
 import cn.jia.agent.mapper.QuickToolMapper;
 import cn.jia.agent.service.PersonalWorkspaceExecutionService;
@@ -146,37 +144,42 @@ class ToolScheduleTest {
         return cn.jia.agent.service.SkillCanonicalJson.write(java.util.Map.of("acceptanceMode","auto", "mime","text/plain",
                 "priceWen",price,"title",title,"delivery","按输入交付"));
     }
-    private String document(String pub) {
-        return "{\"operation\":\"task\",\"inputLabel\":\"输入\",\"publication\":"+pub+"}";
+    private QuickToolMapper.Scheduled document(String code,String persona,String pub) {
+        return new QuickToolMapper.Scheduled(code,"{\"operation\":\"task\",\"schedulePersona\":\""+persona+"\",\"inputLabel\":\"输入\",\"publication\":"+pub+"}");
     }
-
-    @Test void catalogIsScopedByPersonaPartitionAndApprovedVersion() {
+    final QuickToolMapper.Owner author=new QuickToolMapper.Owner("t","c","me");
+    @Test void directEntryRequiresUniqueOwnedAgent() {
+        when(rows.agents(owner,"role")).thenReturn(List.of("a","b"),List.of("a"));
+        assertThrows(PositionSkillException.class,()->service.resolve(owner,"role"));
+        assertEquals("a",service.resolve(owner,"role"));
+    }
+    @Test void catalogUsesArmoryPublicationAndRechecksPersonaAndVersion() {
         var tools=mock(QuickToolMapper.class); var orders=mock(PublishedToolOrders.class);
-        String pub=snapshot("国际消息订阅",0), paid=snapshot("收费",9), second=snapshot("读书计划",0);
+        String pub=snapshot("国际消息订阅",0), second=snapshot("读书计划",0);
         String code2="t_"+"y".repeat(22), code3="t_"+"z".repeat(22);
-        var bindings=new ScheduledToolProperties(List.of(new Binding("linchong",pin.code(),hash(pub)),
-                new Binding("wuyong",code2,hash(second)),new Binding("wuyong",code3,hash(paid))));
-        var service=new ScheduledOrders(tools,orders,null,bindings,true,true,true);
-        when(tools.publishedInScope("t","c",pin.code())).thenReturn(document(pub));
-        when(tools.publishedInScope("t","c",code2)).thenReturn(document(second));
-        when(tools.publishedInScope("t","c",code3)).thenReturn(document(paid));
+        var service=new ScheduledOrders(tools,orders,null,true,true,true);
+        var news=document(pin.code(),"linchong",pub); var book=document(code2,"wuyong",second);
+        var paid=document(code3,"wuyong",snapshot("收费",9));
+        when(tools.scheduled(author,"linchong")).thenReturn(List.of(news));
+        when(tools.scheduled(author,"wuyong")).thenReturn(List.of(book,paid,news));
+        when(tools.scheduledByCode(author,code2)).thenReturn(book).thenReturn(null);
+        when(tools.scheduledByCode(author,code3)).thenReturn(paid);
+        when(tools.scheduledByCode(author,pin.code())).thenReturn(news);
         assertEquals("国际消息订阅",service.catalog(owner,"linchong").getFirst().title());
         assertEquals(List.of(new ScheduledOrders.Tool(code2,hash(second),"读书计划","输入","按输入交付")),service.catalog(owner,"wuyong"));
         assertTrue(service.catalog(new OwnerScope("t","other","me"),"linchong").isEmpty());
         assertThrows(PositionSkillException.class,()->service.pin(owner,"payer","linchong",code2,hash(second)));
+        assertThrows(PositionSkillException.class,()->service.pin(owner,"payer","wuyong",code2,hash(second)));
         assertThrows(PositionSkillException.class,()->service.pin(owner,"payer","wuyong",code3,hash(paid)));
         assertThrows(PositionSkillException.class,()->service.place(owner,id,due));
         verifyNoInteractions(orders);
-        when(tools.publishedInScope("t","c",code2)).thenReturn(document(pub));
-        assertTrue(service.catalog(owner,"wuyong").isEmpty());
     }
 
     @Test void anotherToolUsesSameOrderPipelineWithOnlyGenericInputs() {
         var tools=mock(QuickToolMapper.class); var orders=mock(PublishedToolOrders.class);
         String code="t_"+"y".repeat(22), pub=snapshot("读书计划",0), sha=hash(pub);
-        var config=new ScheduledToolProperties(List.of(new Binding("wuyong",code,sha)));
-        var service=new ScheduledOrders(tools,orders,null,config,true,true,true);
-        when(tools.publishedInScope("t","c",code)).thenReturn(document(pub));
+        var service=new ScheduledOrders(tools,orders,null,true,true,true);
+        when(tools.scheduledByCode(author,code)).thenReturn(document(code,"wuyong",pub));
         var actor=new Actor("payer","t","c","me");
         var d=new Dispatch("me","b","论语","WEEKLY","2099-01-01",at,"payer",code,sha,1,"wuyong");
         when(orders.place(eq(actor),eq(code),anyString(),eq(sha),anyString(),eq(false),eq(List.of()),eq(true)))
@@ -191,7 +194,7 @@ class ToolScheduleTest {
 
     @Test void exactAcceptedArtifactOnly() throws Exception {
         var exec=mock(PersonalWorkspaceExecutionService.class);
-        var reader=new ScheduledOrders(null,null,exec,null,false,false,false);
+        var reader=new ScheduledOrders(null,null,exec,false,false,false);
         var own=new PersonalWorkspaceExecutionService.OwnerScope("t","c","me");
         when(exec.get(own,"exec")).thenReturn(new PersonalWorkspaceExecutionService.ExecutionView("exec","task","run","conv","agent",
                 "OUTPUT_COMMITTED",null,null,1,"text/plain",List.of(),null,"CONVERSATION",null,null,null));

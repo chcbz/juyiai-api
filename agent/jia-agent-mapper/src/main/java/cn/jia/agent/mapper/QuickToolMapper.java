@@ -11,8 +11,14 @@ public interface QuickToolMapper {
     String CURRENT="SELECT code,revision,CAST(draft_json AS CHAR) AS document,(published_json IS NOT NULL) AS published,listed FROM agent_quick_tool WHERE "+OWN;
     @Select("SELECT code,JSON_UNQUOTE(JSON_EXTRACT(published_json,'$.title')) AS title FROM agent_quick_tool WHERE listed=true AND published_json IS NOT NULL ORDER BY changed_at DESC,code LIMIT 100") List<Item> catalog();
     @Select("SELECT CAST(published_json AS CHAR) FROM agent_quick_tool WHERE code=#{code} AND published_json IS NOT NULL") String published(@Param("code") String code);
-    @Select("SELECT CAST(published_json AS CHAR) FROM agent_quick_tool WHERE code=#{code} AND tenant_id=#{tenant} AND client_id=#{client} AND published_json IS NOT NULL")
-    String publishedInScope(@Param("tenant") String tenant,@Param("client") String client,@Param("code") String code);
+    record Scheduled(String code,String document) {}
+    String SCHEDULED="SELECT code,CAST(JSON_REMOVE(published_json,'$.files') AS CHAR) AS document FROM agent_quick_tool "
+            + "WHERE tenant_id=#{s.tenant} AND client_id=#{s.client} AND (listed=true OR owner_jiacn=#{s.owner}) "
+            + "AND JSON_EXTRACT(published_json,'$.schedulePersona') IS NOT NULL ";
+    @Select(SCHEDULED+"AND JSON_UNQUOTE(JSON_EXTRACT(published_json,'$.schedulePersona'))=#{persona} ORDER BY changed_at DESC,code LIMIT 100")
+    List<Scheduled> scheduled(@Param("s") Owner s,@Param("persona") String persona);
+    @Select(SCHEDULED+"AND code=#{code}")
+    Scheduled scheduledByCode(@Param("s") Owner s,@Param("code") String code);
     @Select(CURRENT+" ORDER BY changed_at DESC,code LIMIT 100") List<Draft> mine(@Param("s") Owner s);
     // Publication pins are runtime metadata, not author edits. Hidden tools have no live baseline.
     String CHANGED="(published_json IS NOT NULL AND draft_json != JSON_REMOVE(published_json,'$.publication')) AS changed";
