@@ -1,6 +1,6 @@
 package cn.jia.chat.service;
 
-import cn.jia.agent.service.ToolResultActions;
+import cn.jia.agent.service.TaskResultActionService;
 import cn.jia.agent.service.PersonalWorkspaceExecutionService.OwnerScope;
 import java.util.List;
 import java.util.Objects;
@@ -15,12 +15,12 @@ import org.springframework.stereotype.Component;
 public class ToolOrderAutoAcceptance {
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(ToolOrderAutoAcceptance.class);
     private final JdbcTemplate db;
-    private final ToolResultActions actions;
+    private final TaskResultActionService actions;
     private final ChatSelectedOutputFinalizationService submissions;
     private final ChatTaskDeliveryReviewReadService batches;
     private final ChatTaskDeliveryReviewService reviews;
     private final org.springframework.context.ApplicationEventPublisher activity;
-    ToolOrderAutoAcceptance(JdbcTemplate db,ChatSelectedOutputFinalizationService submissions,ChatTaskDeliveryReviewReadService batches,ChatTaskDeliveryReviewService reviews,org.springframework.context.ApplicationEventPublisher activity,ToolResultActions actions){
+    ToolOrderAutoAcceptance(JdbcTemplate db,ChatSelectedOutputFinalizationService submissions,ChatTaskDeliveryReviewReadService batches,ChatTaskDeliveryReviewService reviews,org.springframework.context.ApplicationEventPublisher activity,TaskResultActionService actions){
         this.actions=actions;
         this.activity=activity;this.db=db;this.submissions=submissions;this.batches=batches;this.reviews=reviews;
     }
@@ -50,7 +50,7 @@ public class ToolOrderAutoAcceptance {
     }
     boolean executeResult(Order o,Source s){
         if(o.action==null)return true;
-        var artifact=new ToolResultActions.Artifact(o.task,s.execution,s.conversation,s.target,s.output,s.hash);
+        var artifact=new TaskResultActionService.Artifact(o.task,s.execution,s.conversation,s.target,s.output,s.hash);
         return actions.execute(new OwnerScope(o.tenant,o.client,o.owner),o.key,o.action,artifact);
     }
     private void process(Order o){

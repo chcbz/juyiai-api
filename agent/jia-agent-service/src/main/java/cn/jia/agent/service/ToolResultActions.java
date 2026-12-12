@@ -16,7 +16,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** Order-owned action, executed on the original committed artifact before submission.
  * Only the owner-side skill sees private arguments, never the public worker. */
 @Service
-public class ToolResultActions {
+public class ToolResultActions implements TaskResultActionService {
     private static final JsonMapper JSON=JsonMapper.builder().build();
     private static final int MAX_BYTES=65536;
     private final PersonalWorkspaceExecutionService executions;
@@ -29,7 +29,6 @@ public class ToolResultActions {
     public record Action(String skill,String agent,String title,Map<String,String> parameters,long deadline) {
         @Override public String toString(){return "Action[redacted]";}
     }
-    public record Artifact(String task,String execution,String conversation,String target,String output,String sha) {}
 
     public static Map<String,String> decode(String json) {
         return json==null?null:JSON.readValue(json,new tools.jackson.core.type.TypeReference<Map<String,String>>(){});
@@ -43,7 +42,7 @@ public class ToolResultActions {
         require(parameters!=null && parameters.keySet().equals(Set.of("channel","account"))
                 && parameters.get("channel")!=null && MessageSendSkill.valid(parameters.get("channel"),parameters.get("account")),400,"INVALID_ACCOUNT");
     }
-    public boolean execute(OwnerScope owner,String order,String snapshot,Artifact artifact) {
+    @Override public boolean execute(OwnerScope owner,String order,String snapshot,Artifact artifact) {
         var action=JSON.readValue(snapshot,Action.class);
         var args=action.parameters();
         try {

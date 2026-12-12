@@ -18,14 +18,14 @@ class FixedOrderExecutionTest {
     }
 
     @Test void onlyAnExplicitOrderActionCanRunBeforeSubmission(){
-        var actions=mock(ToolResultActions.class);
+        var actions=mock(TaskResultActionService.class);
         var flow=new ToolOrderAutoAcceptance(null,null,null,null,null,actions);
         var original=new ToolOrderAutoAcceptance.Source("req","step","conv",1,"out","hash","execution","agent");
         assertTrue(flow.executeResult(new ToolOrderAutoAcceptance.Order("key","task","t","c","me",null),original));
         verifyNoInteractions(actions);
         var order=new ToolOrderAutoAcceptance.Order("key","task","t","c","me","snapshot");
         var actor=new PersonalWorkspaceExecutionService.OwnerScope("t","c","me");
-        var artifact=new ToolResultActions.Artifact("task","execution","conv","agent","out","hash");
+        var artifact=new TaskResultActionService.Artifact("task","execution","conv","agent","out","hash");
         when(actions.execute(actor,"key","snapshot",artifact)).thenReturn(false,true);
         assertFalse(flow.executeResult(order,original));
         assertTrue(flow.executeResult(order,original));
