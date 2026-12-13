@@ -693,3 +693,9 @@ Idempotency-Key: conversation-archive-<原key>
 ### 登录奖励（2026-12-13）
 
 已认证身份首次就绪或恢复时，公共应用层 POST `/economy/events`，协议 v1 的 data 为 `{"event":"USER_AUTHENTICATED"}`。不可指定用户、活动、金额。回执 `data.grants` 沿用原契约；未开启或不匹配为成功空数组。工作台不再单独触发。切换原活动 `beta-hall-welcome-v1` 的 event 和 amount-wen（20），保留 ID 和开关；范围是同租户、客户端内未领取者，不查注册时间，不给旧账补差。上线时须同步外置配置。任务工具提交前等同一身份的发放请求结束，失败不视作到账，最终扣费仍由服务端裁定。
+
+### 固定订单离线程序（2026-12-13，候选，尚未上线）
+
+`operation:code` 允许 `execution:{mode:"frontend"}`；`operation:task` 可声明 `{mode:"agent"}` 或 `{mode:"program",language:"python"|"node",entry:"main.py"|"main.mjs",source:string}`。缺省仍按原 operation。程序限 32 KiB，禁用定时/结果动作；发布快照含源码，公开页面不下发源码。程序和本单 text 一起写入既有 initial intent，固定报价绑定 intent SHA。固定首单授权比对程序、目标、输入与输出；其他请求参数及对话文本均不是路由依据。私聊、普通议事及原模型计量不变。
+
+仅程序单将执行协议 6 的 `toolPolicyRef` 投影为 `NATIVE_PROGRAM_V1`，`parameters` 为冻结的程序描述和 text。Runtime 先验安装绑定、租约和授权输入，再执行只读离线程序；stdin UTF-8 JSON `{text,files:[{path,contentMimeType}]}`，stdout 单个文件原始字节，最多 8 MiB。无模型观察组，不免固定费用。失败不改走模型；仅恢复已持久化成果。不支持的 Runtime 不可接此策略，发布须先覆盖 Runtime，再启用 API 和制作技能；已接单未完成前不能回退到不支持程序的版本。验证入口：ExecutionQuickToolsTest、FixedOrderExecutionTest、AgentTaskBillingMySqlTransactionTest.fixedProgram*、Runtime program-executor.test.mjs。

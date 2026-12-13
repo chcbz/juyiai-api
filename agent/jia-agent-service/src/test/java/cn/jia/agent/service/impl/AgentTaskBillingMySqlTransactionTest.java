@@ -2278,6 +2278,12 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         assertEquals(0,count("economy_transaction"));
     }
     @Test void installedInstructionChoicePinsPackageAndOutputWithoutGrantOrTextMeasurement() throws Exception {
+        verifyInstalledOrder(false);
+    }
+    @Test void fixedProgramBindsBytesToHeldOrderAndRejectsReplayOnAnotherExecution() throws Exception {
+        verifyInstalledOrder(true);
+    }
+    private void verifyInstalledOrder(boolean programOrder) throws Exception {
         var workspace=quoteWorkspace();var authority=quoteAndRecommendationAuthority();
         ReflectionTestUtils.setField(assignment,"taskLinks",workspace.links());ReflectionTestUtils.setField(assignment,"workspace",workspace.files());
         attachQuoteFile(0);
@@ -2300,6 +2306,28 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         var catalog=mock(cn.jia.agent.skill.SkillManagementService.class);service.setSkillCatalog(catalog);
         var fact=new cn.jia.agent.skill.SkillManagementService.RecommendationSkill("install-draw","drawing","2.0","绘图",null,true,"NOT_EXECUTABLE","INSTRUCTION","key","fact");
         when(catalog.citableSkillPurposes(TENANT,CLIENT,agent)).thenReturn(List.of(fact));
+        if(programOrder){
+            var pin=new NativeTaskPreparation.Instruction("install-draw","drawing","2.0",descriptor.packageSha256(),SkillExecutionService.NATIVE_SKILL_SCRIPT_POLICY);
+            var output=new NativeTaskPreparation.Output(NativeTaskPreparation.Mode.ARTIFACTS,List.of("text/plain"));
+            var program=Map.of("mode","program","language","python","entry","main.py","source","print('你好')","text","input");
+            var frozen=service.freeze(new NativeTaskPreparation.Intent(NativeTaskPreparation.INSTRUCTION,bindingKey,output,pin,program));
+            assertEquals(frozen,service.find(bindingKey));
+            var key=new TaskBillingService.Binding(req.requirementRevision(),req.sha256(),input,agent,"fixed-tool-"+"a".repeat(64));
+            var offer=locked(()->billing.storeOffersBatch(BILLING_TASK,PAYER,List.of(new TaskBillingService.PublishedOfferWrite(key,"b".repeat(64),1,frozen.sha256())))).getFirst();
+            var hold=locked(()->billing.reserve(BILLING_TASK,offer.quoteId(),key,PAYER));
+            assertEquals(hold,locked(()->billing.reserve(BILLING_TASK,offer.quoteId(),key,PAYER)));
+            var admit=new QuotedInitialActionAdmission(billing,service);
+            var granted=new TaskAssigneeAuthorityService.Target(TENANT,CLIENT,target.provider(),agent,binding,null);
+            var changed=new java.util.HashMap<String,Object>(program);changed.put("source","print('changed')");
+            assertThrows(PersonalWorkspaceExecutionService.Failure.class,()->locked(()->admit.admit(SCOPE,TASK,granted,"first",pin.policy(),List.of(pin.selection()),output.commandOutputs(),changed)));
+            assertThrows(PersonalWorkspaceExecutionService.Failure.class,()->locked(()->admit.admit(SCOPE,TASK,granted,"first",pin.policy(),List.of(pin.selection()),output.commandOutputs())));
+            assertNull(jdbc.queryForObject("SELECT initial_execution_id FROM agent_task_native_preparation",String.class));
+            assertNull(locked(()->admit.admit(SCOPE,TASK,granted,"first",pin.policy(),List.of(pin.selection()),output.commandOutputs(),new java.util.HashMap<>(program))));
+            assertThrows(IllegalStateException.class,()->locked(()->admit.admit(SCOPE,TASK,granted,"other",pin.policy(),List.of(pin.selection()),output.commandOutputs(),new java.util.HashMap<>(program))));
+            assertEquals("first",jdbc.queryForObject("SELECT initial_execution_id FROM agent_task_native_preparation",String.class));
+            assertEquals(1,count("economy_transaction"));
+            return;
+        }
         var options=service.skillOptions(SCOPE,TASK,agent);assertEquals(1,options.size());assertEquals("绘图",options.getFirst().title());
         assertTrue(options.getFirst().ref().matches("[a-f0-9]{64}"));assertFalse(options.toString().contains("install-draw"));
         var chosen=new TaskInitialActionSelection.SkillChoice(options.getFirst().ref(),"image/png");
