@@ -14,7 +14,8 @@ import static cn.jia.agent.position.PositionSkillException.require;
 @Service
 public class PublishedToolAssignment {
     record Terms(String publicationSha,String agentId,NativeTaskPreparation.Instruction instruction,
-                 String mime,long priceWen,java.util.Map<String,String> program) {}
+                 String mime,long priceWen,java.util.Map<String,String> program,
+                 List<AgentTaskCreationOperationService.InputReference> inputOrder) {}
     private final AgentExternalServicePolicyService policies;
     private final AgentTaskMutationTransaction roots;
     private final AgentTaskRequirementSnapshotService requirements;
@@ -39,7 +40,7 @@ public class PublishedToolAssignment {
             var binding=new NativeTaskPreparation.Binding(scope,task,root.getTaskVersion(),requirement.requirementRevision(),requirement.sha256(),inputs.digest(),targets.getFirst());
             var output=new NativeTaskPreparation.Output(NativeTaskPreparation.Mode.ARTIFACTS,List.of(terms.mime()));
             // freeze revalidates the exact installed instruction against the candidate's current citable options.
-            var intent=preparation.freeze(new NativeTaskPreparation.Intent(NativeTaskPreparation.INSTRUCTION,binding,output,terms.instruction(),terms.program()));
+            var intent=preparation.freeze(new NativeTaskPreparation.Intent(NativeTaskPreparation.INSTRUCTION,binding,output,terms.instruction(),terms.program(),terms.inputOrder()));
             var quoteBinding=new TaskBillingService.Binding(binding.requirementRevision(),binding.requirementSha(),binding.inputSha(),terms.agentId(),requestKey);
             var write=new TaskBillingService.PublishedOfferWrite(quoteBinding,terms.publicationSha(),terms.priceWen(),intent.sha256());
             var quote=billing.storeOffersBatch(new TaskBillingService.Task(actor.scope(),actor.ownerJiacn(),task),actor.actorId(),List.of(write)).getFirst();

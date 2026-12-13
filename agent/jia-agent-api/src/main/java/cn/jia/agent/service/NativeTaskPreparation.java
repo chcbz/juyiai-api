@@ -32,10 +32,16 @@ public interface NativeTaskPreparation {
     }
     record Intent(String schema,Binding binding,Output output,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Instruction instruction,
-            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Map<String,String> program){
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Map<String,String> program,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            List<AgentTaskCreationOperationService.InputReference> inputOrder){
+        public Intent(String schema,Binding binding,Output output,Instruction instruction,Map<String,String> program){
+            this(schema,binding,output,instruction,program,null);
+        }
         public Intent(String schema,Binding binding,Output output,Instruction instruction){this(schema,binding,output,instruction,null);}
         public Intent(String schema,Binding binding,Output output){this(schema,binding,output,null);}
         public Intent{
+            if(inputOrder!=null)inputOrder=List.copyOf(inputOrder);
             if(program!=null){
                 program=Map.copyOf(program);
                 if(instruction==null || output.mode()!=Mode.ARTIFACTS || output.mimeTypes().size()!=1 || !"program".equals(program.get("mode")))

@@ -8,6 +8,18 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class FixedOrderExecutionTest {
+    @Test void restoreFrozenSequenceWithoutChangingAuthorizedSet(){
+        var a=new AgentTaskBountyBootstrapClaimDTO.ReferenceSummary("a",1,"INPUT","image/png",1,sha);
+        var b=new AgentTaskBountyBootstrapClaimDTO.ReferenceSummary("b",2,"INPUT","image/png",1,sha);
+        var first=new AgentTaskCreationOperationService.InputReference("a",1,"INPUT");
+        var second=new AgentTaskCreationOperationService.InputReference("b",2,"INPUT");
+        var stale=new AgentTaskCreationOperationService.InputReference("b",1,"INPUT");
+        var refs=List.of(a,b);
+        assertSame(refs,FixedOrderExecution.ordered(refs,null));
+        assertEquals(List.of(b,a),FixedOrderExecution.ordered(refs,List.of(second,first)));
+        for(var bad:List.of(List.of(first),List.of(first,first),List.of(first,stale)))
+            assertThrows(IllegalStateException.class,()->FixedOrderExecution.ordered(refs,bad));
+    }
     @Test void projectionAndRecoveryCannotBypassReviewLease(){
         var db=mock(org.springframework.jdbc.core.JdbcTemplate.class);
         var flow=new ToolOrderAutoAcceptance(db,null,null,null,null,null);

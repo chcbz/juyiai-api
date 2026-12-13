@@ -92,7 +92,8 @@ public class PublishedToolOrders {
             program=new java.util.LinkedHashMap<>(pub.program());
             program.put("text",text);
         }
-        String taskId=task.receipt().taskId();assignment.assign(actor,taskId,cn.jia.agent.service.FixedOrderInitialAction.KEY_PREFIX+operation,new PublishedToolAssignment.Terms(expected,pub.agentId(),pub.instruction(),pub.mime(),pub.priceWen(),program));
+        String taskId=task.receipt().taskId();assignment.assign(actor,taskId,cn.jia.agent.service.FixedOrderInitialAction.KEY_PREFIX+operation,new PublishedToolAssignment.Terms(expected,pub.agentId(),pub.instruction(),pub.mime(),pub.priceWen(),program,
+                program!=null && attachments.size()>1 ? cmd.inputRefs() : null));
         require(db.update("UPDATE agent_quick_tool_order SET task_id=?,price_wen=?,acceptance_mode=?,acceptance_status=?,result_action=? WHERE operation_sha=? AND task_id IS NULL",taskId,pub.priceWen(),pub.acceptanceMode(),autoConsent?"pending":null,resultAction,operation)==1,409,"TOOL_ORDER_CHANGED");
         return new Receipt(code,taskId,expected,pub.priceWen(),pub.acceptanceMode(),autoConsent?"pending":null,null);
     }
