@@ -8,6 +8,17 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class FixedOrderExecutionTest {
+    @Test void projectionAndRecoveryCannotBypassReviewLease(){
+        var db=mock(org.springframework.jdbc.core.JdbcTemplate.class);
+        var flow=new ToolOrderAutoAcceptance(db,null,null,null,null,null);
+        var hint=new ChatBountyAssetProjector.TaskProjectionCommitted("t","c","owner","task");
+        flow.onProjection(hint);
+        verify(db).query(startsWith(ToolOrderAutoAcceptance.READY),any(org.springframework.jdbc.core.RowMapper.class),
+                anyLong(),eq("t"),eq("c"),eq("owner"),eq("task"));
+        flow.review(List.of(new ToolOrderAutoAcceptance.Order("key","task","t","c","owner",null)),100L);
+        verify(db).update(contains("next_review_at<=?"),eq(5100L),eq("key"),eq(100L));
+        verifyNoMoreInteractions(db);
+    }
     @org.junit.jupiter.api.Test void acceptanceMatchesOriginalResultNotManifestOrSibling(){
         var source=new ToolOrderAutoAcceptance.Source("req","step","conv",1,"out","hash","execution","agent");
         var result=new ChatTaskDeliveryReviewReadService.Item("a","1","hash","RESULT","RESULT",java.util.Map.of("kind","CONVERSATION_OUTPUT","requestId","req","stepId","step","outputId","out"),null);

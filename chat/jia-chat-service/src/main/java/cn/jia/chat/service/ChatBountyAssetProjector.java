@@ -138,9 +138,13 @@ public class ChatBountyAssetProjector {
         if(taskMutations==null)throw new IllegalStateException("Task projection lock unavailable");
         int projected=taskMutations.executeWithLockedTaskRootInOwnerScope(candidate.tenantId(),candidate.clientId(),candidate.ownerJiacn(),
                 task,root->inConversation.get());
-        if(projected>0 && activity!=null)activity.publishEvent(new TaskActivityChanged(candidate.tenantId(),candidate.clientId(),candidate.ownerJiacn(),task));
+        if(projected>0 && activity!=null){
+            activity.publishEvent(new TaskActivityChanged(candidate.tenantId(),candidate.clientId(),candidate.ownerJiacn(),task));
+            activity.publishEvent(new TaskProjectionCommitted(candidate.tenantId(),candidate.clientId(),candidate.ownerJiacn(),task));
+        }
         return projected;
     }
+    record TaskProjectionCommitted(String tenant,String client,String owner,String task) {}
     private List<Map<String,Object>> projectionRoot(Candidate candidate,boolean lock) {
         return jdbc.queryForList("""
                 SELECT task_id,business_scope,conversation_id,target_agent_id,task_grant_id,task_grant_version,assignment_revision

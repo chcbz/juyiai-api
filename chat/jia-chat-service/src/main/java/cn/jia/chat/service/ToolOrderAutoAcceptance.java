@@ -7,6 +7,9 @@ import java.util.Objects;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.scheduling.annotation.Async;
+import org.springframework.transaction.event.TransactionalEventListener;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Component;
 
 /** Only new, explicitly opted-in fixed orders. The original submission and review services own all mutations. */
@@ -39,10 +42,30 @@ public class ToolOrderAutoAcceptance {
         WHERE b.source_business_action_id=? AND b.task_id=? AND b.tenant_id=? AND b.client_id=? AND b.owner_jiacn=? AND b.status='ADMITTED'
           AND s.state='RESULT_COMMITTED' AND l.state='RESULT_COMMITTED' AND o.output_state='COMMITTED'
         """;
+    // Discovery only: never lease a still-running order. SOURCE below remains authoritative.
+    static final String READY="""
+        SELECT operation_sha,task_id,tenant_id,client_id,owner_jiacn,result_action FROM agent_quick_tool_order q
+        WHERE acceptance_status='pending' AND acceptance_mode='auto' AND next_review_at<=?
+          AND EXISTS (SELECT 1 FROM chat_interaction_step s WHERE s.tenant_id=BINARY q.tenant_id
+            AND s.client_id=BINARY q.client_id AND s.owner_jiacn=BINARY q.owner_jiacn AND s.task_id=BINARY q.task_id
+            AND s.step_number=1 AND s.kind='EXECUTE' AND s.state='RESULT_COMMITTED')
+        """;
+    private static final RowMapper<Order> ORDER=(r,i)->new Order(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5),r.getString(6));
+
+    // Wake outside the projection transaction. Missed hints and lease expiry use the same durable scan.
+    @Async
+    @TransactionalEventListener
+    public void onProjection(ChatBountyAssetProjector.TaskProjectionCommitted hint){
+        long now=System.currentTimeMillis();
+        review(db.query(READY+" AND tenant_id=? AND client_id=? AND owner_jiacn=? AND task_id=?",ORDER,
+                now,hint.tenant(),hint.client(),hint.owner(),hint.task()),now);
+    }
     @Scheduled(fixedDelay=2000)
     public void drain(){
         long now=System.currentTimeMillis();
-        var orders=db.query("SELECT operation_sha,task_id,tenant_id,client_id,owner_jiacn,result_action FROM agent_quick_tool_order WHERE acceptance_status='pending' AND acceptance_mode='auto' AND next_review_at<=? ORDER BY next_review_at,operation_sha LIMIT 8",(r,i)->new Order(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5),r.getString(6)),now);
+        review(db.query(READY+" ORDER BY next_review_at,operation_sha LIMIT 8",ORDER,now),now);
+    }
+    void review(List<Order> orders,long now){
         for(var o:orders){
             if(db.update("UPDATE agent_quick_tool_order SET next_review_at=? WHERE operation_sha=? AND acceptance_status='pending' AND next_review_at<=?",now+5000,o.key,now)!=1)continue;
             try{process(o);}catch(RuntimeException e){LOG.warn("Tool acceptance retry task={} cause={}",o.task,e.getClass().getSimpleName());db.update("UPDATE agent_quick_tool_order SET next_review_at=?,review_attempts=review_attempts+1,acceptance_status=IF(review_attempts>=20,'failed','pending') WHERE operation_sha=? AND acceptance_status='pending'",now+15000,o.key);changed(o);}
