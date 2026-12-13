@@ -10,6 +10,10 @@ import java.util.List;
 public class AgentRuntimeDTO implements Serializable {
     /** Operator-configured target, not a claim about the model used by an execution. */
     private String configuredModel;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String configuredModelRevision;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String modelTransitionStatus;
     private String platformHostingAmountWen;
     private String platformHostingPlanVersion;
     private String platformHostingPeriodSeconds;

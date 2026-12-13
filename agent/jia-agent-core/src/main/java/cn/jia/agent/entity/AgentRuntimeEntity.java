@@ -34,6 +34,10 @@ public class AgentRuntimeEntity extends BaseEntity {
     /** Latest reported default execution model; null means not reported, not free. */
     @com.baomidou.mybatisplus.annotation.TableField(updateStrategy = com.baomidou.mybatisplus.annotation.FieldStrategy.NEVER)
     private String executionModel;
+    private String modelSyncInstallation;
+    private Long modelSyncGeneration;
+    private Long modelSyncRevision;
+    private String modelSyncStatus;
     /** Digest and account-epoch proof only; never a raw execution credential. */
     @lombok.ToString.Exclude
     private String tokenHash;

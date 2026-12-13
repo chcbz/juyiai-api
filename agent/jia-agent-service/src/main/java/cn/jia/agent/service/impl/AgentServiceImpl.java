@@ -164,9 +164,21 @@ public class AgentServiceImpl implements AgentService, cn.jia.agent.service.reco
     private static void applyConfiguredModel(AgentRuntimeDTO dto, Tariff tariff) {
         if (tariff == null) return;
         dto.setConfiguredModel(tariff.modelId());
+        if (tariff.revision() > 0 && "WEN".equals(tariff.currency()) && "ACTIVE".equals(tariff.status()))
+            dto.setConfiguredModelRevision(Long.toString(tariff.revision()));
         dto.setPlatformHostingAmountWen(Long.toString(tariff.amountWen()));
         dto.setPlatformHostingPlanVersion(Long.toString(tariff.planVersion()));
         dto.setPlatformHostingPeriodSeconds(Long.toString(tariff.periodSeconds()));
+    }
+
+    private static void projectModelReport(AgentRuntimeDTO dto, AgentRuntimeEntity entity) {
+        if (dto.getConfiguredModelRevision() == null || entity.getModelSyncInstallation() == null
+                || !Objects.equals(entity.getModelSyncInstallation(), entity.getRuntimeInstallationId())
+                || !Objects.equals(entity.getModelSyncGeneration(), entity.getRuntimeSessionGeneration())
+                || !dto.getConfiguredModelRevision().equals(String.valueOf(entity.getModelSyncRevision()))
+                || AgentConstants.STATUS_OFFLINE.equals(entity.getStatus()) || AgentConstants.STATUS_ERROR.equals(entity.getStatus())) return;
+        if (!"APPLIED".equals(entity.getModelSyncStatus()) || dto.getConfiguredModel().equals(entity.getExecutionModel()))
+            dto.setModelTransitionStatus(entity.getModelSyncStatus());
     }
 
     private final AgentRuntimeDao agentRuntimeDao;
@@ -812,6 +824,19 @@ public class AgentServiceImpl implements AgentService, cn.jia.agent.service.reco
         entity.setCurrentTaskId(request.getCurrentTaskId());
         entity.setCurrentTaskTitle(request.getCurrentTaskTitle());
         entity.setErrorMessage(request.getErrorMessage());
+        var report = request.getModelReport();
+        if (report != null && entity.getRuntimeInstallationId() != null && entity.getRuntimeSessionGeneration() != null) {
+            var target = configuredModel(tenantId, clientId, entity.getPersonaCode());
+            if (target != null && "ACTIVE".equals(target.status()) && "WEN".equals(target.currency())
+                    && target.modelId().equals(report.model()) && Long.toString(target.revision()).equals(report.revision())
+                    && java.util.Set.of("VALIDATING","PREPARED","REGISTERING","APPLIED","FAILED").contains(report.status())
+                    && (!"APPLIED".equals(report.status()) || target.modelId().equals(entity.getExecutionModel()))) {
+                entity.setModelSyncInstallation(entity.getRuntimeInstallationId());
+                entity.setModelSyncGeneration(entity.getRuntimeSessionGeneration());
+                entity.setModelSyncRevision(target.revision());
+                entity.setModelSyncStatus(report.status());
+            }
+        }
         entity.setLastSeenAt(System.currentTimeMillis());
         require(agentRuntimeDao.updateById(entity) == 1, "Agent runtime update failed");
         observeSkillLifecycle(entity);
@@ -2105,6 +2130,7 @@ public class AgentServiceImpl implements AgentService, cn.jia.agent.service.reco
                 ? buildLegacyTaskStats(entity, persona)
                 : buildStats(entity, persona, null));
         applyConfiguredModel(dto, configuredModel(entity.getTenantId(), clientId, dto.getPersonaCode()));
+        projectModelReport(dto, entity);
         return dto;
     }
 
@@ -2150,6 +2176,7 @@ public class AgentServiceImpl implements AgentService, cn.jia.agent.service.reco
                 && !Boolean.TRUE.equals(dto.getSystemAgent()));
         dto.setStats(buildStats(entity, persona, enrichment.taskStats(entity)));
         applyConfiguredModel(dto, enrichment.modelPrices().get(dto.getPersonaCode()));
+        projectModelReport(dto, entity);
         return dto;
     }
 

@@ -17,6 +17,8 @@ final class ModelMaintenanceOperations {
     private final PersonaModelHostingStore bindings;
     private final ModelPriceCatalogMaintenance prices;
     private final BaseLlmModelPriceSource source;
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.context.ApplicationEventPublisher events;
 
     ModelMaintenanceOperations(PersonaModelHostingStore bindings, ModelPriceCatalogMaintenance prices, BaseLlmModelPriceSource source) {
         this.bindings=bindings; this.prices=prices; this.source=source;
@@ -53,6 +55,7 @@ final class ModelMaintenanceOperations {
             return Map.of("personaCode",persona,"configuredModel",model,"disposition","UNCHANGED");
         }
         require(bindings.changeModel(scope.tenantId(),scope.clientId(),persona,expected,model),409,"MODEL_BINDING_CONFLICT_OR_PLAN_MISSING");
+        if (events != null) events.publishEvent(new cn.jia.agent.entity.PersonaModelChanged(scope.tenantId(),scope.clientId(),persona));
         return Map.of("personaCode",persona,"previousConfiguredModel",expected,"configuredModel",model,"disposition","CHANGED");
     }
 

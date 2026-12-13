@@ -21,7 +21,7 @@ class HostingPersonaModelDatabaseMySqlTest {
     @BeforeEach void setup() {
         fixture = new EconomyMySqlTestFixture(); fixture.start(); db = fixture.newDatabase("hero_model");
         new EconomyHostingRentSchemaInitializer(db.jdbc()).afterPropertiesSet();
-        new ResourceDatabasePopulator(new ClassPathResource("db/agent-persona-model-hosting.sql")).execute(db.dataSource());
+        new ResourceDatabasePopulator(new ClassPathResource("db/agent-persona-model-hosting.sql"), new ClassPathResource("db/agent-persona-model-revision.sql")).execute(db.dataSource());
         store = new PersonaModelHostingStore(db.jdbc());
     }
     @AfterEach void close() { if (fixture != null) fixture.close(); }
@@ -64,6 +64,7 @@ class HostingPersonaModelDatabaseMySqlTest {
         var target = store.find("fixture-tenant", "fixture-client", "wuyong");
         db.jdbc().update("UPDATE agent_persona_model SET model_id=? WHERE tenant_id=? AND client_id=? AND persona_code='huarong'",
                 target.modelId(), "fixture-tenant", "fixture-client");
+        assertEquals(2L, store.find("fixture-tenant", "fixture-client", "huarong").revision());
         assertEquals(target.modelId(), store.find("fixture-tenant", "fixture-client", "huarong").modelId());
         assertEquals(target.amountWen(), store.find("fixture-tenant", "fixture-client", "huarong").amountWen());
         assertThrows(org.springframework.dao.DataAccessException.class,
@@ -79,8 +80,11 @@ class HostingPersonaModelDatabaseMySqlTest {
         assertFalse(store.changeModel("fixture-tenant","fixture-client","sunerniang",target,from));
         assertFalse(store.changeModel("fixture-tenant","fixture-client","sunerniang",from,"no-plan"));
         assertTrue(store.changeModel("fixture-tenant","fixture-client","sunerniang",from,target));
+        assertEquals(2L,store.find("fixture-tenant","fixture-client","sunerniang").revision());
         assertEquals(target,store.find("fixture-tenant","fixture-client","sunerniang").modelId());
         assertFalse(store.changeModel("fixture-tenant","fixture-client","sunerniang",from,target));
+        assertTrue(store.changeModel("fixture-tenant","fixture-client","sunerniang",target,from));
+        assertEquals(3L,store.find("fixture-tenant","fixture-client","sunerniang").revision());
         assertEquals(108,store.list("fixture-tenant","fixture-client").size());
     }
 

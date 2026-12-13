@@ -154,6 +154,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
     @org.springframework.beans.factory.annotation.Value("${jia.agent.conversation-execution.enabled:false}")
     private boolean nativeWorkNotificationsEnabled;
     // Legacy job execution is retired; native maintenance is discovered in the current-turn tool catalog.
+    private final Map<String,String> modelSubscriptions = new ConcurrentHashMap<>();
     private final Set<String> nativeWorkNotificationSessions = ConcurrentHashMap.newKeySet();
     private TypedDeliberationSessionRegistry typedDeliberationSessions;
     private TypedInspectionSessionRegistry typedInspectionSessions;
@@ -502,6 +503,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
         disconnectRuntimeSession(session);
         sessions.remove(session.getId());
         taskProbes.closed(session);
+        modelSubscriptions.remove(session.getId());
         nativeWorkNotificationSessions.remove(session.getId());
         sessionAgentIds.remove(session.getId());
         successfullyRegisteredAgentIds.remove(session.getId());
@@ -1136,6 +1138,13 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
                 return;
             }
             AgentStatusDTO request = new AgentStatusDTO();
+            if (Integer.valueOf(1).equals(payload.get("modelSync"))
+                    && successfullyRegisteredAgentIds(session.getId()).contains(agentId)
+                    && payload.get("modelTransition") instanceof Map<?,?> report
+                    && report.get("model") instanceof String model && report.get("revision") instanceof String revision
+                    && report.get("status") instanceof String status) {
+                request.setModelReport(new AgentStatusDTO.ModelReport(model,revision,status));
+            }
             request.setStatus(asString(payload.get("status")));
             request.setCurrentTaskId(asString(payload.get("currentTaskId")));
             request.setCurrentTaskTitle(asString(payload.get("currentTaskTitle")));
@@ -1170,6 +1179,19 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
             event.put("status", agent.getStatus());
             event.put("currentTaskId", agent.getCurrentTaskId());
             event.put("currentTaskTitle", agent.getCurrentTaskTitle());
+            // Only an authenticated, registered installation can request a target. Never use
+            // a persona, tenant or model supplied in the presence message as lookup authority.
+            if (Integer.valueOf(1).equals(payload.get("modelSync"))
+                    && successfullyRegisteredAgentIds(session.getId()).contains(agentId)
+                    && AgentConstants.STATUS_ONLINE.equals(agent.getStatus())) {
+                var proof = sessionProof(session);
+                event.put("installationId", proof.installationId());
+                event.put("hostId", proof.hostId());
+                event.put("sessionGeneration", proof.sessionGeneration());
+                if (agent.getPersonaCode() != null) modelSubscriptions.put(session.getId(), agent.getPersonaCode());
+                event.put("modelTarget", agent.getConfiguredModelRevision() == null ? Map.of() : Map.of(
+                        "model", agent.getConfiguredModel(), "revision", agent.getConfiguredModelRevision()));
+            }
             sendEvent(session, "agent_status_updated", event);
         } catch (Exception e) {
             sendError(session, payload, errorCode(e), e.getMessage());
@@ -3180,6 +3202,21 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
                 && successfullyRegisteredAgentIds(session.getId()).contains(sessionAgentId(session))
                 && Boolean.TRUE.equals(sessionDurableStateHealthy.get(session.getId()));
     }
+    @org.springframework.transaction.event.TransactionalEventListener
+    public void notifyModelChange(cn.jia.agent.entity.PersonaModelChanged change) {
+        for (var session : sessions.values()) {
+            if (!change.personaCode().equals(modelSubscriptions.get(session.getId()))
+                    || !change.tenantId().equals(sessionTenantId(session)) || !change.clientId().equals(sessionClientId(session))
+                    || !successfullyRegisteredAgentIds(session.getId()).contains(sessionAgentId(session))) continue;
+            var proof = sessionProof(session);
+            if (proof == null) continue;
+            sendEvent(session, "runtime.model.changed", Map.of("notificationVersion",1,
+                    "agentId",proof.scope().agentId(),"tenantId",change.tenantId(),"clientId",change.clientId(),
+                    "installationId",proof.installationId(),"hostId",proof.hostId(),
+                    "runtimeInstanceId",proof.scope().runtimeInstanceId(),"sessionGeneration",proof.sessionGeneration()));
+        }
+    }
+
     public void notifyNativeWork(cn.jia.agent.entity.NativeConversationWorkAvailable target) {
         for (var session:sessions.values()) {
             if (!nativeWorkSubscribed(session,target.lane()) || !target.tenantId().equals(sessionTenantId(session))

@@ -37,6 +37,8 @@ class AgentProfileCapabilitiesServiceTest {
     }
     @Test void modelIsReportedConfigurationNotHardcodedAndSurvivesOfflineSkillRead() {
         assertNull(service.read(actor, "agent").executionModel());
+        agent.setConfiguredModel("target"); agent.setModelTransitionStatus("APPLIED");
+        assertNull(service.read(actor, "agent").modelTransitionStatus());
         agent.setExecutionModel("fixture-model/v2");
         assertEquals("fixture-model/v2", service.read(actor, "agent").executionModel());
         assertFalse(cn.jia.core.util.JsonUtil.getMapper().convertValue(agent, java.util.Map.class).containsKey("executionModel"));
@@ -60,7 +62,10 @@ class AgentProfileCapabilitiesServiceTest {
         var proof = new AgentRuntimeAuthenticationService.Proof(new AgentRuntimeAuthentication.Scope("0", "client", "owner", "agent", "runtime"), "installation", "host", 1, "a".repeat(64), 1, 1);
         doReturn(proof).when(runtimes).currentRegisteredProof("0", "client", "agent");
         when(capabilities.inspectInstalledSkills(eq(scope), any())).thenReturn(new ChatActionCapabilityService.InstalledCatalog("999999999999999999999", List.of(candidate(true, "RUNTIME_READY", null))));
-        var result = service.read(actor, "agent"); assertEquals("RUNTIME_READY", result.skills().items().getFirst().runtimeState());
+        agent.setConfiguredModel("next"); agent.setExecutionModel("previous"); agent.setModelTransitionStatus("FAILED");
+        var result = service.read(actor, "agent");
+        assertEquals("next", result.configuredModel()); assertEquals("previous", result.executionModel());
+        assertEquals("FAILED", result.modelTransitionStatus()); assertEquals("RUNTIME_READY", result.skills().items().getFirst().runtimeState());
         assertEquals("999999999999999999999", result.skills().catalogRevision());
         verify(capabilities, never()).taskCatalog(any(), any());
     }

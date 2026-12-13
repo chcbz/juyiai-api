@@ -8,12 +8,17 @@ import java.util.Map;
 /** Scoped database configuration. No process cache: committed changes are visible to the next read. */
 public final class PersonaModelHostingStore {
     public record Tariff(String personaCode, String modelId, String planId, long planVersion,
-                         long amountWen, long periodSeconds, String currency, String status) { }
+                         long amountWen, long periodSeconds, String currency, String status, long revision) {
+        public Tariff(String personaCode, String modelId, String planId, long planVersion,
+                      long amountWen, long periodSeconds, String currency, String status) {
+            this(personaCode,modelId,planId,planVersion,amountWen,periodSeconds,currency,status,0L);
+        }
+    }
     private static final RowMapper<Tariff> ROW = (r, n) -> new Tariff(r.getString("persona_code"),
             r.getString("model_id"), r.getString("plan_id"), r.getLong("plan_version"),
-            r.getLong("amount_wen"), r.getLong("period_seconds"), r.getString("currency"), r.getString("status"));
+            r.getLong("amount_wen"), r.getLong("period_seconds"), r.getString("currency"), r.getString("status"), r.getLong("model_revision"));
     private static final String QUERY = """
-            SELECT a.persona_code,a.model_id,p.plan_id,p.plan_version,p.amount_wen,p.period_seconds,p.currency,p.status
+            SELECT a.persona_code,a.model_id,a.model_revision,p.plan_id,p.plan_version,p.amount_wen,p.period_seconds,p.currency,p.status
               FROM agent_persona_model a
               JOIN economy_hosting_model_plan m ON m.tenant_id=a.tenant_id AND m.client_id=a.client_id AND m.model_id=a.model_id
               JOIN economy_hosting_rent_plan p ON p.tenant_id=m.tenant_id AND p.client_id=m.client_id

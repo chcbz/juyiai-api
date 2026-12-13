@@ -10,6 +10,9 @@ public class AgentStatusDTO implements Serializable {
     @Serial
     private static final long serialVersionUID = 1L;
 
+    public record ModelReport(String model, String revision, String status) { }
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private ModelReport modelReport;
     private String status;
     private String currentTaskId;
     private String currentTaskTitle;

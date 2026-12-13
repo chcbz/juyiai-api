@@ -232,3 +232,9 @@
 受控实验先安装 `agent-task-pricing-experiment-v1.sql` 和 Economy 发布批准原件表。获准的维护人员把**真实已批准**的 UTF-8 原件按既有只读审批导入流程留存，然后在同一维护事务锁定专用事项并绑定 `agent_task_meta.pricing_experiment_sha`。应用无公开写入端点。原件 `purpose=QUOTE_EXPERIMENT_V1`，须指定 `approvalRef, tenant, client, owner, taskId, taskVersion, requirementRevision, requirementSha, inputSha`；`operation, requestedDeliverables`（可空）、`artifactsRequired,multiple` 来自执行前实验约定，不读议事内容或图片猜测；`featureVersion,pricingRule,configRule,buckets,minSupport,policySha` 冻结分类算法，不能让未经发布的组自行生效。该批准仅供询价，不是调用供应商、派单、担保支出或把来源用于共享训练的许可。**不得由实验执行程序自行签发批准。**
 
 新询价只在精确绑定有效时读取已授权候选的本地注册配置。使用确切的派发形状、已固定的父子参考路由和经验证的组读价；有证据的候选按组报价，其他候选各签自己的 1 文报价。提交时复核原件未撤回、事项及候选和使用的注册配置未变化、活动组代次未失效。原件撤回不会修改已签金额或幂等重放。所有私有引用、内部组与技术原因均不增加前端展示字段。本条说明接口语义，不表示已经生产发布或已取得实验批准。
+
+### 2026-12-13 可选模型同步（公共协议仍为 1）
+
+- `agent.presence.data.modelSync=1` 由本地启用。现有 `agent.status.updated` 成功回执使用原 correlationId、runtimeInstallationId、hostId、runtimeInstanceId、sessionGeneration 和 agentId，`data.modelTarget` 为 `{model,revision}` 或无有效配置时的空对象。revision 为正十进制 int64 字符串，不是套餐版本。仅已有注册主体，服务端按持久绑定和当前身份查库，不接受会话指定目标。旧端缺字段不切换。
+- `runtime.model.changed` 仅提示重读，data 为 notificationVersion=1、tenantId、clientId、agentId、runtimeInstallationId、hostId、runtimeInstanceId、sessionGeneration，无业务授权或配置。验证结束须再次读到相同版本；仅空闲时交换，刷新 `agent.register` 与计费观测。`agent.presence.data.modelTransition` 可选 `{model,revision,status}`，状态 VALIDATING / PREPARED / REGISTERING / APPLIED / FAILED。APPLIED 须同版本、同会话、重新注册确认且执行模型一致；仅指配置，不等于供应商实际用量证据。
+- 拥有者 profile-capabilities 增加可空 configuredModel 和 modelTransitionStatus，离线或无匹配证明不返回生效结论。与原 executionModel 区分。先迁移、再 API、最后 Runtime 本地选择启用。未授权不得以消息修改本地渠道、凭据、样本或路径。

@@ -39,7 +39,7 @@ public final class AgentProfileCapabilitiesService {
     }
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.ALWAYS)
     public record ProfileCapabilities(String agentId, long observedAt, List<String> abilities,
-            Long lastSeenAt, SkillDirectory skills, String executionModel) {
+            Long lastSeenAt, SkillDirectory skills, String executionModel, String configuredModel, String modelTransitionStatus) {
         public ProfileCapabilities { abilities = List.copyOf(abilities); }
     }
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.ALWAYS)
@@ -80,13 +80,14 @@ public final class AgentProfileCapabilitiesService {
         }
         // Re-resolve persisted login ownership and the exact canonical binding after all observations.
         if (!owner.equals(owners.requireOwner(actor))) throw new cn.jia.agent.hosting.HostingRentApplicationException(404, "AGENT_PROFILE_NOT_FOUND");
-        requireOwned(actor, owner, agentId);
+        agent = requireOwned(actor, owner, agentId);
         if (agent.getAbilities() == null) throw new IllegalStateException("AGENT_PROFILE_ABILITIES_INVALID");
         for (String ability : agent.getAbilities()) if (ability == null || ability.isBlank())
             throw new IllegalStateException("AGENT_PROFILE_ABILITIES_INVALID");
         long observedAt = safeTime(clock.millis());
         Long lastSeenAt = agent.getLastSeenAt() == null ? null : safeTime(agent.getLastSeenAt());
-        return new ProfileCapabilities(agentId, observedAt, agent.getAbilities(), lastSeenAt, directory, agent.getExecutionModel());
+        return new ProfileCapabilities(agentId, observedAt, agent.getAbilities(), lastSeenAt, directory, agent.getExecutionModel(),
+                agent.getConfiguredModel(), fence == null ? null : agent.getModelTransitionStatus());
     }
 
     private AgentRuntimeDTO requireOwned(HostingRentHttp.Actor actor, String owner, String agentId) {
