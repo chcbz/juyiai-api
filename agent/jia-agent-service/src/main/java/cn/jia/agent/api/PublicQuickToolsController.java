@@ -17,6 +17,7 @@ public final class PublicQuickToolsController {
         var text=code.matches("t_[A-Za-z0-9_-]{22}")?tools.published(code):null;
         if(text==null)return ResponseEntity.status(404).header("Cache-Control","no-store").body(JsonResult.failure("TOOL_NOT_FOUND","工具不存在或已下架"));
         var document=JSON.readValue(text,java.util.LinkedHashMap.class);
+        document.remove("execution"); // The client never chooses the server executor or receives program source.
         var snapshot=document.remove("publication");
         if(snapshot!=null)document.put("publicationSha",cn.jia.agent.position.PositionSkillService.hash(cn.jia.agent.service.SkillCanonicalJson.write(snapshot)));
         return RunningExecutionEndpoint.ok(document);

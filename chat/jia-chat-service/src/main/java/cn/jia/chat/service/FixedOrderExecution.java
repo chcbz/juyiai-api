@@ -27,6 +27,8 @@ final class FixedOrderExecution {
             return Map.<String,Object>of("inputRef","source_"+ChatSkillSnapshotJson.sha(identity).substring(0,40),"sourceKind","TASK_LINKED_WORKSPACE_VERSION","sourceIdentity",identity,"contentMimeType",r.contentMimeType(),"byteLength",Long.toString(r.byteLength()),"sha256",r.contentHash());}).toList();
         var snapshot=ChatActionExecutionService.nativeHandoff(scope,c.targetAgentId(),action,content,Map.of("outputMode",intent.output().mode().name()),inputs);
         snapshot.put("outputs",intent.output().commandOutputs());snapshot.put("toolPolicyRef",intent.instruction().policy());snapshot.put("skills",List.of(intent.instruction().selection()));
+        // Server-side order commitment only. Never take a routing instruction from user parameters.
+        if(intent.program()!=null)snapshot.put("fixedProgram",intent.program());
         var result=executions.create(new PersonalWorkspaceExecutionService.OwnerScope(owner.tenantId(),owner.clientId(),owner.ownerJiacn()),new SkillExecutionService.Create(action,scope,c.targetAgentId(),snapshot));
         if(!"QUEUED".equals(result.state())||!ChatSkillSnapshotJson.sha(snapshot).equals(result.snapshotDigest()))throw new IllegalStateException("Fixed order admission not confirmed");
         return new Started(result.executionId(),grant.grantId(),grant.grantVersion());

@@ -1545,6 +1545,8 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
                     ||task.assignmentRevision()!=skillLong(taskGrant.get("assignmentRevision")))throw failure(Reason.BAD_REQUEST);
         } else if(snapshot.containsKey("taskGrant"))throw failure(Reason.BAD_REQUEST);
         var selections=nativeSelections(snapshot);validateNativeOutputs(snapshot);skillObject(snapshot.get("parameters"));
+        var program=snapshot.containsKey("fixedProgram")?skillObject(snapshot.get("fixedProgram")):null;
+        if(program!=null && task==null)throw failure(Reason.BAD_REQUEST);
         // No audited Provider policy resolver exists for this bounded native lane yet.
         if(selections.stream().anyMatch(i->i.get("providerBinding")!=null))throw failure(Reason.CAPABILITY_UNAVAILABLE);
         String instruction=skillString(snapshot,"instruction");instructionText(instruction,8000);
@@ -1585,12 +1587,12 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
             var skill=new cn.jia.agent.entity.SkillExecutionEntity().setTenantId(scope.tenantId()).setClientId(scope.clientId()).setOwnerJiacn(scope.ownerJiacn())
                 .setExecutionId(executionId).setSnapshotJson(skillJson(snapshot)).setSnapshotSha256(digest).setCreatedAt(now).setUpdatedAt(now)
                 .setTaskSkillBindingJson(skillJson(bindings.stream().map(b->Map.of("skill",cn.jia.agent.skill.SkillManagementCodec.map("key",b.skill().key(),"version",b.skill().version(),"packageSha256",b.skill().packageSha256(),"manifestSha256",b.skill().manifestSha256()),"executionBinding",b.executionBinding())).toList()));
-            if (meteredCaptureEnabled) row.setUsageMode("RESPONSE_V2").setCaptureProtocol("METERED_CAPTURE_V2");
+            if (meteredCaptureEnabled && program==null) row.setUsageMode("RESPONSE_V2").setCaptureProtocol("METERED_CAPTURE_V2");
             // Rollout controls observation only, never the permitted tools or the dispatch itself.
             if(meteredCaptureEnabled && task!=null && selections.isEmpty() && localArtifactMeteringProfile!=null
                     && localArtifactMeteringProfile.matches("[a-f0-9]{64}"))row.setCaptureProfileSha256(localArtifactMeteringProfile);
-            if(task!=null){var imageProfile=initialActions.admit(new AgentTaskExecutionGrantService.Scope(scope.tenantId(),scope.clientId(),scope.ownerJiacn()),task.taskId(),grantTarget,executionId,skillString(snapshot,"toolPolicyRef"),selections,skillObject(snapshot.get("outputs")));
-                var actual=dispatchCapture==null?null:dispatchCapture.forAuthorizedExecution(grantTarget,skillFence,executionId,bindings,snapshot);
+            if(task!=null){var imageProfile=initialActions.admit(new AgentTaskExecutionGrantService.Scope(scope.tenantId(),scope.clientId(),scope.ownerJiacn()),task.taskId(),grantTarget,executionId,skillString(snapshot,"toolPolicyRef"),selections,skillObject(snapshot.get("outputs")),program);
+                var actual=program!=null||dispatchCapture==null?null:dispatchCapture.forAuthorizedExecution(grantTarget,skillFence,executionId,bindings,snapshot);
                 // A prior financial commitment is never joined to a different new dispatch group.
                 if(actual!=null&&(imageProfile==null||imageProfile.equals(actual)))row.setUsageMode("RESPONSE_V2").setCaptureProtocol("METERED_CAPTURE_V2").setCaptureProfileSha256(actual);
             }
@@ -1719,10 +1721,12 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
             bindings.add(new cn.jia.agent.service.SkillExecutionService.AuthorizedSkill(new cn.jia.agent.service.SkillExecutionService.Skill(
                     skillString(selected,"key"),skillString(selected,"version"),skillString(selected,"packageSha256"),(String)selected.get("manifestSha256")),binding));
         }
+        // A distinct wire policy also makes pre-program Runtime versions fail closed.
+        boolean program=snapshot.containsKey("fixedProgram");
         return new cn.jia.agent.service.SkillExecutionService.Command(6,execution.getExecutionId(),execution.getRunId(),nativeScope(snapshot),
             "pwe_cmd_"+plainSha("command\n"+execution.getExecutionId()),"pwe_msg_"+plainSha("message\n"+execution.getExecutionId()),
-            List.copyOf(bindings),skill.getSnapshotSha256(),skillObject(snapshot.get("parameters")),execution.getInstruction(),
-            skillInputs(snapshot).stream().map(i->skillString(i,"inputRef")).toList(),skillObject(snapshot.get("outputs")),skillString(snapshot,"toolPolicyRef"),
+            List.copyOf(bindings),skill.getSnapshotSha256(),skillObject(snapshot.get(program?"fixedProgram":"parameters")),execution.getInstruction(),
+            skillInputs(snapshot).stream().map(i->skillString(i,"inputRef")).toList(),skillObject(snapshot.get("outputs")),program?"NATIVE_PROGRAM_V1":skillString(snapshot,"toolPolicyRef"),
             execution.getUsageMode(),execution.getCaptureProtocol());
     }
     @Override

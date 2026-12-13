@@ -21,6 +21,8 @@ final class QuickToolContract {
     static Map<String,Object> describe() {return describe(false);}
     static Map<String,Object> describe(boolean taskOrders) {
         return Map.of("version", 1, "localPublishable", LOCAL,
+            "execution",Map.of("code","frontend", "task",taskOrders?List.of("agent","program"):List.of(),
+                "program","execution:{mode:program,language:python|node,entry:main.py|main.mjs,source:string}. Offline, UTF-8 JSON stdin {text,files:[{path,contentMimeType}]}, one raw file on stdout, 8 MiB max. No shell, network or package installation. No schedules."),
             "codeBundle", Map.of("version",1,"files",List.of("index.html","style.css","main.js"),"capabilities",List.of(),"taskCapabilities",taskOrders?List.of("schedules.create","tasks.submit","tasks.watch","tasks.newRound","outputs.readPreview","outputs.download","materials.pick","materials.watch","materials.readThumbnail"):List.of()),
             "task", Map.of("mode", taskOrders?"fixedTask":"draftOnly", "inputs", List.of("text"), "outputs", OUTPUT,
                 "outputMimeType", Map.of("optional", true, "appliesTo", "file", "default", GENERIC_FILE, "values", FILE_MIME_TYPES),
@@ -36,7 +38,9 @@ final class QuickToolContract {
         require(value instanceof Map,400,"INVALID_TOOL_DOCUMENT");var doc=(Map<?,?>)value;
         if("task".equals(doc.get("operation")))return QuickToolContract.taskDraft(doc);
         require(doc.get("operation") instanceof String && QuickToolContract.LOCAL.contains(doc.get("operation")),400,"INVALID_OPERATION");
-        require(doc.keySet().equals(Set.of("title","description","operation","files")),400,"INVALID_FIELDS");
+        var keys=new java.util.HashSet<>(doc.keySet());
+        if(keys.remove("execution"))require(Map.of("mode","frontend").equals(doc.get("execution")),400,"INVALID_TOOL_EXECUTION");
+        require(keys.equals(Set.of("title","description","operation","files")),400,"INVALID_FIELDS");
         require(doc.get("title") instanceof String t && !t.isBlank() && t.length()<=80 && doc.get("description") instanceof String d && !d.isBlank() && d.length()<=1200,400,"INVALID_TEXT");
         validateFiles(doc);
         return SkillCanonicalJson.write(doc);
@@ -60,10 +64,22 @@ final class QuickToolContract {
                 400, "INVALID_TOOL_OUTPUT_MIME_TYPE");
         return (String)value;
     }
+    static Map<String,String> program(Map<?,?> doc){
+        if(!doc.containsKey("execution") || Map.of("mode","agent").equals(doc.get("execution")))return null;
+        require(!doc.containsKey("schedulePersona") && doc.get("execution") instanceof Map<?,?> config
+                && config.keySet().equals(Set.of("mode","language","entry","source")) && "program".equals(config.get("mode"))
+                && (("python".equals(config.get("language")) && "main.py".equals(config.get("entry")))
+                    || ("node".equals(config.get("language")) && "main.mjs".equals(config.get("entry"))))
+                && config.get("source") instanceof String source && !source.isBlank() && source.indexOf(0)<0
+                && source.getBytes(java.nio.charset.StandardCharsets.UTF_8).length<=32768,400,"INVALID_TOOL_EXECUTION");
+        var config=(Map<?,?>)doc.get("execution");
+        return Map.of("mode","program","language",(String)config.get("language"),"entry",(String)config.get("entry"),"source",(String)config.get("source"));
+    }
     static String taskDraft(Map<?,?> doc) {
         var keys=Set.of("title","description","operation","agentId","skillKey","inputLabel","delivery","output","priceWen","files");
         validateFiles(doc);
         var actual=new java.util.HashSet<>(doc.keySet());actual.remove("acceptanceMode");actual.remove("outputMimeType");
+        if(actual.remove("execution"))program(doc);
         if(actual.remove("schedulePersona")) {
             if(actual.remove("resultSkill"))require("message-send".equals(doc.get("resultSkill")),400,"INVALID_RESULT_SKILL");
             require(doc.get("schedulePersona") instanceof String persona && !persona.isBlank() && persona.length()<=64

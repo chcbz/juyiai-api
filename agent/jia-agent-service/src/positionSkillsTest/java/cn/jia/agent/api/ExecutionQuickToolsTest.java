@@ -40,6 +40,17 @@ class ExecutionQuickToolsTest {
             assertEquals(List.of(),bundle.get("capabilities"));
         }
     }
+    @Test void programIsClosedAndIndependentOfBrowserFiles(){
+        var doc=new HashMap<String,Object>(Map.of("operation","task","title","例","description","说明","agentId","a","skillKey","s","delivery","结果","inputLabel","输入","priceWen",1,"output","file","files",Map.of("index.html","<p>test</p>","main.js","","style.css","")));
+        assertNull(QuickToolContract.program(doc));
+        doc.put("execution",Map.of("mode","agent"));assertNull(QuickToolContract.program(doc));
+        var config=new HashMap<>(Map.of("mode","program","language","python","entry","main.py","source","print('demo')"));
+        doc.put("execution",config);assertTrue(QuickToolContract.document(doc).contains("main.py"));
+        config.put("network","true");assertThrows(PositionSkillException.class,()->QuickToolContract.document(doc));config.remove("network");
+        config.put("entry","../main.py");assertThrows(PositionSkillException.class,()->QuickToolContract.document(doc));
+        config.put("language","node");config.put("entry","main.mjs");assertEquals(config,QuickToolContract.program(doc));
+        config.put("source","界".repeat(11000));assertThrows(PositionSkillException.class,()->QuickToolContract.document(doc));
+    }
     @Test void scheduleIsAnOptionalArmoryTaskCapability(){
         var d=new HashMap<String,Object>(Map.of("operation","task","title","例","description","说明","agentId","a","skillKey","s","delivery","结果","inputLabel","输入","priceWen",0,"output","file","files",Map.of("index.html","<p>test</p>","main.js","","style.css","")));
         d.put("schedulePersona","role");d.put("outputMimeType","text/plain");

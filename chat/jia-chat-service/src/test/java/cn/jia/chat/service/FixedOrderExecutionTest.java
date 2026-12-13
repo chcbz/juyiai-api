@@ -51,7 +51,17 @@ class FixedOrderExecutionTest {
     @Test void missingOrderAuthorityCannotStart(){when(orders.requirePending(owner,"task","agent",key)).thenThrow(new IllegalStateException());assertThrows(IllegalStateException.class,()->service.start(owner,claim,conversation,sha,"text","action"));verifyNoInteractions(grants,executions);}
     @Test void passesExactRequestAndSkillToFormalExecution(){prepare();
         when(grants.resolveAndAdmit(owner,"task",2,"agent","EXECUTE_SKILL",false)).thenReturn(new AgentTaskExecutionGrantService.Admission("grant",1,2,"agent","EXECUTE_SKILL",false,List.of(),null,null));
-        when(executions.create(any(),any())).thenAnswer(call->{SkillExecutionService.Create cmd=call.getArgument(1);var s=cmd.snapshot();assertEquals("not a routing keyword",s.get("instruction"));assertEquals("action",cmd.actionEventId());assertEquals("example",((Map<?,?>)((Map<?,?>)((List<?>)s.get("skills")).getFirst()).get("skill")).get("key"));return new SkillExecutionService.Creation("exec","task","run","42","agent","QUEUED",ChatSkillSnapshotJson.sha(s));});
+        when(executions.create(any(),any())).thenAnswer(call->{SkillExecutionService.Create cmd=call.getArgument(1);var s=cmd.snapshot();assertFalse(s.containsKey("fixedProgram"));assertEquals("not a routing keyword",s.get("instruction"));assertEquals("action",cmd.actionEventId());assertEquals("example",((Map<?,?>)((Map<?,?>)((List<?>)s.get("skills")).getFirst()).get("skill")).get("key"));return new SkillExecutionService.Creation("exec","task","run","42","agent","QUEUED",ChatSkillSnapshotJson.sha(s));});
         assertEquals("exec",service.start(owner,claim,conversation,sha,"not a routing keyword","action").executionId());
+    }
+    @Test void programOnlyComesFromFrozenOrder(){
+        prepare();var base=orders.requirePending(owner,"task","agent",key);
+        var program=Map.of("mode","program","language","node","entry","main.mjs","source","process.stdout.write('x')","text","input");
+        when(orders.requirePending(owner,"task","agent",key)).thenReturn(new NativeTaskPreparation.Intent(base.schema(),base.binding(),base.output(),base.instruction(),program));
+        when(grants.resolveAndAdmit(owner,"task",2,"agent","EXECUTE_SKILL",false)).thenReturn(new AgentTaskExecutionGrantService.Admission("grant",1,2,"agent","EXECUTE_SKILL",false,List.of(),null,null));
+        when(executions.create(any(),any())).thenAnswer(call->{SkillExecutionService.Create cmd=call.getArgument(1);
+            assertEquals(program,cmd.snapshot().get("fixedProgram"));
+            return new SkillExecutionService.Creation("exec","task","run","42","agent","QUEUED",ChatSkillSnapshotJson.sha(cmd.snapshot()));});
+        assertEquals("exec",service.start(owner,claim,conversation,sha,"untrusted text","action").executionId());
     }
 }
