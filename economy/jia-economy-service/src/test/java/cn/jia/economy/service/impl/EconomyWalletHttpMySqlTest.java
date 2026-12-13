@@ -148,6 +148,32 @@ class EconomyWalletHttpMySqlTest {
     }
     private void reconfigure(EconomyCampaignProperties value) throws Exception { stopHttp(); campaigns = value; startHttp(); }
 
+    @Test void loginGrantReplaysHallClaimAndCreditsNewUserOnceAcrossSessions() throws Exception {
+        String existing = token("payer", SCOPE.tenantId(), SCOPE.clientId());
+        String original = event(existing).at("/data/grants/0/transactionId").asText();
+        reconfigure(new EconomyCampaignProperties(List.of(new EconomyCampaignProperties.Campaign(
+                "welcome", EconomyCampaignProperties.Event.USER_AUTHENTICATED, true, 20, null, null))));
+        String login = "{\"event\":\"USER_AUTHENTICATED\"}";
+        assertEquals(original, post(existing, login, true, 200).at("/data/grants/0/transactionId").asText());
+        wallet(existing, 3500, 0);
+        String newcomer = token("new-user", SCOPE.tenantId(), SCOPE.clientId());
+        assertEquals(0, event(newcomer).at("/data/grants").size());
+        post(newcomer, "{\"event\":\"USER_AUTHENTICATED\",\"amountWen\":3500}", true, 400);
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            java.util.concurrent.Callable<String> submit = () -> {
+                var grant = post(newcomer, login, true, 200).at("/data/grants/0");
+                assertEquals("20", grant.at("/amount/amountMinor").asText());
+                return grant.path("transactionId").asText();
+            };
+            var a = pool.submit(submit);
+            var b = pool.submit(submit);
+            assertFalse(a.get().isBlank());
+            assertEquals(a.get(), b.get());
+        }
+        wallet(newcomer, 20, 0);
+        assertEquals(2, count("economy_transaction"));
+    }
+
     @Test void eventGrantIsDurableOncePerCampaignAndConfigChangesNeedNoCodeChange() throws Exception {
         String token = token("payer", SCOPE.tenantId(), SCOPE.clientId());
         wallet(token, 0, 0);

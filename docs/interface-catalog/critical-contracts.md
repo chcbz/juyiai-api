@@ -689,3 +689,7 @@ Idempotency-Key: conversation-archive-<原key>
 正反例：首次同key同体并发只有一个会话/执行；同key换文件版本409；新密议带其它会话asset拒绝；PRIVATE无task也能生成/预览/显式保存；PRIVATE不得出现formal delivery；TASK无grant不能因共用内核放行；保存成功后删会话不删个人资料；历史读取无执行副作用；运行合同缺失/1—5/未知拒绝；6两种scope共用runner和恢复。
 
 此文不代表接口/DDL已实现。正式交付固定精确三端候选和DDL、必要测试及原安装恢复证据，不能把旧5诊断当新6通过。
+
+### 登录奖励（2026-12-13）
+
+已认证身份首次就绪或恢复时，公共应用层 POST `/economy/events`，协议 v1 的 data 为 `{"event":"USER_AUTHENTICATED"}`。不可指定用户、活动、金额。回执 `data.grants` 沿用原契约；未开启或不匹配为成功空数组。工作台不再单独触发。切换原活动 `beta-hall-welcome-v1` 的 event 和 amount-wen（20），保留 ID 和开关；范围是同租户、客户端内未领取者，不查注册时间，不给旧账补差。上线时须同步外置配置。任务工具提交前等同一身份的发放请求结束，失败不视作到账，最终扣费仍由服务端裁定。

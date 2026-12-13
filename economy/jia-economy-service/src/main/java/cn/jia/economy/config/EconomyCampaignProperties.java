@@ -9,7 +9,7 @@ import java.util.List;
 /** Configuration-only grant campaigns; no registration-date eligibility or client-supplied amounts. */
 @ConfigurationProperties(prefix = "economy.campaigns")
 public record EconomyCampaignProperties(List<Campaign> grants) {
-    public enum Event { HALL_ENTERED }
+    public enum Event { HALL_ENTERED, USER_AUTHENTICATED }
 
     public EconomyCampaignProperties {
         grants = grants == null ? List.of() : List.copyOf(grants);
