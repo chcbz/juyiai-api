@@ -1214,5 +1214,6 @@ tasks.named('compileTestJava') {
 }
 // Exercise package-independent descriptors together with private native capability selection.
 tasks.named('compilePositionSkillsTestJava', JavaCompile) {
+    source file('src/skillManagementContract/java/cn/jia/agent/skill/SkillManagementMySqlFixture.java')
     source file('src/test/java/cn/jia/agent/skill/InstalledSkillDescriptorServiceTest.java')
 }

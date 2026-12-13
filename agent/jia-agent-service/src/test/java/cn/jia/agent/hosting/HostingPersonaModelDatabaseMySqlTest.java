@@ -91,7 +91,7 @@ class HostingPersonaModelDatabaseMySqlTest {
     @Test void danglingAndCrossScopePointersAreRejectedWithoutCheckConstraints() {
         seed();
         assertThrows(org.springframework.dao.DataAccessException.class, () -> db.jdbc().update(
-                "INSERT INTO agent_persona_model VALUES('other','fixture-client','hero','gpt-6-astra')"));
+                "INSERT INTO agent_persona_model(tenant_id,client_id,persona_code,model_id) VALUES('other','fixture-client','hero','gpt-6-astra')"));
         assertThrows(org.springframework.dao.DataAccessException.class, () -> db.jdbc().update(
                 "UPDATE economy_hosting_model_plan SET plan_version=999999999"));
         assertEquals(0, db.jdbc().queryForObject("SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_schema=DATABASE() AND table_name IN ('agent_persona_model','economy_hosting_model_plan') AND constraint_type='CHECK'", Integer.class));

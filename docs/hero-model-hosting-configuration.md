@@ -40,4 +40,4 @@
 
 ## 在线切换前置（非自动执行）
 
-在原建表之后，已有库和新库均须一次性执行 `db/agent-persona-model-revision.sql`、`db/agent-runtime-model-sync.sql`。第一份用不可见列兼容既有四列插入，触发器只在 model_id 变化时递增；对既有主体只能 UPDATE，不删除重插或 REPLACE。第二份记录会话回执。先检查目标库支持不可见列、备份并核验现有绑定；迁移后验证回滚事务和跨租户隔离，再滚动升级。应用回滚保留新增字段及触发器。日常改绑沿用原授权 CAS 和生效套餐，直接批量 UPDATE 通过心跳补同步，不触碰存量租约或价格。协议见 interface-standard.md「可选模型同步」。
+在原建表之后，已有库和新库均须一次性执行 `db/agent-persona-model-revision.sql`、`db/agent-runtime-model-sync.sql`。第一份新增可见版本列，写入需显式列名以兼容 MySQL 8.0.21，触发器只在 model_id 变化时递增；对既有主体只能 UPDATE，不删除重插或 REPLACE。第二份记录会话回执。先检查所有写入均指定列名、备份并核验现有绑定；迁移后验证回滚事务和跨租户隔离，再滚动升级。应用回滚保留新增字段及触发器。日常改绑沿用原授权 CAS 和生效套餐，直接批量 UPDATE 通过心跳补同步，不触碰存量租约或价格。协议见 interface-standard.md「可选模型同步」。
