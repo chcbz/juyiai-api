@@ -9,6 +9,9 @@ import java.util.List;
 public interface AgentPersonaBindingDao extends IBaseDao<AgentPersonaBindingEntity> {
     AgentPersonaBindingEntity findByIdForUpdate(long id);
 
+    /** Periodic presence refresh only. Null for absent or busy rows; never infer unbinding. */
+    AgentPersonaBindingEntity tryLockForPresenceRefresh(long id);
+
     AgentPersonaBindingEntity findActiveByClientAndPersona(String clientId, String personaCode);
 
     AgentPersonaBindingEntity findExactActiveByScopeAndPersona(

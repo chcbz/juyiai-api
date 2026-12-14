@@ -65,6 +65,7 @@ class AgentStatusMonitorTest extends BaseMockTest {
         AgentRuntimeEntity current = runtime(
                 "agent-wuyong", 2L, AgentConstants.STATUS_ONLINE, "[\"current\"]");
         current.setLastSeenAt(1L);
+        when(bindingDao.findByIdForUpdate(current.getBindingId())).thenReturn(binding(current));
         stubActiveLocks(current);
 
         when(agentRuntimeDao.findHeartbeatTimedOut(anyLong()))
@@ -91,6 +92,7 @@ class AgentStatusMonitorTest extends BaseMockTest {
                 "agent-wuyong", 7L, AgentConstants.STATUS_BUSY, "[\"fresh-skill\"]");
         current.setLastSeenAt(1L);
         current.setCurrentTaskId("task-current");
+        when(bindingDao.findByIdForUpdate(current.getBindingId())).thenReturn(binding(current));
         stubActiveLocks(current);
 
         when(eventPublisherProvider.getIfAvailable()).thenReturn(eventPublisher);
@@ -155,6 +157,7 @@ class AgentStatusMonitorTest extends BaseMockTest {
         AgentRuntimeEntity current = runtime(
                 "agent-connected", 3L, AgentConstants.STATUS_ONLINE, "[\"fresh\"]");
         current.setLastSeenAt(1L);
+        when(bindingDao.tryLockForPresenceRefresh(current.getBindingId())).thenReturn(binding(current));
         stubActiveLocks(current);
 
         when(eventPublisherProvider.getIfAvailable()).thenReturn(eventPublisher);
@@ -178,6 +181,7 @@ class AgentStatusMonitorTest extends BaseMockTest {
         AgentRuntimeEntity current = runtime(
                 "agent-monotonic", 13L, AgentConstants.STATUS_ONLINE, "[\"fresh\"]");
         current.setLastSeenAt(futureLastSeenAt);
+        when(bindingDao.tryLockForPresenceRefresh(current.getBindingId())).thenReturn(binding(current));
         stubActiveLocks(current);
 
         when(eventPublisherProvider.getIfAvailable()).thenReturn(eventPublisher);
@@ -204,6 +208,7 @@ class AgentStatusMonitorTest extends BaseMockTest {
                 transitioned, AgentConstants.IDENTITY_STATUS_ACTIVE);
         AgentIdentityRegistryEntity suspendedIdentity = identity(
                 transitioned, AgentConstants.IDENTITY_STATUS_SUSPENDED);
+        when(bindingDao.tryLockForPresenceRefresh(14L)).thenReturn(activeBinding);
         when(bindingDao.findByIdForUpdate(14L)).thenReturn(activeBinding, activeBinding);
         when(identityRegistryDao.findExactByBindingInScopeForUpdate(
                 "0", "fixture-client_id-1", "juyiting", 14L))
@@ -238,6 +243,7 @@ class AgentStatusMonitorTest extends BaseMockTest {
         AgentPersonaBindingEntity activeBinding = binding(transitioned);
         AgentIdentityRegistryEntity activeIdentity = identity(
                 transitioned, AgentConstants.IDENTITY_STATUS_ACTIVE);
+        when(bindingDao.tryLockForPresenceRefresh(15L)).thenReturn(activeBinding);
         when(bindingDao.findByIdForUpdate(15L)).thenReturn(activeBinding);
         when(identityRegistryDao.findExactByBindingInScopeForUpdate(
                 "0", "fixture-client_id-1", "juyiting", 15L)).thenReturn(activeIdentity);
@@ -264,6 +270,8 @@ class AgentStatusMonitorTest extends BaseMockTest {
                 "agent-idle", 4L, AgentConstants.STATUS_OFFLINE, "[\"stale-idle\"]");
         AgentRuntimeEntity idleCurrent = runtime(
                 "agent-idle", 4L, AgentConstants.STATUS_OFFLINE, "[\"fresh-idle\"]");
+        when(bindingDao.tryLockForPresenceRefresh(idleCurrent.getBindingId())).thenReturn(binding(idleCurrent));
+        when(bindingDao.findByIdForUpdate(idleCurrent.getBindingId())).thenReturn(binding(idleCurrent));
         stubActiveLocks(idleCurrent);
 
         AgentRuntimeEntity busyCandidate = runtime(
@@ -272,6 +280,8 @@ class AgentStatusMonitorTest extends BaseMockTest {
                 "agent-busy", 5L, AgentConstants.STATUS_ONLINE, "[\"fresh-busy\"]");
         busyCurrent.setCurrentTaskId("task-001");
         busyCurrent.setCurrentTaskTitle("处理悬赏");
+        when(bindingDao.tryLockForPresenceRefresh(busyCurrent.getBindingId())).thenReturn(binding(busyCurrent));
+        when(bindingDao.findByIdForUpdate(busyCurrent.getBindingId())).thenReturn(binding(busyCurrent));
         stubActiveLocks(busyCurrent);
 
         AgentRuntimeEntity disconnected = runtime(
@@ -298,7 +308,6 @@ class AgentStatusMonitorTest extends BaseMockTest {
     }
 
     private void stubActiveLocks(AgentRuntimeEntity current) {
-        when(bindingDao.findByIdForUpdate(current.getBindingId())).thenReturn(binding(current));
         when(identityRegistryDao.findExactByBindingInScopeForUpdate(
                 "0", current.getClientId(), current.getOwnerJiacn(),
                 current.getBindingId()))

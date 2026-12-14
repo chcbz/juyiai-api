@@ -20,6 +20,11 @@ public class AgentPersonaBindingDaoImpl extends BaseDaoImpl<AgentPersonaBindingM
     }
 
     @Override
+    public AgentPersonaBindingEntity tryLockForPresenceRefresh(long id) {
+        return baseMapper.tryLockForPresenceRefresh(id);
+    }
+
+    @Override
     public AgentPersonaBindingEntity findActiveByClientAndPersona(String clientId, String personaCode) {
         return baseMapper.selectOne(activeWrapper(clientId)
                 .eq(AgentPersonaBindingEntity::getPersonaCode, personaCode)

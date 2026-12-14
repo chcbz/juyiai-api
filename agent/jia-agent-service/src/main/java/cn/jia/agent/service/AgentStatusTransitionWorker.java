@@ -35,7 +35,7 @@ public class AgentStatusTransitionWorker {
 
     @Transactional(propagation = Propagation.REQUIRES_NEW, rollbackFor = Exception.class)
     public Transition refreshConnected(AgentRuntimeEntity candidate, long observedAt) {
-        AgentRuntimeEntity current = lockCurrentRuntime(candidate);
+        AgentRuntimeEntity current = lockCurrentRuntime(candidate, true);
         if (current == null || !isCurrentlyConnected(current.getAgentId())) {
             return null;
         }
@@ -54,7 +54,7 @@ public class AgentStatusTransitionWorker {
 
     @Transactional(propagation = Propagation.REQUIRES_NEW, rollbackFor = Exception.class)
     public Transition markHeartbeatTimedOutOffline(AgentRuntimeEntity candidate, long cutoffTime) {
-        AgentRuntimeEntity current = lockCurrentRuntime(candidate);
+        AgentRuntimeEntity current = lockCurrentRuntime(candidate, false);
         if (current == null || isCurrentlyConnected(current.getAgentId())) {
             return null;
         }
@@ -83,7 +83,7 @@ public class AgentStatusTransitionWorker {
         }
         AgentRuntimeEntity current = lockCurrentRuntime(
                 transition.agentId(), transition.clientId(), transition.ownerJiacn(),
-                transition.bindingId());
+                transition.bindingId(), false);
         if (current == null
                 || !Objects.equals(current.getId(), transition.runtimeId())
                 || !Objects.equals(current.getStatus(), transition.status())
@@ -96,25 +96,29 @@ public class AgentStatusTransitionWorker {
         return current;
     }
 
-    private AgentRuntimeEntity lockCurrentRuntime(AgentRuntimeEntity candidate) {
+    private AgentRuntimeEntity lockCurrentRuntime(AgentRuntimeEntity candidate, boolean periodicRefresh) {
         if (!hasExactScope(candidate) || candidate.getBindingId() == null
                 || candidate.getBindingId() <= 0
                 || AgentConstants.BUILTIN_SONGJIANG_AGENT_ID.equals(candidate.getAgentId())) {
             return null;
         }
         return lockCurrentRuntime(candidate.getAgentId(), candidate.getClientId(),
-                candidate.getOwnerJiacn(), candidate.getBindingId());
+                candidate.getOwnerJiacn(), candidate.getBindingId(), periodicRefresh);
     }
 
     private AgentRuntimeEntity lockCurrentRuntime(
-            String agentId, String clientId, String ownerJiacn, long bindingId) {
+            String agentId, String clientId, String ownerJiacn, long bindingId, boolean periodicRefresh) {
         if (!hasExactText(agentId) || !hasExactText(clientId) || !hasExactText(ownerJiacn)
                 || bindingId <= 0
                 || AgentConstants.BUILTIN_SONGJIANG_AGENT_ID.equals(agentId)) {
             return null;
         }
 
-        AgentPersonaBindingEntity binding = bindingDao.findByIdForUpdate(bindingId);
+        // Do not queue an exclusive monitor lock behind an order's shared lock:
+        // that order may need to upgrade to exclusive before it can commit.
+        // Only the recurring connected sweep can defer to the next tick.
+        AgentPersonaBindingEntity binding = periodicRefresh
+                ? bindingDao.tryLockForPresenceRefresh(bindingId) : bindingDao.findByIdForUpdate(bindingId);
         if (!isActiveBinding(binding, ownerJiacn, clientId, bindingId)) {
             return null;
         }

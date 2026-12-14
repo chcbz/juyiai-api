@@ -12,6 +12,9 @@ public interface AgentPersonaBindingMapper extends BaseMapper<AgentPersonaBindin
     @Select("SELECT * FROM agent_persona_binding WHERE id = #{id} FOR UPDATE")
     AgentPersonaBindingEntity selectByIdForUpdate(@Param("id") long id);
 
+    @Select("SELECT * FROM agent_persona_binding WHERE id = #{id} FOR UPDATE SKIP LOCKED")
+    AgentPersonaBindingEntity tryLockForPresenceRefresh(@Param("id") long id);
+
     @Select("""
             SELECT *
             FROM agent_persona_binding

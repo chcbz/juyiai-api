@@ -29,7 +29,7 @@ import static org.mockito.Mockito.*;
  * DAO adapters use minimal locking SQL, without touching the production database. */
 class SkillManagementRuntimeMonitorLockOrderTest extends SkillManagementMySqlFixture {
     @Test
-    void fencedCallbackCanRelockBindingWhileMonitorWaitsWithoutReversingLockOrder() throws Exception {
+    void fencedCallbackCanRelockBindingWhilePeriodicRefreshYieldsAndRecovers() throws Exception {
         String database = "cyf_lock_" + java.util.UUID.randomUUID().toString().replace("-", "");
         admin.execute("CREATE DATABASE `" + database + "`");
         var source = source(database);
@@ -68,13 +68,19 @@ class SkillManagementRuntimeMonitorLockOrderTest extends SkillManagementMySqlFix
         var requestHasBinding = new AtomicBoolean();
         var runtimeLocked = new CountDownLatch(1);
         var monitorAttemptedBinding = new CountDownLatch(1);
-        var monitorThread = new ThreadLocal<Boolean>();
+        String refreshSql = cn.jia.agent.mapper.AgentPersonaBindingMapper.class
+                .getMethod("tryLockForPresenceRefresh", long.class)
+                .getAnnotation(org.apache.ibatis.annotations.Select.class).value()[0]
+                .replace("agent_persona_binding", "binding_row").replace("#{id}", "?");
+        when(bindingDao.tryLockForPresenceRefresh(1L)).thenAnswer(call -> {
+            var locked = jdbc.queryForList(refreshSql, 1L);
+            monitorAttemptedBinding.countDown();
+            return locked.isEmpty() ? null : binding;
+        });
         when(bindingDao.selectById(1L)).thenReturn(binding);
         when(bindingDao.findByIdForUpdate(1L)).thenAnswer(call -> {
-            boolean monitor = Boolean.TRUE.equals(monitorThread.get());
-            if (monitor) monitorAttemptedBinding.countDown();
             jdbc.queryForObject("SELECT id FROM binding_row WHERE id=1 FOR UPDATE", Long.class);
-            if (!monitor) requestHasBinding.set(true);
+            requestHasBinding.set(true);
             return binding;
         });
         when(registry.findExactByCanonicalInScope("0", "client", "owner", agent)).thenReturn(identity);
@@ -120,12 +126,19 @@ class SkillManagementRuntimeMonitorLockOrderTest extends SkillManagementMySqlFix
             })));
             var scan = threads.submit(() -> {
                 assertTrue(runtimeLocked.await(5, TimeUnit.SECONDS));
-                monitorThread.set(true);
-                try { return tx.execute(status -> monitor.refreshConnected(row, 2L)); }
-                finally { monitorThread.remove(); }
+                return tx.execute(status -> monitor.refreshConnected(row, 2L));
             });
             assertEquals("committed", request.get(10, TimeUnit.SECONDS));
-            assertNotNull(scan.get(10, TimeUnit.SECONDS));
+            assertNull(scan.get(10, TimeUnit.SECONDS));
+            // Reproduce the shared -> exclusive upgrade seen in order transactions.
+            tx.executeWithoutResult(status -> {
+                jdbc.queryForObject("SELECT id FROM binding_row WHERE id=1 FOR SHARE", Long.class);
+                var refresh = threads.submit(() -> tx.execute(other -> monitor.refreshConnected(row, 3L)));
+                assertNull(assertDoesNotThrow(() -> refresh.get(5, TimeUnit.SECONDS)));
+                jdbc.queryForObject("SELECT id FROM binding_row WHERE id=1 FOR UPDATE", Long.class);
+            });
+            verify(runtimes, never()).updateById(any(AgentRuntimeEntity.class));
+            assertNotNull(tx.execute(status -> monitor.refreshConnected(row, 4L)));
             assertEquals(1L, jdbc.queryForObject("SELECT value_num FROM runtime_row WHERE id=1", Long.class));
         } finally {
             threads.shutdownNow();
