@@ -197,15 +197,15 @@ AMQP/WS同一wire重复限制128KiB无独立依据，改为与transport真实MED
 
 示例见 Web 兵工坊模板 international-brief.json。以真实可公开承办的联网检索好汉和技能创建事项工具草稿，应用模板并发布。检索要求及微信提示在三文件工具文档内，不配置工具编号、版本或角色白名单。
 
-兵工坊事项可声明 `resultSkill:"message-send"`，写入发布摘要。仅此声明要求 SDK 与 fields 增加 `parameters:{channel:"EMAIL",account:"user@example.org"}`，仅允许 EMAIL/SMS/WECHAT 和一个格式有效的账号。宿主显式确认，未声明却附参数、未知技能、参数缺失均拒绝，避免越权外发。创建订单冻结动作、账号、本人好汉与期限（次日同一时刻和结束日截止取早），不从检索内容推导。已存在的自动订单表先应用 `agent-quick-tool-order-result-action-upgrade.sql`，历史行 NULL 不发送；新建用更新后 v1。`ToolOrderAutoAcceptance` 在原始首轮唯一成果提交后、提交验收前执行订单声明的技能，核对身份、任务、成果与摘要；受理后才继续，失败或不明不自动验收。无声明不调用。定向覆盖 FixedOrderExecutionTest、ToolScheduleTest、MessageSendSkillTest。
+兵工坊事项可声明 `resultSkill:"message-send"`，写入发布摘要。仅此声明要求 SDK 与 fields 增加 `parameters:{channel:"EMAIL",account:"user@example.org"}`，仅允许 EMAIL/WECHAT 和一个格式有效的账号。宿主显式确认，未声明却附参数、未知技能、参数缺失均拒绝，避免越权外发。创建订单冻结动作、账号、本人好汉与期限（次日同一时刻和结束日截止取早），不从检索内容推导。已存在的自动订单表先应用 `agent-quick-tool-order-result-action-upgrade.sql`，历史行 NULL 不发送；新建用更新后 v1。`ToolOrderAutoAcceptance` 在原始首轮唯一成果提交后、提交验收前执行订单声明的技能，核对身份、任务、成果与摘要；受理后才继续，失败或不明不自动验收。无声明不调用。定向覆盖 FixedOrderExecutionTest、ToolScheduleTest、MessageSendSkillTest。
 
-### 消息发送技能 message-send 1.0.0（替代订阅专属 HTTP 投递）
+### 消息发送技能 message-send 2.0.0（2026-12-14 开发候选）
 
-采用现有执行租约与业务 socket。技能脚本 POST `/message-send/commit`，完整本机请求 `{"payload":{"channel":"EMAIL","recipient":"home","title":"报告","content":"已完成"}}`；查询本次执行 POST `/message-send/receipt`，请求体必须与原提交一致（校验原摘要）。Runtime 添加原有 fence、snapshotSha256 与 Q，并发往 `/internal/agent/executions/{e}/runs/{r}/business/message-send/{verb}`。R.data 示例 `{"operation":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","status":"ACCEPTED"}`。脚本不得提交凭据、账号、任意 URL 或身份。要求本人执行、当前已选且获业务 API 权限的在岗技能。有发送要求的事项调用同一个服务端技能动作，不发起额外模型轮次；用订阅好汉的当前受管 INSTRUCTION 安装、原授权账号和首轮成果，不将接收账号交给检索好汉。
+只允许 EMAIL/WECHAT。移除旧 SMTP、短信和微信 HTTP 发送器，不改变其他短信业务。先应用 `agent-message-send-v1.sql`（已有不重跑）及 `agent-message-runtime-v2.sql`，升级技能并重新验证授权、完成宿主配置后才开启 `jia.agent.native-message.enabled=true`。关闭前先停止新提交并排空或清理待发正文。不可仅根据用户填写建立授权。
 
-显式应用 `agent-message-send-v1.sql`。只有可信验证方可授予 agent_message_grant，绑定租户、客户端、本人、好汉、安装 ID、包 SHA、渠道、别名、真实单账号、验证时间、失效时间、正的最小间隔（毫秒）；执行和定时用途分别授权，默认均禁用。无收件授权不投递，填写账号不等于验证。安装更新须重新授权。一次执行只允许一个意图；定时每期一个。先提交限流与去重凭据，再调用渠道；仅记摘要、授权引用与结果。SENDING/UNKNOWN 不重投，ACCEPTED 只表示受理。脚本回执查询限本次活跃执行。
+密议的原生工具只接收收件别名、标题、纯文本；沿原执行租约、选择及快照 `business/message-send/commit|receipt`。定时事项只由本人已安装技能处理原始成果，承办方不接触收件信息。先核实名下安装、用途授权、限流、原操作和请求摘要；在同一事务暂存待发标题/正文（密议60秒、定时180秒或更早到期）。不在日志和模型响应暴露真实地址及领取凭据。
 
-`jia.message.smtp.{host,from,username,password}` 复用邮件客户端，要求 STARTTLS 与证书主机名校验，UTF-8 纯文本。`sms.provider.type=aliyun`、已有 `sms.aliyun` 凭据及 `jia.message.sms.{template,signature}`，需获批模板使用 title/content 变量，超限不拆分、不改发其他渠道。`jia.message.wechat.{endpoint,token}` 只允许受信任的个人微信好友连接器；HTTPS POST Bearer、Idempotency-Key 为操作摘要，JSON 字段 account/title/content/requireFriend=true/expiresAt（毫秒）。必须按键去重、验证好友和期限，202 才算受理。公众号不是个人微信。不配置、未验证或未安装不得假报送达。定向用例 MessageSendSkillTest、ToolScheduleTest、OutboundMessageTransportTest、SmsExternalEmailClientTest 和 Runtime message-send-socket.test.mjs。
+Runtime 通过标准 v1 POST `/internal/agent/executions/messages/take`（installationId、packageSha256、operation；null 仅指定时）在当前会话锁内核对宿主、授权、渠道、收件人和成果摘要；返回 [] 或一份 `{operation,channel,account,title,content,expiresAt,claim}`，同时清空正文，绝不再次领取。`/internal/agent/executions/messages/finish` 携带 operation、claim、status，当前设备会话及领取凭据一致才从 SENDING 变更一次。每30秒清理过期待领正文；已领取超时 UNKNOWN，未领取 EXPIRED。不重发，只有 ACCEPTED 才可继续自动验收，不代表已读。测试 MessageSendSkillTest、ToolScheduleTest、FixedOrderExecutionTest、native-message.test.mjs。
 
 ### 兵工坊待完善草稿（2026-12-14，需先应用 agent-quick-tool-idea-v1.sql）
 沿 `interface-standard.md` 1.4 和本人 JWT 范围。`POST /agent/my-tools/ideas` 发送 `Idempotency-Key`（16–128 位字母数字、连字符或下划线，Web UUID）与 `{"protocolVersion":1,"requestId":"idea","data":{"title":"分账","description":""}}`。标题去首尾空白后 1–80，简介可省略或空、最长 1200；选填 template 为无承办 ID、技能及 execution 的事项模板，仅作素材。成功 data 与本人列表单项一致：`{"code":"t_aaaaaaaaaaaaaaaaaaaaaa","title":"分账","description":"","operation":"idea","published":false,"listed":false,"changed":false}`。同身份同键重试仅返回未变更的原草稿，异参、已变更或删除返回 409，事务内保留摘要与随机码，避免复活已删除工具。

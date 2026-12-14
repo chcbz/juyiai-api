@@ -80,7 +80,7 @@ class ToolScheduleTest {
         var today=new Fields("x","DAILY","2026-12-12",null);
         assertEquals(now,ToolSchedules.validate(today,now-1));
         assertThrows(PositionSkillException.class,()->ToolSchedules.validate(today,now));
-        assertThrows(PositionSkillException.class,()->ToolResultActions.validate("message-send",Map.of("channel","SMS","account","email")));
+        assertThrows(PositionSkillException.class,()->ToolResultActions.validate("message-send",Map.of("channel","SMS","account","13800000000")));
     }
     @Test void otherOwnerOrStaleRevisionCannotCancel() {
         when(rows.lockReminder(owner,1)).thenReturn(null);
@@ -200,7 +200,7 @@ class ToolScheduleTest {
         when(exec.openConversationOutput(own,"exec","run","output")).thenReturn(
                 new PersonalWorkspaceExecutionService.ConversationDownload("exec","output","news.txt","text/plain",artifact.sha(),bytes.length,new java.io.ByteArrayInputStream(bytes)),
                 new PersonalWorkspaceExecutionService.ConversationDownload("exec","output","news.txt","text/plain",artifact.sha(),bytes.length,new java.io.ByteArrayInputStream(new byte[bytes.length])));
-        when(skill.dispatch(any())).thenReturn(new cn.jia.agent.messaging.MessageSendSkill.Result("op","ACCEPTED"));
+        when(skill.taskResult(any(),any(),any(),anyLong())).thenReturn(new cn.jia.agent.messaging.MessageSendSkill.Result("op","ACCEPTED"));
         assertTrue(reader.execute(own,"order",action,artifact));
         assertFalse(reader.execute(own,"order",action,artifact));
         verify(skill).taskResult(eq(new cn.jia.agent.service.SkillCapabilityLookup.Scope("t","c","me","a")),eq("order"),

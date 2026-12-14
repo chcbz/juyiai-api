@@ -52,9 +52,9 @@ public class ToolResultActions implements TaskResultActionService {
             var scope=new SkillCapabilityLookup.Scope(owner.tenantId(),owner.clientId(),owner.ownerJiacn(),action.agent());
             var msg=new MessageSendSkill.Message(args.get("channel"),args.get("account"),action.title(),content);
             var ticket=messages.taskResult(scope,order,msg,action.deadline());
-            var status=messages.dispatch(ticket).status();
+            var status=ticket.status();
             // A concurrent worker must not close the order while the original claim is in flight.
-            if("SENDING".equals(status))throw new IllegalStateException("RESULT_ACTION_IN_PROGRESS");
+            if("QUEUED".equals(status) || "SENDING".equals(status))throw new TaskResultActionService.Pending();
             return "ACCEPTED".equals(status);
         } catch(PositionSkillException denied) {
             if(denied.status()>=500)throw denied;

@@ -36,6 +36,6 @@ public final class ExecutionMessageSendController extends RunningExecutionEndpoi
             var selection=new MessageSendSkill.Selection(grant.installation(),grant.host(),(String)sk.get("installationId"),(String)sk.get("packageSha256"));
             return skill.execution(new Scope(a.tenantId(),a.clientId(),a.ownerJiacn(),a.agentId()),e,selection,c.input().payload(),"receipt".equals(verb));
         });
-        return ok(skill.dispatch(ticket));
+        return ok(ticket);
     }
 }

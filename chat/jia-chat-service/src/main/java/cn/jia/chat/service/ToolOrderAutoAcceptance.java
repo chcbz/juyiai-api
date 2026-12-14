@@ -77,7 +77,7 @@ public class ToolOrderAutoAcceptance {
     void review(List<Order> orders,long now){
         for(var o:orders){
             if(db.update("UPDATE agent_quick_tool_order SET next_review_at=? WHERE operation_sha=? AND acceptance_status='pending' AND next_review_at<=?",now+5000,o.key,now)!=1)continue;
-            try{process(o);}catch(RuntimeException e){LOG.warn("Tool acceptance retry task={} cause={}",o.task,e.getClass().getSimpleName());db.update("UPDATE agent_quick_tool_order SET next_review_at=?,review_attempts=review_attempts+1,acceptance_status=IF(review_attempts>=20,'failed','pending') WHERE operation_sha=? AND acceptance_status='pending'",now+15000,o.key);changed(o);}
+            try{process(o);}catch(TaskResultActionService.Pending waiting){continue;}catch(RuntimeException e){LOG.warn("Tool acceptance retry task={} cause={}",o.task,e.getClass().getSimpleName());db.update("UPDATE agent_quick_tool_order SET next_review_at=?,review_attempts=review_attempts+1,acceptance_status=IF(review_attempts>=20,'failed','pending') WHERE operation_sha=? AND acceptance_status='pending'",now+15000,o.key);changed(o);}
         }
     }
     boolean executeResult(Order o,Source s){
