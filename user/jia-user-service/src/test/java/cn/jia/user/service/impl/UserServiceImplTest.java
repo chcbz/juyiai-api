@@ -2,10 +2,6 @@ package cn.jia.user.service.impl;
 
 import cn.jia.core.exception.EsRuntimeException;
 import cn.jia.core.util.PasswordUtil;
-import cn.jia.isp.entity.LdapUser;
-import cn.jia.isp.entity.LdapUserGroup;
-import cn.jia.isp.service.LdapUserGroupService;
-import cn.jia.isp.service.LdapUserService;
 import cn.jia.test.BaseMockTest;
 import cn.jia.point.service.PointAccountService;
 import cn.jia.user.common.UserErrorConstants;
@@ -39,9 +35,7 @@ class UserServiceImplTest extends BaseMockTest {
     @Mock
     UserGroupRelDao userGroupRelDao;
     @Mock
-    LdapUserService ldapUserService;
-    @Mock
-    LdapUserGroupService ldapUserGroupService;
+    UserDirectoryMirror directoryMirror;
     @Mock
     UserInfoDao userInfoDao;
     @Mock
@@ -82,8 +76,6 @@ class UserServiceImplTest extends BaseMockTest {
 
     @Test
     void testCreate() {
-        when(ldapUserService.create(any())).thenReturn(new LdapUser("uid"));
-        when(ldapUserService.search(any())).thenReturn(Collections.emptyList());
         when(userInfoDao.insert(any())).thenReturn(1);
         when(userInfoDao.searchByExample(any())).thenReturn(Collections.emptyList());
         when(userRoleRelDao.insert(any())).thenReturn(1);
@@ -226,9 +218,6 @@ class UserServiceImplTest extends BaseMockTest {
 
     @Test
     void testSync() {
-        when(ldapUserService.create(any())).thenReturn(new LdapUser("uid"));
-        when(ldapUserService.search(any())).thenReturn(Collections.emptyList());
-        when(ldapUserGroupService.findByClientId(any())).thenReturn(new LdapUserGroup());
         when(userInfoDao.insert(any())).thenReturn(1);
         when(userInfoDao.searchByExample(any())).thenReturn(Collections.emptyList());
         when(userRoleRelDao.insert(any())).thenReturn(1);
@@ -363,7 +352,6 @@ class UserServiceImplTest extends BaseMockTest {
                 .setSubscribe("vote");
         when(userInfoDao.searchByExample(any())).thenReturn(List.of(existing));
         when(userInfoDao.updateById(any())).thenReturn(1);
-        when(ldapUserService.findByUid("existing-jiacn")).thenReturn(null);
 
         UserEntity requested = new UserEntity()
                 .setJiacn("incoming-jiacn")
@@ -380,19 +368,16 @@ class UserServiceImplTest extends BaseMockTest {
     }
 
     @Test
-    void externalIdentityUpsertWithoutNicknamePreservesMysqlAndLdapValues() {
+    void externalIdentityUpsertWithoutNicknamePreservesMysqlAndQueuesOnlyIdentity() {
         UserEntity existing = new UserEntity()
                 .setId(1L)
                 .setJiacn("existing-jiacn")
                 .setUsername("existing-user")
+                .setGithubid("42")
                 .setNickname("数据库好昵称")
                 .setSubscribe("vote");
-        LdapUser ldapUser = new LdapUser("existing-jiacn");
-        ldapUser.setNickname("LDAP好昵称");
         when(userInfoDao.searchByExample(any())).thenReturn(List.of(existing));
         when(userInfoDao.updateById(any())).thenReturn(1);
-        when(ldapUserService.findByUid("existing-jiacn")).thenReturn(ldapUser);
-        when(ldapUserService.modifyLdapUser(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
         UserEntity requested = new UserEntity()
                 .setGithubid("42")
@@ -404,9 +389,32 @@ class UserServiceImplTest extends BaseMockTest {
         verify(userInfoDao).updateById(mysqlPatch.capture());
         Assertions.assertNull(mysqlPatch.getValue().getNickname());
 
-        ArgumentCaptor<LdapUser> ldapPatch = ArgumentCaptor.forClass(LdapUser.class);
-        verify(ldapUserService).modifyLdapUser(ldapPatch.capture());
-        Assertions.assertEquals("LDAP好昵称", ldapPatch.getValue().getNickname());
+        verify(directoryMirror).afterCommit(1L, "existing-jiacn", null);
+    }
+
+    @Test
+    void firstWechatLoginUsesMysqlIdentityNotSuppliedUid() {
+        when(userInfoDao.insert(any())).thenAnswer(call -> {
+            call.<UserEntity>getArgument(0).setId(25L);
+            return 1;
+        });
+        when(userRoleRelDao.insert(any())).thenReturn(1);
+        var user = userServiceImpl.upsert(new UserEntity().setOpenid("wx").setJiacn("untrusted"));
+        Assertions.assertTrue(user.getJiacn().matches("[a-f0-9]{32}"));
+        verify(businessMembership).ensure(eq(25L), nullable(String.class));
+        verify(directoryMirror).afterCommit(eq(25L), eq(user.getJiacn()), nullable(String.class));
+    }
+
+    @Test
+    void ambiguousBindingAndFailedMysqlUpdateCannotStartMirror() {
+        var existing = new UserEntity().setId(7L).setJiacn("stored").setOpenid("wx");
+        when(userInfoDao.searchByExample(any())).thenReturn(List.of(existing, new UserEntity()))
+                .thenReturn(List.of(existing));
+        assertThrows(EsRuntimeException.class, () -> userServiceImpl.upsert(new UserEntity().setOpenid("wx")));
+        assertThrows(EsRuntimeException.class, () -> userServiceImpl.upsert(new UserEntity().setOpenid("WX")));
+        verify(userInfoDao, never()).updateById(any());
+        assertThrows(IllegalStateException.class, () -> userServiceImpl.upsert(new UserEntity().setOpenid("wx")));
+        verifyNoInteractions(directoryMirror, businessMembership);
     }
 
     @Test

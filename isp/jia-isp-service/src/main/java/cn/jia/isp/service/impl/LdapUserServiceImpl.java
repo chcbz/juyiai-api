@@ -23,6 +23,15 @@ public class LdapUserServiceImpl implements LdapUserService {
     private LdapTemplate ldapTemplate;
 
     @Override
+    public void createMirror(LdapUser user) {
+        if (user.getUid() == null || !user.getUid().matches("[0-9a-f]{32}") || user.getUserPassword() != null) {
+            throw new IllegalArgumentException("Invalid directory projection");
+        }
+        user.setUid(user.getUid()); // Derive the DN from the persisted UID.
+        ldapTemplate.create(user);
+    }
+
+    @Override
     public LdapUser create(LdapUser user) {
         user.setUid(DataUtil.getUuid());
         ldapTemplate.create(user);

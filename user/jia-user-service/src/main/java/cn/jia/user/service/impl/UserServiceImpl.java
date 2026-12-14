@@ -4,16 +4,12 @@ import cn.jia.core.context.EsContextHolder;
 import cn.jia.core.exception.EsRuntimeException;
 import cn.jia.point.service.PointAccountService;
 import cn.jia.core.service.BaseServiceImpl;
-import cn.jia.core.util.ImgUtil;
+import cn.jia.core.util.DataUtil;
 import cn.jia.core.util.PasswordUtil;
 import cn.jia.core.util.StringUtil;
 import cn.jia.isp.entity.IspFileEntity;
-import cn.jia.isp.entity.LdapUser;
-import cn.jia.isp.entity.LdapUserGroup;
 import cn.jia.isp.enums.IspFileTypeEnum;
 import cn.jia.isp.service.FileService;
-import cn.jia.isp.service.LdapUserGroupService;
-import cn.jia.isp.service.LdapUserService;
 import cn.jia.user.common.UserConstants;
 import cn.jia.user.common.UserErrorConstants;
 import cn.jia.user.dao.UserGroupRelDao;
@@ -26,12 +22,10 @@ import cn.jia.user.service.UserService;
 import com.github.pagehelper.PageHelper;
 import com.github.pagehelper.PageInfo;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import cn.jia.core.util.CollectionUtil;
 
-import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -52,23 +46,16 @@ public class UserServiceImpl extends BaseServiceImpl<UserInfoDao, UserEntity> im
     private UserOrgRelDao userOrgRelDao;
     @Autowired
     private UserGroupRelDao userGroupRelDao;
-    @Autowired(required = false)
-    private LdapUserService ldapUserService;
-    @Autowired(required = false)
-    private LdapUserGroupService ldapUserGroupService;
+    @Autowired
+    private UserDirectoryMirror directoryMirror;
     @Autowired(required = false)
     private FileService fileService;
-
-    @Value("${jia.file.path:}")
-    private String filePath;
 
     @Override
     @Transactional
     public UserEntity create(UserEntity user) {
         stripAccountSecurityMutation(user);
-        // 处理LDAP用户
-        handleLdapUserCreation(user);
-        
+        user.setJiacn(DataUtil.getUuid());
         // 检查用户是否已存在
         if (isUserExist(user)) {
             throw new EsRuntimeException(UserErrorConstants.USER_HAS_EXIST);
@@ -279,8 +266,11 @@ public class UserServiceImpl extends BaseServiceImpl<UserInfoDao, UserEntity> im
         if (CollectionUtil.isNullOrEmpty(curUser)) {
             handleNewUserCreation(user);
         } else {
+            // OR across identifiers must not silently select one of several accounts.
+            if (curUser.size() != 1) throw new EsRuntimeException(UserErrorConstants.USER_HAS_EXIST);
             handleExistingUserUpdate(user, curUser.getFirst());
             businessMembership.ensure(user.getId(), EsContextHolder.getContext().getClientId());
+            directoryMirror.afterCommit(user.getId(), user.getJiacn(), null);
         }
 
         return user;
@@ -362,52 +352,6 @@ public class UserServiceImpl extends BaseServiceImpl<UserInfoDao, UserEntity> im
     }
 
     /**
-     * 处理LDAP用户创建
-     * @param user 用户实体
-     */
-    private void handleLdapUserCreation(UserEntity user) {
-        LdapUser params = new LdapUser();
-        params.setTelephoneNumber(user.getPhone());
-        params.setEmail(user.getEmail());
-        params.setOpenid(user.getOpenid());
-        params.setWeixinid(user.getWeixinid());
-        params.setGithubid(user.getGithubid());
-
-        List<LdapUser> ldapUserResult = ldapUserService.search(params);
-        if (CollectionUtil.isNotNullOrEmpty(ldapUserResult)) {
-            user.setJiacn(String.valueOf(ldapUserResult.getFirst().getUid()));
-        } else {
-            createNewLdapUser(user);
-            user.setJiacn(params.getUid());
-        }
-    }
-
-    /**
-     * 设置LDAP用户属性
-     * @param ldapUser LDAP用户对象
-     * @param user 用户实体
-     */
-    private void setLdapUserAttributes(LdapUser ldapUser, UserEntity user) {
-        ldapUser.setTelephoneNumber(StringUtil.isEmpty(user.getPhone()) ? null : user.getPhone());
-        ldapUser.setEmail(StringUtil.isEmpty(user.getEmail()) ? null : user.getEmail());
-        ldapUser.setOpenid(StringUtil.isEmpty(user.getOpenid()) ? null : user.getOpenid());
-        ldapUser.setWeixinid(StringUtil.isEmpty(user.getWeixinid()) ? null : user.getWeixinid());
-        ldapUser.setGithubid(StringUtil.isEmpty(user.getGithubid()) ? null : user.getGithubid());
-        ldapUser.setCountry(StringUtil.isEmpty(user.getCountry()) ? null : user.getCountry());
-        ldapUser.setProvince(StringUtil.isEmpty(user.getProvince()) ? null : user.getProvince());
-        ldapUser.setCity(StringUtil.isEmpty(user.getCity()) ? null : user.getCity());
-        ldapUser.setSex(user.getSex());
-        ldapUser.setNickname(StringUtil.isEmpty(user.getNickname()) ? null : user.getNickname());
-        if (user.getAvatar() != null) {
-            if (user.getAvatar().startsWith("http")) {
-                ldapUser.setHeadimg(ImgUtil.fromUrl(user.getAvatar()));
-            } else {
-                ldapUser.setHeadimg(ImgUtil.fromFile(new File(filePath + "/" + user.getAvatar())));
-            }
-        }
-    }
-
-    /**
      * 检查用户是否已存在
      * @param user 用户实体
      * @return 是否存在
@@ -435,7 +379,8 @@ public class UserServiceImpl extends BaseServiceImpl<UserInfoDao, UserEntity> im
         RoleRelEntity rel = new RoleRelEntity();
         rel.setRoleId(UserConstants.DEFAULT_ROLE_ID);
         rel.setUserId(user.getId());
-        userRoleRelDao.insert(rel);
+        if (userRoleRelDao.insert(rel) != 1) throw new IllegalStateException("Default role insert failed");
+        directoryMirror.afterCommit(user.getId(), user.getJiacn(), EsContextHolder.getContext().getClientId());
     }
 
     /**
@@ -507,96 +452,15 @@ public class UserServiceImpl extends BaseServiceImpl<UserInfoDao, UserEntity> im
         return PageInfo.of(dataSupplier.get());
     }
 
-    /**
-     * 更新现有的LDAP用户
-     * @param user 用户实体
-     */
-    private void updateExistingLdapUser(UserEntity user) {
-        LdapUser ldapUser = ldapUserService.findByUid(user.getJiacn());
-        if (ldapUser == null) {
-            return;
-        }
-        ldapUser.setTelephoneNumber(StringUtil.isEmpty(user.getPhone()) ? ldapUser.getTelephoneNumber() : user.getPhone());
-        ldapUser.setEmail(StringUtil.isEmpty(user.getEmail()) ? ldapUser.getEmail() : user.getEmail());
-        ldapUser.setOpenid(StringUtil.isEmpty(user.getOpenid()) ? ldapUser.getOpenid() : user.getOpenid());
-        ldapUser.setWeixinid(StringUtil.isEmpty(user.getWeixinid()) ? ldapUser.getWeixinid() : user.getWeixinid());
-        ldapUser.setGithubid(StringUtil.isEmpty(user.getGithubid()) ? ldapUser.getGithubid() : user.getGithubid());
-        ldapUser.setCountry(StringUtil.isEmpty(user.getCountry()) ? ldapUser.getCountry() : user.getCountry());
-        ldapUser.setProvince(StringUtil.isEmpty(user.getProvince()) ? ldapUser.getProvince() : user.getProvince());
-        ldapUser.setCity(StringUtil.isEmpty(user.getCity()) ? ldapUser.getCity() : user.getCity());
-        ldapUser.setSex(user.getSex() == null ? ldapUser.getSex() : user.getSex());
-        ldapUser.setNickname(StringUtil.isEmpty(user.getNickname()) ? ldapUser.getNickname() : user.getNickname());
-        ldapUserService.modifyLdapUser(ldapUser);
-    }
-
-    /**
-     * 创建新的LDAP用户
-     * @param user 用户实体
-     */
-    private LdapUser createNewLdapUser(UserEntity user) {
-        LdapUser ldapUser = new LdapUser();
-        String cn = StringUtil.firstNotEmpty(user.getUsername(), user.getPhone(), user.getEmail(),
-                user.getOpenid(), user.getWeixinid(), user.getGithubid());
-        ldapUser.setCn(cn);
-        ldapUser.setSn(cn);
-        setLdapUserAttributes(ldapUser, user);
-        ldapUserService.create(ldapUser);
-        
-        LdapUserGroup org = ldapUserGroupService.findByClientId(EsContextHolder.getContext().getClientId());
-        if (org != null) {
-            ldapUserGroupService.addUser(org, ldapUser.getDn());
-        }
-        return ldapUser;
-    }
-
-    /**
-     * 处理新用户创建
-     * @param user 用户实体
-     */
     private void handleNewUserCreation(UserEntity user) {
-        LdapUser searchLdapUser = new LdapUser();
-        searchLdapUser.setTelephoneNumber(user.getPhone());
-        searchLdapUser.setEmail(user.getEmail());
-        searchLdapUser.setOpenid(user.getOpenid());
-        searchLdapUser.setWeixinid(user.getWeixinid());
-        searchLdapUser.setGithubid(user.getGithubid());
-
-        List<LdapUser> ldapUserResult = ldapUserService.search(searchLdapUser);
-        LdapUser ldapUser;
-        if (ldapUserResult.isEmpty()) {
-            ldapUser = createNewLdapUser(user);
-        } else {
-            ldapUser = ldapUserResult.getFirst();
-        }
-        user.setJiacn(ldapUser.getUid());
-        Optional.ofNullable(user.getGithubid()).ifPresentOrElse(githubid -> {}, () -> user.setGithubid(ldapUser.getGithubid()));
-        Optional.ofNullable(user.getOpenid()).ifPresentOrElse(openid -> {}, () -> user.setOpenid(ldapUser.getOpenid()));
-        Optional.ofNullable(user.getWeixinid()).ifPresentOrElse(weixinid -> {}, () -> user.setWeixinid(ldapUser.getWeixinid()));
-        Optional.ofNullable(user.getPhone()).ifPresentOrElse(phone -> {}, () -> user.setPhone(ldapUser.getTelephoneNumber()));
-        Optional.ofNullable(user.getEmail()).ifPresentOrElse(email -> {}, () -> user.setEmail(ldapUser.getEmail()));
-        Optional.ofNullable(user.getNickname()).ifPresentOrElse(nickname -> {}, () -> user.setNickname(ldapUser.getNickname()));
-        Optional.ofNullable(user.getCountry()).ifPresentOrElse(country -> {}, () -> user.setCountry(ldapUser.getCountry()));
-        Optional.ofNullable(user.getProvince()).ifPresentOrElse(province -> {}, () -> user.setProvince(ldapUser.getProvince()));
-        Optional.ofNullable(user.getCity()).ifPresentOrElse(city -> {}, () -> user.setCity(ldapUser.getCity()));
-        Optional.ofNullable(user.getSex()).ifPresentOrElse(sex -> {}, () -> user.setSex(ldapUser.getSex()));
-        Optional.ofNullable(user.getLocation()).ifPresentOrElse(location -> {}, () -> user.setLocation(ldapUser.getLocation()));
-        Optional.ofNullable(user.getRemark()).ifPresentOrElse(remark -> {}, () -> user.setRemark(ldapUser.getRemark()));
-        Optional.ofNullable(user.getTel()).ifPresentOrElse(tel -> {}, () -> user.setTel(ldapUser.getTelephoneNumber()));
-
+        user.setJiacn(DataUtil.getUuid());
         String avatarFileUri = Optional.ofNullable(user.getAvatar()).orElse("");
         if (avatarFileUri.startsWith("http")) {
             IspFileEntity ispFileEntity = fileService.create(avatarFileUri,
                     IspFileTypeEnum.FILE_TYPE_AVATAR, user.getJiacn() + ".jpg");
             user.setAvatar(ispFileEntity.getUri());
         }
-        user.setPassword(StringUtil.isNotEmpty(user.getPassword()) ? PasswordUtil.encode(user.getPassword()) : null);
-
-        if (baseDao.insert(user) != 1) throw new IllegalStateException("User insert failed");
-        businessMembership.ensure(user.getId(), EsContextHolder.getContext().getClientId());
-        RoleRelEntity rel = new RoleRelEntity();
-        rel.setRoleId(UserConstants.DEFAULT_ROLE_ID);
-        rel.setUserId(user.getId());
-        userRoleRelDao.insert(rel);
+        createUserWithDefaultRole(user);
     }
 
     /**
@@ -605,18 +469,28 @@ public class UserServiceImpl extends BaseServiceImpl<UserInfoDao, UserEntity> im
      * @param existingUser 现有用户
      */
     private void handleExistingUserUpdate(UserEntity user, UserEntity existingUser) {
+        if (StringUtil.isEmpty(existingUser.getJiacn())) throw new EsRuntimeException(UserErrorConstants.USER_NOT_EXIST);
+        // Search also matches partial email/phone and may use case-insensitive collation.
+        // A provider login must match a concrete provider identifier, never just a profile field.
+        if (StringUtil.isNotEmpty(user.getGithubid()) && !user.getGithubid().equals(existingUser.getGithubid())) {
+            throw new EsRuntimeException(UserErrorConstants.USER_HAS_EXIST);
+        }
+        boolean hasOpenId = StringUtil.isNotEmpty(user.getOpenid());
+        boolean hasUnionId = StringUtil.isNotEmpty(user.getWeixinid());
+        if ((hasOpenId || hasUnionId) && !(hasOpenId && user.getOpenid().equals(existingUser.getOpenid()))
+                && !(hasUnionId && user.getWeixinid().equals(existingUser.getWeixinid()))) {
+            throw new EsRuntimeException(UserErrorConstants.USER_HAS_EXIST);
+        }
+        user.setJiacn(existingUser.getJiacn());
         user.setId(existingUser.getId());
-        List<String> subscribe = new ArrayList<>(Arrays.asList(existingUser.getSubscribe().split(",")));
-        if (StringUtil.isNotEmpty(user.getSubscribe()) && !subscribe.contains(user.getSubscribe())) {
-            subscribe.add(user.getSubscribe());
+        if (StringUtil.isNotEmpty(existingUser.getSubscribe()) && StringUtil.isNotEmpty(user.getSubscribe())) {
+            List<String> subscribe = new ArrayList<>(Arrays.asList(existingUser.getSubscribe().split(",")));
+            if (!subscribe.contains(user.getSubscribe())) subscribe.add(user.getSubscribe());
             user.setSubscribe(String.join(",", subscribe));
         }
-        baseDao.updateById(user);
-        // 更新LDAP用户信息
-        user.setJiacn(existingUser.getJiacn());
+        if (baseDao.updateById(user) != 1) throw new IllegalStateException("User update failed");
         user.setUsername(existingUser.getUsername());
         user.setUpdateTime(existingUser.getUpdateTime());
-        updateExistingLdapUser(user);
     }
 
     private static void stripAccountSecurityMutation(UserEntity user) {

@@ -5,9 +5,7 @@ import cn.jia.core.config.SpringContextHolder;
 import cn.jia.core.service.BaseServiceImpl;
 import cn.jia.core.util.*;
 import cn.jia.isp.entity.IspFileEntity;
-import cn.jia.isp.entity.LdapUser;
 import cn.jia.isp.service.FileService;
-import cn.jia.isp.service.LdapUserService;
 import cn.jia.user.common.UserConstants;
 import cn.jia.user.entity.UserEntity;
 import cn.jia.user.service.UserService;
@@ -23,33 +21,15 @@ import java.util.List;
 @Service
 public class MpUserServiceImpl extends BaseServiceImpl<MpUserDao, MpUserEntity> implements MpUserService {
 	@Autowired(required = false)
-	private LdapUserService ldapUserService;
-	@Autowired(required = false)
 	private UserService userService;
 	@Autowired(required = false)
 	private FileService fileService;
 
 	@Override
 	public MpUserEntity create(MpUserEntity user) {
-		// 将用户添加到ldap服务器
-		LdapUser params = new LdapUser();
-		params.setCn(user.getOpenId());
-		params.setSn(user.getOpenId());
-		params.setEmail(StringUtil.isEmpty(user.getEmail()) ? null : user.getEmail());
-		params.setOpenid(user.getOpenId());
-		params.setCountry(StringUtil.isEmpty(user.getCountry()) ? null : user.getCountry());
-		params.setProvince(StringUtil.isEmpty(user.getProvince()) ? null : user.getProvince());
-		params.setCity(StringUtil.isEmpty(user.getCity()) ? null : user.getCity());
-		params.setSex(user.getSex());
-		params.setNickname(StringUtil.isEmpty(user.getNickname()) ? null : user.getNickname());
-		if(StringUtil.isNotEmpty(user.getHeadImgUrl())) {
-			params.setHeadimg(ImgUtil.fromUrl(user.getHeadImgUrl()));
-		}
-		ldapUserService.create(params);
 		// 保存系统用户
 		UserEntity u = new UserEntity();
 		BeanUtil.copyPropertiesIgnoreNull(user, u);
-		u.setJiacn(params.getUid());
 		u.setOpenid(user.getOpenId());
 
 		String filename = DateUtil.getDateString() + "_" + user.getOpenId() + ".jpg";
@@ -72,9 +52,9 @@ public class MpUserServiceImpl extends BaseServiceImpl<MpUserDao, MpUserEntity> 
 
 			u.setAvatar("avatar/" + filename);
 		}
-		userService.create(u);
+		UserEntity saved = userService.create(u);
 		// 保存微信用户
-		user.setJiacn(params.getUid());
+		user.setJiacn(saved.getJiacn());
 		user.setStatus(UserConstants.COMMON_ENABLE);
 		baseDao.insert(user);
 		return user;

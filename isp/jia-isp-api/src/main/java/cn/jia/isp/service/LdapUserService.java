@@ -17,6 +17,9 @@ public interface LdapUserService {
      */
     LdapUser create(LdapUser person);
 
+    /** Internal projection only: use the persisted MySQL identity, never a request UID. */
+    void createMirror(LdapUser person);
+
     /**
      * 根据用户ID查找Ldap用户
      *

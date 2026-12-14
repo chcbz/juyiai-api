@@ -3,9 +3,7 @@ package cn.jia.wx.service.impl;
 import cn.jia.core.config.SpringContextHolder;
 import cn.jia.core.util.ImgUtil;
 import cn.jia.isp.entity.IspFileEntity;
-import cn.jia.isp.entity.LdapUser;
 import cn.jia.isp.service.FileService;
-import cn.jia.isp.service.LdapUserService;
 import cn.jia.test.BaseMockTest;
 import cn.jia.user.entity.UserVO;
 import cn.jia.user.service.UserService;
@@ -33,9 +31,6 @@ class MpUserServiceImplTest extends BaseMockTest {
     private MpUserDao mpUserDao;
 
     @org.mockito.Mock
-    private LdapUserService ldapUserService;
-
-    @org.mockito.Mock
     private UserService userService;
 
     @org.mockito.Mock
@@ -52,9 +47,8 @@ class MpUserServiceImplTest extends BaseMockTest {
              MockedStatic<SpringContextHolder> theMock2 = mockStatic(SpringContextHolder.class)) {
             theMock.when(() -> ImgUtil.fromUrl(anyString())).thenReturn(new byte[0]);
             theMock2.when(() -> SpringContextHolder.getProperty(anyString(), any())).thenReturn("path");
-            when(ldapUserService.create(any())).thenReturn(new LdapUser());
             when(fileService.create(any())).thenReturn(new IspFileEntity());
-            when(userService.create(any())).thenReturn(new UserVO());
+            when(userService.create(any())).thenReturn(new UserVO().setJiacn("mysql-uid"));
             when(mpUserDao.insert(any())).thenReturn(1);
             MpUserEntity mpUserEntity = new MpUserEntity();
             mpUserEntity.setOpenId("openId");
@@ -66,7 +60,7 @@ class MpUserServiceImplTest extends BaseMockTest {
             mpUserEntity.setNickname("nickname");
             mpUserEntity.setHeadImgUrl("headImgUrl");
             MpUserEntity mpUserEntity1 = mpUserService.create(mpUserEntity);
-            assertNotNull(mpUserEntity1);
+            assertEquals("mysql-uid", mpUserEntity1.getJiacn());
         }
     }
 
@@ -130,9 +124,8 @@ class MpUserServiceImplTest extends BaseMockTest {
              MockedStatic<SpringContextHolder> theMock2 = mockStatic(SpringContextHolder.class)) {
             theMock.when(() -> ImgUtil.fromUrl(anyString())).thenReturn(new byte[0]);
             theMock2.when(() -> SpringContextHolder.getProperty(anyString(), any())).thenReturn("path");
-            when(ldapUserService.create(any())).thenReturn(new LdapUser());
             when(fileService.create(any())).thenReturn(new IspFileEntity());
-            when(userService.create(any())).thenReturn(new UserVO());
+            when(userService.create(any())).thenReturn(new UserVO().setJiacn("mysql-uid"));
             when(mpUserDao.insert(any())).thenReturn(1);
             MpUserEntity mpUserEntity = new MpUserEntity();
             mpUserEntity.setOpenId("openId1");
