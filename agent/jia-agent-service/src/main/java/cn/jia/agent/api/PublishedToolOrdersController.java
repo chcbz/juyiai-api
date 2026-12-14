@@ -20,18 +20,28 @@ import static cn.jia.agent.position.PositionSkillException.require;
 @RequestMapping("/agent/tool-orders/{code}")
 public final class PublishedToolOrdersController {
     private final PublishedToolOrders orders;
+    private final ToolSubmissionWindow window=new ToolSubmissionWindow(PublishedToolOrders.SLOTS,250);
     PublishedToolOrdersController(PublishedToolOrders orders){this.orders=orders;}
     @PostMapping public ResponseEntity<?> confirm(Authentication auth,@PathVariable String code,
             @RequestHeader("Idempotency-Key") String key,@RequestBody JsonRequest<Map<String,Object>> request){
         var actor=HostingRentHttp.actor(auth);var d=request==null?null:request.data();
         require(d!=null && fields(d,"publicationSha") && d.get("publicationSha") instanceof String && d.get("text") instanceof String,400,"INVALID_TOOL_CONFIRMATION");
-        return RunningExecutionEndpoint.ok(orders.place(actor,code,key,(String)d.get("publicationSha"),(String)d.get("text"),false,attachments(d),Boolean.TRUE.equals(d.get("autoConsent"))));
+        return submit(actor,code,key,d,"publicationSha",false);
     }
     @PostMapping("/draft") public ResponseEntity<?> tryDraft(Authentication auth,@PathVariable String code,
             @RequestHeader("Idempotency-Key") String key,@RequestBody JsonRequest<Map<String,Object>> request){
         var actor=HostingRentHttp.actor(auth);var d=request==null?null:request.data();
         require(d!=null && fields(d,"draftSha") && d.get("draftSha") instanceof String && d.get("text") instanceof String,400,"INVALID_TOOL_CONFIRMATION");
-        return RunningExecutionEndpoint.ok(orders.place(actor,code,key,(String)d.get("draftSha"),(String)d.get("text"),true,attachments(d),Boolean.TRUE.equals(d.get("autoConsent"))));
+        return submit(actor,code,key,d,"draftSha",true);
+    }
+    private ResponseEntity<?> submit(HostingRentHttp.Actor actor,String code,String key,Map<String,Object> data,String shaField,boolean draft){
+        String sha=(String)data.get(shaField),text=(String)data.get("text");
+        var inputs=attachments(data);boolean auto=Boolean.TRUE.equals(data.get("autoConsent"));
+        var operation=PublishedToolOrders.operation(actor,code,key,sha,text,draft);
+        var result=window.submit(actor,operation,
+            ()->orders.place(actor,code,key,sha,text,draft,inputs,auto),
+            ()->orders.replayOnly(actor,code,key,sha,text,draft,inputs,auto));
+        return RunningExecutionEndpoint.ok(result);
     }
     private static boolean fields(Map<String,Object> d,String sha){
         return d.containsKey(sha) && d.containsKey("text") && Set.of(sha,"text","attachments","autoConsent").containsAll(d.keySet()) && (!d.containsKey("autoConsent") || Boolean.TRUE.equals(d.get("autoConsent")));

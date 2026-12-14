@@ -19,7 +19,8 @@ public class PublishedToolOrders {
     private final cn.jia.agent.mapper.QuickToolMapper tools;
     private final QuickToolLifecycle lifecycle;
     private final JdbcTemplate db;
-    private final ToolOrderCapacity capacity=new ToolOrderCapacity(5,16); // shared runtime slots, command page
+    static final int SLOTS=5;
+    private final ToolOrderCapacity capacity=new ToolOrderCapacity(SLOTS,16); // shared runtime slots, command page
     private final AgentTaskCreationOperationService creation;
     private final PublishedToolAssignment assignment;
     private final JsonMapper json=JsonMapper.builder().build();
@@ -56,15 +57,12 @@ public class PublishedToolOrders {
     }
     @Transactional(rollbackFor=Exception.class)
     public Receipt place(Actor actor,String code,String key,String expected,String text,boolean draft,List<AgentTaskCreationOperationService.InputReference> attachments,boolean autoConsent,ActionInput action){
-        require(code!=null && code.matches("t_[A-Za-z0-9_-]{22}") && key!=null && key.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}") && expected!=null && expected.matches("[0-9a-f]{64}") && text!=null && !text.isBlank() && text.length()<=4000,400,"INVALID_TOOL_CONFIRMATION");
-        var operation=digest(List.of(draft?"tool-draft-order-v1":"tool-order-v1",actor.tenantId(),actor.clientId(),actor.ownerJiacn(),actor.actorId(),code,key));
-        var request=attachments.isEmpty()?digest(List.of(expected,text)):digest(List.of(expected,text,attachments.stream().map(a->List.of(a.fileId(),a.version())).toList()));
-        if(action!=null)request=digest(List.of(request,action.agent(),action.parameters(),action.deadline()));
-        if(autoConsent)request=digest(List.of(request,"auto"));
+        var operation=operation(actor,code,key,expected,text,draft);
+        var request=requestHash(expected,text,attachments,autoConsent,action);
         db.update("INSERT INTO agent_quick_tool_order(operation_sha,request_sha,tenant_id,client_id,owner_jiacn,payer,code,publication_sha) VALUES(?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE operation_sha=operation_sha",operation,request,actor.tenantId(),actor.clientId(),actor.ownerJiacn(),actor.actorId(),code,expected);
         var row=db.queryForMap("SELECT request_sha,task_id,price_wen,acceptance_mode,acceptance_status,accepted_output_id FROM agent_quick_tool_order WHERE operation_sha=? FOR UPDATE",operation);
-        require(request.equals(row.get("request_sha")),409,"TOOL_CONFIRMATION_CHANGED");
-        if(row.get("task_id")!=null)return new Receipt(code,(String)row.get("task_id"),expected,((Number)row.get("price_wen")).longValue(),(String)row.getOrDefault("acceptance_mode","manual"),(String)row.get("acceptance_status"),(String)row.get("accepted_output_id"));
+        var prior=receipt(row,request,code,expected);
+        if(prior!=null)return prior;
         Publication pub;
         if(draft){
             var owner=new cn.jia.agent.mapper.QuickToolMapper.Owner(actor.tenantId(),actor.clientId(),actor.ownerJiacn());
@@ -98,6 +96,29 @@ public class PublishedToolOrders {
                 program!=null && attachments.size()>1 ? cmd.inputRefs() : null));
         require(db.update("UPDATE agent_quick_tool_order SET task_id=?,price_wen=?,acceptance_mode=?,acceptance_status=?,result_action=? WHERE operation_sha=? AND task_id IS NULL",taskId,pub.priceWen(),pub.acceptanceMode(),autoConsent?"pending":null,resultAction,operation)==1,409,"TOOL_ORDER_CHANGED");
         return new Receipt(code,taskId,expected,pub.priceWen(),pub.acceptanceMode(),autoConsent?"pending":null,null);
+    }
+    static String operation(Actor actor,String code,String key,String expected,String text,boolean draft){
+        require(code!=null && code.matches("t_[A-Za-z0-9_-]{22}") && key!=null && key.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}") && expected!=null && expected.matches("[0-9a-f]{64}") && text!=null && !text.isBlank() && text.length()<=4000,400,"INVALID_TOOL_CONFIRMATION");
+        return digest(List.of(draft?"tool-draft-order-v1":"tool-order-v1",actor.tenantId(),actor.clientId(),actor.ownerJiacn(),actor.actorId(),code,key));
+    }
+    private static String requestHash(String expected,String text,List<AgentTaskCreationOperationService.InputReference> attachments,boolean autoConsent,ActionInput action){
+        var request=attachments.isEmpty()?digest(List.of(expected,text)):digest(List.of(expected,text,attachments.stream().map(a->List.of(a.fileId(),a.version())).toList()));
+        if(action!=null)request=digest(List.of(request,action.agent(),action.parameters(),action.deadline()));
+        if(autoConsent)request=digest(List.of(request,"auto"));
+        return request;
+    }
+    private static Receipt receipt(Map<String,Object> row,String request,String code,String expected){
+        require(request.equals(row.get("request_sha")),409,"TOOL_CONFIRMATION_CHANGED");
+        if(row.get("task_id")!=null)return new Receipt(code,(String)row.get("task_id"),expected,((Number)row.get("price_wen")).longValue(),(String)row.getOrDefault("acceptance_mode","manual"),(String)row.get("acceptance_status"),(String)row.get("accepted_output_id"));
+        return null;
+    }
+    // Saturated ingress: preserve committed idempotent responses without inserting or locking new orders.
+    public Receipt replayOnly(Actor actor,String code,String key,String expected,String text,boolean draft,List<AgentTaskCreationOperationService.InputReference> attachments,boolean autoConsent){
+        var op=operation(actor,code,key,expected,text,draft);
+        var rows=db.queryForList("SELECT request_sha,task_id,price_wen,acceptance_mode,acceptance_status,accepted_output_id FROM agent_quick_tool_order WHERE operation_sha=?",op);
+        var prior=rows.isEmpty()?null:receipt(rows.getFirst(),requestHash(expected,text,attachments,autoConsent,null),code,expected);
+        require(prior!=null,429,"TOOL_QUEUE_BUSY");
+        return prior;
     }
     @Transactional(readOnly=true)
     public Receipt read(Actor actor,String code,String taskId){

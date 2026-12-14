@@ -354,4 +354,40 @@ class ExecutionQuickToolsTest {
         live.set(new SkillExecutionService.RunningSkills(actor,"install","host",rows,false));mvc.perform(req).andExpect(status().isForbidden());
         live.set(new SkillExecutionService.RunningSkills(new RuntimeScope("tenant","client","other","agent","instance","owner"),"install","host",rows,true));mvc.perform(req).andExpect(status().isForbidden());verifyNoMoreInteractions(tools);
     }
+    @Test void burstWaitsOutsideTransactionsAndRejectsDuplicateWithoutClaimingNoOrder() throws Exception {
+        var window=new ToolSubmissionWindow(1,3000);
+        var a=new cn.jia.agent.hosting.HostingRentHttp.Actor("payer","t","c","u");
+        var held=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
+        var thread=new AtomicReference<Thread>();
+        try(var pool=java.util.concurrent.Executors.newFixedThreadPool(2)){
+            var first=pool.submit(()->window.submit(a,"a",()->{
+                held.countDown();try{release.await(5,java.util.concurrent.TimeUnit.SECONDS);}catch(InterruptedException e){throw new AssertionError(e);}
+                return 1;},()->-1));
+            try{
+                assertTrue(held.await(2,java.util.concurrent.TimeUnit.SECONDS));
+                var next=pool.submit(()->{thread.set(Thread.currentThread());return window.submit(a,"b",()->2,()->-1);});
+                long stop=System.nanoTime()+2_000_000_000L;
+                while((thread.get()==null||thread.get().getState()!=Thread.State.TIMED_WAITING)&&System.nanoTime()<stop)Thread.sleep(1);
+                assertEquals(409,assertThrows(PositionSkillException.class,()->window.submit(a,"b",()->3,()->-1)).status());
+                assertEquals(-1,(int)window.submit(a,"c",()->3,()->-1));
+                release.countDown();assertEquals(1,first.get().intValue());assertEquals(2,next.get().intValue());
+            }finally{release.countDown();}
+        }
+        assertThrows(IllegalStateException.class,()->window.submit(a,"d",()->{throw new IllegalStateException();},()->-1));
+        assertEquals(1,(int)window.submit(a,"d",()->1,()->-1));
+    }
+    @Test void saturatedReadOnlyReplayChecksRequestAndNeverCreates(){
+        var jdbc=mock(org.springframework.jdbc.core.JdbcTemplate.class);
+        var orders=new PublishedToolOrders(jdbc,null,null,null,null);
+        var a=new cn.jia.agent.hosting.HostingRentHttp.Actor("payer","t","c","u");
+        String code="t_"+"x".repeat(22),sha="a".repeat(64),key=UUID.randomUUID().toString();
+        var op=PublishedToolOrders.operation(a,code,key,sha,"go",false);
+        assertNotEquals(op,PublishedToolOrders.operation(a,code,key,sha,"go",true));
+        assertEquals(429,assertThrows(PositionSkillException.class,()->orders.replayOnly(a,code,key,sha,"go",false,List.of(),true)).status());
+        var request=cn.jia.agent.position.PositionSkillService.hash(SkillCanonicalJson.write(List.of(sha,"go")));
+        when(jdbc.queryForList(anyString(),eq(op))).thenReturn(List.of(Map.of("request_sha",request,"task_id","original","price_wen",12L)));
+        assertEquals("original",orders.replayOnly(a,code,key,sha,"go",false,List.of(),false).taskId());
+        assertEquals(409,assertThrows(PositionSkillException.class,()->orders.replayOnly(a,code,key,sha,"go",false,List.of(),true)).status());
+        verify(jdbc,times(3)).queryForList(anyString(),eq(op));verifyNoMoreInteractions(jdbc);
+    }
 }
