@@ -187,7 +187,9 @@ AMQP/WS同一wire重复限制128KiB无独立依据，改为与transport真实MED
 
 ### 我的定时任务 / 已发布工具定时创建事项
 
-`GET /agent/my-schedules` 只返回 JWT 三元组的订阅 items、非长期非资金的本人提醒 reminders；items 含 resultSkill 与仅本人可读的 parametersJson（可空 JSON 字符串）。`GET /agent/my-schedules/tools?agentId=…` 按本人活跃非系统好汉的实际 persona、租户、客户端从兵工坊已发布文档的 schedulePersona 字段查已发布任务工具，返回 items（code、publicationSha、title、inputLabel、delivery、resultSkill）。无适用工具则为空，不回传工具文件、执行凭据或服务密钥。同一角色可有多个工具，首页公开或本人发布的工具可见；仅凭码工具不进入他人密议。
+`GET /agent/my-schedules` 只返回 JWT 三元组的订阅 items、非长期非资金的本人提醒 reminders；items 含创建时固定的 code、publicationSha、resultSkill 与仅本人可读的 parametersJson（可空 JSON 字符串）。`GET /agent/my-schedules/tools?agentId=…` 按本人活跃非系统好汉的实际 persona、租户、客户端从兵工坊已发布文档的 schedulePersona 字段查已发布任务工具，返回 items（code、publicationSha、title、inputLabel、delivery、resultSkill）。无适用工具则为空，不回传工具文件、执行凭据或服务密钥。同一角色可有多个工具，首页公开或本人发布的工具可见；仅凭码工具不进入他人密议。
+
+编辑仅按原 code 取公开文档，并核对 publicationSha 与 resultSkill；缺失或不匹配不得向工具回填。隔离工具通过 juyi.schedules.watch 接收本人本次 fields，不传身份、任务 ID 或版本；宿主确认后用原 id、revision 提交 edit，禁止降级为新建。
 
 `POST /agent/my-schedules/subscriptions` 使用公共 Q，data 为 `{id,agentId,code,publicationSha,autoConsent:true,fields:{input,period,endDate}}`。独立工具页可用 schedulePersona 代替 agentId，由本人唯一活跃绑定反查，零或多条拒绝。id 为单次提交 UUID；同人同载荷重试不重排，异载荷或已删除冲突。`POST /agent/my-schedules/subscriptions/{id}/{edit|pause|resume|delete}` data 为 `{revision}`，编辑带 autoConsent:true 和完整 fields；不能借编辑更换工具、版本或 JWT sub。暂停、删除和编辑只影响未来派单，已派发的事项沿用原始参数。`POST /agent/my-schedules/reminders/cancel` data 为 `{id}`（十进制字符串），只允许取消本人普通定时提醒。禁止直接管理系统 handler、财务计划或普通办事事项。
 

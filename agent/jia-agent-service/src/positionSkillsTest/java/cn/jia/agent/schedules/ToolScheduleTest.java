@@ -73,6 +73,21 @@ class ToolScheduleTest {
         verify(scheduler).reschedule(eq(key),anyLong());
         mvc.perform(req.content(json.replace("news_friend","other"))).andExpect(status().isConflict());
     }
+    @Test void listBindsEditingToOriginalPublication() throws Exception {
+        var item=new Item(id,2,fields.input(),fields.period(),fields.endDate(),fields.parametersJson(),
+                "ACTIVE",1L,null,null,null,"a",pin.title(),pin.inputLabel(),pin.delivery(),pin.resultSkill(),pin.code(),pin.sha());
+        when(rows.list(owner)).thenReturn(List.of(item));
+        var mvc=MockMvcBuilders.standaloneSetup(new MySchedulesController(service)).build();
+        var jwt=Jwt.withTokenValue("fixture").header("alg","none").subject("payer").claim("tenant_id","t").claim("client_id","c").claim("jiacn","me").build();
+        var get=org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/agent/my-schedules");
+        mvc.perform(get).andExpect(status().isUnauthorized());
+        var response=mvc.perform(get.principal(new JwtAuthenticationToken(jwt,List.of()))).andExpect(status().isOk()).andReturn();
+        var row=JsonMapper.builder().build().readTree(response.getResponse().getContentAsByteArray()).at("/data/items/0");
+        assertEquals(pin.code(),row.get("code").asString());
+        assertEquals(pin.sha(),row.get("publicationSha").asString());
+        assertEquals(2,row.get("revision").asInt());
+        verifyNoInteractions(matters,scheduler);
+    }
     @Test void dateBoundaries() {
         long now=Instant.parse("2026-12-12T01:00:00Z").toEpochMilli();
         assertEquals(Instant.parse("2026-12-14T01:00:00Z").toEpochMilli(),ToolSchedules.next("WEEKLY",now));
@@ -86,7 +101,7 @@ class ToolScheduleTest {
         when(rows.lockReminder(owner,1)).thenReturn(null);
         assertThrows(PositionSkillException.class,()->service.cancelReminder(owner,1));
         assertThrows(PositionSkillException.class,()->service.change(owner,"payer",id,1,"delete",null));
-        when(rows.lock(owner,id)).thenReturn(new Item(id,2,"x","DAILY","2099-12-31",null,"ACTIVE",1L,null,null,null,"a","标题","输入","交付",null));
+        when(rows.lock(owner,id)).thenReturn(new Item(id,2,"x","DAILY","2099-12-31",null,"ACTIVE",1L,null,null,null,"a","标题","输入","交付",null,pin.code(),pin.sha()));
         assertThrows(PositionSkillException.class,()->service.change(owner,"payer",id,1,"pause",null));
         verifyNoInteractions(plans,scheduler);
         when(rows.change(eq(owner),eq(id),eq(2L),eq("PAUSED"),isNull(),any())).thenReturn(1);

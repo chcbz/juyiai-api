@@ -12,7 +12,7 @@ public interface ToolScheduleMapper {
     }
     record Item(String id, long revision, String input, String period, String endDate, String parametersJson,
                 String state, Long nextAt, Long lastAt, String outcome, String taskId, String agentId,
-                String title, String inputLabel, String delivery, String resultSkill) {}
+                String title, String inputLabel, String delivery, String resultSkill, String code, String publicationSha) {}
     record Receipt(String creationHash, String state) {}
     record Pin(String payer,String code,String sha,String persona,String title,String inputLabel,String delivery,String resultSkill) {}
     record Dispatch(String owner, String agent, String input, String period, String endDate,
@@ -25,7 +25,7 @@ public interface ToolScheduleMapper {
           CASE WHEN outcome='CREATED' THEN COALESCE((SELECT UPPER(o.acceptance_status) FROM agent_quick_tool_order o
              WHERE o.tenant_id=BINARY t.tenant_id AND o.client_id=BINARY t.client_id AND o.owner_jiacn=BINARY t.owner_jiacn
                AND o.task_id=BINARY t.task_id AND o.payer=BINARY t.payer AND o.code=BINARY t.tool_code AND o.publication_sha=BINARY t.publication_sha),outcome)
-          ELSE outcome END AS outcome,task_id,agent_id,tool_title,input_label,delivery,result_skill
+          ELSE outcome END AS outcome,task_id,agent_id,tool_title,input_label,delivery,result_skill,tool_code AS code,publication_sha AS publicationSha
         FROM agent_tool_schedule t WHERE """ + " " + OWN + " AND state!='DELETED'";
     @Select(ITEMS + " ORDER BY created_at DESC,id")
     List<Item> list(@Param("s") OwnerScope s);
