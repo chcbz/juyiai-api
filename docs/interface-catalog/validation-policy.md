@@ -211,3 +211,8 @@ AMQP/WS同一wire重复限制128KiB无独立依据，改为与transport真实MED
 沿 `interface-standard.md` 1.4 和本人 JWT 范围。`POST /agent/my-tools/ideas` 发送 `Idempotency-Key`（16–128 位字母数字、连字符或下划线，Web UUID）与 `{"protocolVersion":1,"requestId":"idea","data":{"title":"分账","description":""}}`。标题去首尾空白后 1–80，简介可省略或空、最长 1200；选填 template 为无承办 ID、技能及 execution 的事项模板，仅作素材。成功 data 与本人列表单项一致：`{"code":"t_aaaaaaaaaaaaaaaaaaaaaa","title":"分账","description":"","operation":"idea","published":false,"listed":false,"changed":false}`。同身份同键重试仅返回未变更的原草稿，异参、已变更或删除返回 409，事务内保留摘要与随机码，避免复活已删除工具。
 
 `idea` 不是执行类型，不可试办、发布。仅此状态可用原 `/basics` 清空简介，保留模板。密议 lookup 后以同 code 和 revision 走原 edit 提交完整 code/task，仍走完整校验、版本冲突和显式发布。回归：ExecutionQuickToolsTest、Web hall-armory。未执行生产 DDL。
+
+<a id="mysql-login"></a>
+### 第三方登录身份匹配与目录投影（2026-12-14）
+
+`UserServiceImpl.upsert` 的候选查询是多字段 OR，含模糊联系方式和可能不区分大小写的数据库比较。为防误登、错绑，命中多行、已有身份缺 jiacn、微信 OpenID/平台 ID 均无精确匹配或 GitHub ID 不精确匹配时拒绝本次更新；不能拿 LDAP 命中降级授权。MySQL 写入、默认角色或归属失败回滚，不发同步。`UserDirectoryMirror` 发现本地身份已变化、目录候选不唯一或 UID 不同，只跳过投影，避免覆盖他人目录。`LdapUserServiceImpl.createMirror` 只接收系统生成格式的 UID、不接收密码，按 UID 构造 DN；外部目录创建仍分配新 UID。回归：`UserServiceImplTest`、`UserDirectoryMirrorTest`、`MpUserServiceImplTest`、`OauthControllerAccountSecurityTest`。

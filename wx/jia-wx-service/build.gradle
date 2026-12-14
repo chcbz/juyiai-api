@@ -38,6 +38,7 @@ def scheduledNoticeSourceSet = sourceSets.create('scheduledNoticeRegression') {
     java.include 'cn/jia/wx/schedule/WxNoticeDispatchTest.java'
     java.include 'cn/jia/wx/dailyvote/WxDailyVoteKeysTest.java'
     java.include 'cn/jia/wx/api/WxMpControllerDailyVoteTest.java'
+    java.include 'cn/jia/wx/service/impl/MpUserServiceImplTest.java'
     java.include 'cn/jia/agent/skill/SkillManagementMySqlFixture.java'
     compileClasspath += sourceSets.main.output
     runtimeClasspath += output + compileClasspath

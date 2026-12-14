@@ -45,3 +45,9 @@
 - OAuth四回调：`ThirdPartyLoginTransactionService`已有32随机字节base64url state、Redis5分钟待消费、getAndDelete原子消费，完成记录保留1分钟用于恢复原redirect。统一协议迁移保留这条链，不用内部requestId替换state、不重复交换已消费code；缺code/provider error的回调分支需按各提供方协议定义，而非落进通用Q解析错误。此处分钟数是**本地实现事实**，不是声称第三方统一有效期。
 
 本轮尝试检索提供方文档，但工具未返回可保存的正文证据；因此未把支付ACK/错误分支标为已核定。外部协议保留原则已确定；实际缺陷、外部规范未确认项和通用wire迁移必须分别记录，不能互相冒充完成。
+
+## 2026-12-14 第三方登录的本地身份与目录同步（规范 1.4）
+
+- `wxmp`、`weixin`、GitHub 回调继续验证提供方、一次性 state、重定向和账号安全快照。`UserServiceImpl.upsert` 以 MySQL 为准；已有账号保留本地 ID 和 jiacn，新账号由服务端生成 jiacn，默认角色和业务归属与用户写入同事务。LDAP 不再为回调补填身份、凭据或联系人。仅存在于 LDAP 的历史账号不会自动合并进 MySQL。
+- `UserDirectoryMirror` 仅在提交后异步按 ID 和 jiacn 重新读取 MySQL。目录查询、建档、资料更新或注册时组织同步失败，只记录脱敏告警，不改登录结果；队列满不在请求线程执行。后续 upsert 可再次投影资料，不保证持久重试、自动补组或头像复制。LDAP 健康不参与 API 总健康；目录管理、原 LDAP 自身的密码操作仍需目录可用。
+- 绑定冲突与回归见 [校验必要性](validation-policy.md#mysql-login)。此条不改变提供方 wire，也不代表已上线。

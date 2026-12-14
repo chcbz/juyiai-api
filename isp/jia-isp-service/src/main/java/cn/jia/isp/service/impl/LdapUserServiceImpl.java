@@ -27,7 +27,7 @@ public class LdapUserServiceImpl implements LdapUserService {
         if (user.getUid() == null || !user.getUid().matches("[0-9a-f]{32}") || user.getUserPassword() != null) {
             throw new IllegalArgumentException("Invalid directory projection");
         }
-        user.setUid(user.getUid()); // Derive the DN from the persisted UID.
+        user.setDn(new LdapUser(user.getUid()).getDn());
         ldapTemplate.create(user);
     }
 
