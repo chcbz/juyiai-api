@@ -2,6 +2,9 @@ package cn.jia.agent.schedules;
 
 import cn.jia.agent.entity.skill.SkillManagedStateEntity;
 import cn.jia.agent.mapper.MessageSendMapper;
+import cn.jia.agent.mapper.ToolScheduleMapper;
+import cn.jia.agent.service.HallRequestDraftService;
+import java.util.Map;
 import cn.jia.agent.mapper.skill.SkillManagementMapper;
 import cn.jia.agent.messaging.MessageSendSkill;
 import cn.jia.agent.position.PositionSkillException;
@@ -99,5 +102,50 @@ class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
         skill.expire();
         assertFalse(actions.execute(owner,"late",snapshot,artifact));
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_message_receipt WHERE outcome='EXPIRED' AND delivery_content IS NULL AND delivery_title IS NULL",Integer.class));
+    }
+
+    @Test void legacyMigrationAndRuleCursorAreAtomicAndOwnerScoped() throws Exception {
+        admin.execute("CREATE DATABASE rule_cursor CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin");
+        var ds=source("rule_cursor");
+        var db=new JdbcTemplate(ds);
+        var tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
+        new ResourceDatabasePopulator(new ClassPathResource("db/agent-tool-schedule-v1.sql")).execute(ds);
+        db.execute("CREATE TABLE agent_quick_tool_order(tenant_id TEXT,client_id TEXT,owner_jiacn TEXT,task_id TEXT,payer TEXT,code TEXT,publication_sha TEXT,acceptance_status TEXT)");
+        var config=new Configuration();
+        config.setMapUnderscoreToCamelCase(true);
+        config.addMapper(ToolScheduleMapper.class);
+        var factory=new SqlSessionFactoryBean();factory.setConfiguration(config);factory.setDataSource(ds);
+        var rows=new SqlSessionTemplate(factory.getObject()).getMapper(ToolScheduleMapper.class);
+        var owner=new HallRequestDraftService.OwnerScope("t","c","me");
+        var other=new HallRequestDraftService.OwnerScope("t","c","other");
+        var pin=new ToolScheduleMapper.Pin("payer","t_"+"a".repeat(22),"a".repeat(64),"role","读书","输入","摘要",null);
+        var old=new ToolScheduleMapper.Fields("书","WEEKLY","2099-01-01",null);
+        assertEquals(1,rows.insert(owner,"old","a","a".repeat(64),old,100,10,pin));
+        db.execute("ALTER TABLE agent_tool_schedule DROP COLUMN rule_json, DROP COLUMN completed, DROP COLUMN previous_at");
+        new ResourceDatabasePopulator(new ClassPathResource("db/agent-tool-schedule-v2-upgrade.sql")).execute(ds);
+        var original=rows.find(owner,"old");
+        assertEquals(100L,original.nextAt());assertEquals(1,original.revision());assertNull(original.ruleJson());
+        assertNull(rows.find(other,"old"));
+        Map<String,Object> rule=Map.of("mode","INTERVAL","every",90,"unit","MINUTES","start","2026-01-01T09:00","count",2);
+        var fields=new ToolScheduleMapper.Fields("书","RULE","9999-12-31",null,rule);
+        assertEquals(1,rows.insert(owner,"new","a","b".repeat(64),fields,200,20,pin));
+        assertEquals(rule,ToolSchedules.decode(rows.lock(owner,"new").ruleJson()));
+        assertEquals(0,rows.advance(other,"new",200,300L,"ACTIVE","CREATED","t1"));
+        tx.executeWithoutResult(status->{
+            assertEquals(1,rows.advance(owner,"new",200,300L,"ACTIVE","CREATED","t1"));
+            status.setRollbackOnly();
+        });
+        assertEquals(0,rows.due("t","c","new",200).completed());
+        assertEquals(1,rows.advance(owner,"new",200,300L,"ACTIVE","CREATED","t1"));
+        assertEquals(0,rows.advance(owner,"new",200,300L,"ACTIVE","CREATED","t1"));
+        assertEquals(1,rows.change(owner,"new",2,"PAUSED",null,fields));
+        assertNull(rows.due("t","c","new",300));
+        assertEquals(1,rows.change(owner,"new",3,"ACTIVE",300L,fields));
+        assertEquals(1,rows.advance(owner,"new",300,400L,"ACTIVE","SKIPPED",null));
+        var dispatch=rows.due("t","c","new",400);
+        assertEquals(1,dispatch.completed());assertEquals(200L,dispatch.previousAt());
+        assertEquals(20L,dispatch.createdAt());assertEquals(rule,ToolSchedules.decode(dispatch.ruleJson()));
+        assertEquals(1,rows.advance(owner,"new",400,null,"ENDED","CREATED","t2"));
+        assertEquals(2,rows.find(owner,"new").completed());assertNull(rows.due("t","c","new",500));
     }
 }

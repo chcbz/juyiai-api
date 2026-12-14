@@ -62,8 +62,16 @@ public final class ToolScheduleJob implements ScheduledJobHandler {
         var d=rows.due(invocation.tenantId(),key.clientId(),id,now);
         if(d==null) return;
         var s=new OwnerScope(invocation.tenantId(),key.clientId(),d.owner());
-        long end=ToolSchedules.endExclusive(d.endDate());
+        var calculator=ToolSchedules.compile(d.period(),d.endDate(),ToolSchedules.decode(d.ruleJson())).calculator();
+        long end=calculator.endExclusive();
         if(now>=end) { advance(s,id,d,null,"ENDED","EXPIRED",null); return; }
+        var decision=calculator.advance(d.nextAt(),now,d.completed());
+        Long next=decision.next();
+        if(!decision.emit()) {
+            advance(s,id,d,next,next==null?"ENDED":"ACTIVE","SKIPPED",null);
+            if(next!=null) scheduler.reschedule(key,next);
+            return;
+        }
         if(!d.persona().equals(rows.persona(s.tenantId(),s.clientId(),s.ownerJiacn(),d.agent()))) {
             advance(s,id,d,null,"PAUSED","UNBOUND",null); return;
         }
@@ -73,8 +81,7 @@ public final class ToolScheduleJob implements ScheduledJobHandler {
             if(failure.status()>=500) throw failure;
             throw new OrderRejected(d,failure);
         }
-        long next=ToolSchedules.next(d.period(),now);
-        advance(s,id,d,next<end?next:null,next<end?"ACTIVE":"ENDED","CREATED",task);
-        if(next<end) scheduler.reschedule(key,next);
+        advance(s,id,d,next,next==null?"ENDED":"ACTIVE","CREATED",task);
+        if(next!=null) scheduler.reschedule(key,next);
     }
 }

@@ -74,20 +74,23 @@ public class ScheduledOrders {
         pin(owner,d.payer(),d.persona(),code,sha);
         var actor=new Actor(d.payer(),owner.tenantId(),owner.clientId(),owner.ownerJiacn());
         var key=UUID.nameUUIDFromBytes((id+":"+d.nextAt()).getBytes(UTF_8)).toString();
-        var end=Instant.ofEpochMilli(d.nextAt()).atZone(ToolSchedules.ZONE);
+        var data=ToolSchedules.decode(d.ruleJson());
+        var schedule=ToolSchedules.compile(d.period(),d.endDate(),data);
+        var end=Instant.ofEpochMilli(d.nextAt()).atZone(schedule.zone());
         var start=switch(d.period()) {
+            case "RULE" -> Instant.ofEpochMilli(d.previousAt()==null ? d.createdAt() : d.previousAt()).atZone(schedule.zone());
             case "DAILY" -> end.minusDays(1);
             case "WEEKLY" -> end.minusWeeks(1);
             case "MONTHLY" -> end.minusMonths(1);
             default -> throw new PositionSkillException(400,"INVALID_PERIOD");
         };
         // PublishedToolOrders supplies the tool's sealed delivery instructions. Only pass input data here.
-        String request=SkillCanonicalJson.write(Map.of("input",d.input(),"period",d.period(),
+        String request=SkillCanonicalJson.write(Map.of("input",d.input(),"period",data==null ? d.period() : data.getOrDefault("unit",data.get("mode")),
                 "from",start.toOffsetDateTime().toString(),"until",end.toOffsetDateTime().toString()));
         // place locks and rechecks the publication hash, then creates, quotes and assigns in this transaction.
         var args=cn.jia.agent.service.ToolResultActions.decode(d.parametersJson());
         var action=args==null?null:new PublishedToolOrders.ActionInput(d.agent(),args,
-                Math.min(ToolSchedules.endExclusive(d.endDate()),d.nextAt()+86400000L));
+                Math.min(schedule.calculator().endExclusive(),d.nextAt()+86400000L));
         var receipt=orders.place(actor,code,key,sha,request,false,List.of(),true,action);
         require(receipt.priceWen()==0 && "auto".equals(receipt.acceptanceMode()) && sha.equals(receipt.publicationSha())
                 && code.equals(receipt.code()) && receipt.taskId()!=null,409,"TOOL_UNAVAILABLE");

@@ -39,10 +39,10 @@ public final class CronScheduleDispatcher implements CronScheduleService, Schedu
         Objects.requireNonNull(definition.targetNode(), "Cron node is required; empty means cluster");
         Objects.requireNonNull(definition.misfire(), "Cron misfire policy is required");
         // Parse before entering the transaction; invalid configuration cannot leave partially registered work.
-        var expression=CronExpression.parse(definition.expression());var zone=ZoneId.of(definition.zoneId());
+        var calculator=compile(definition).calculator();
         transactions.executeWithoutResult(status -> {
             long now=clock.nowMillis();
-            Long first=next(expression,zone,now);
+            Long first=calculator.next(now,0);
             if(first==null)throw new IllegalArgumentException("Cron expression has no future occurrence");
             mapper.ensure(scope.businessTenantId(),definition,first);
             var row=lock(definition.clientId(),definition.handler(),definition.targetNode());
@@ -75,13 +75,10 @@ public final class CronScheduleDispatcher implements CronScheduleService, Schedu
             if(row==null || !row.isEnabled() || row.getNextFireAt()==null)return;
             var definition=row.definition();long now=clock.nowMillis();long due=row.getNextFireAt();
             if(due>now) {schedules.reschedule(wake(definition),due);return;}
-            var expression=CronExpression.parse(definition.expression());var zone=ZoneId.of(definition.zoneId());
-            Long following=next(expression,zone,due);
-            boolean missed=following!=null && following<=now;
-            // No backlog-sized loop. Coalescing emits one stable original occurrence even after a long outage.
-            if(!missed || definition.misfire()==CronSchedule.Misfire.COALESCE)
-                schedules.signal(definition.occurrence(due),due);
-            Long future=next(expression,zone,now);
+            var calculator=compile(definition).calculator();
+            var decision=calculator.advance(due,now,0);
+            if(decision.emit()) schedules.signal(definition.occurrence(due),due);
+            Long future=decision.next();
             save(definition,true,future);
             if(future==null)schedules.cancel(wake(definition));
             else schedules.reschedule(wake(definition),future);
@@ -97,8 +94,12 @@ public final class CronScheduleDispatcher implements CronScheduleService, Schedu
     private static ScheduleKey wake(CronSchedule definition) {
         return new ScheduleKey(definition.clientId(),HANDLER,definition.handler(),definition.targetNode());
     }
-    private static Long next(CronExpression expression,ZoneId zone,long after) {
-        var next=expression.next(Instant.ofEpochMilli(after).atZone(zone));
-        return next==null?null:next.toInstant().toEpochMilli();
+    static ScheduleRule compile(CronSchedule definition) {
+        var expression=CronExpression.parse(definition.expression());
+        var zone=ZoneId.of(definition.zoneId());
+        return ScheduleRule.cron(zone,definition.misfire(),after -> {
+            var next=expression.next(Instant.ofEpochMilli(after).atZone(zone));
+            return next==null?null:next.toInstant().toEpochMilli();
+        });
     }
 }

@@ -75,7 +75,7 @@ class ToolScheduleTest {
     }
     @Test void listBindsEditingToOriginalPublication() throws Exception {
         var item=new Item(id,2,fields.input(),fields.period(),fields.endDate(),fields.parametersJson(),
-                "ACTIVE",1L,null,null,null,"a",pin.title(),pin.inputLabel(),pin.delivery(),pin.resultSkill(),pin.code(),pin.sha());
+                "ACTIVE",1L,null,null,null,"a",pin.title(),pin.inputLabel(),pin.delivery(),pin.resultSkill(),pin.code(),pin.sha(),null,0);
         when(rows.list(owner)).thenReturn(List.of(item));
         var mvc=MockMvcBuilders.standaloneSetup(new MySchedulesController(service)).build();
         var jwt=Jwt.withTokenValue("fixture").header("alg","none").subject("payer").claim("tenant_id","t").claim("client_id","c").claim("jiacn","me").build();
@@ -101,7 +101,7 @@ class ToolScheduleTest {
         when(rows.lockReminder(owner,1)).thenReturn(null);
         assertThrows(PositionSkillException.class,()->service.cancelReminder(owner,1));
         assertThrows(PositionSkillException.class,()->service.change(owner,"payer",id,1,"delete",null));
-        when(rows.lock(owner,id)).thenReturn(new Item(id,2,"x","DAILY","2099-12-31",null,"ACTIVE",1L,null,null,null,"a","标题","输入","交付",null,pin.code(),pin.sha()));
+        when(rows.lock(owner,id)).thenReturn(new Item(id,2,"x","DAILY","2099-12-31",null,"ACTIVE",1L,null,null,null,"a","标题","输入","交付",null,pin.code(),pin.sha(),null,0));
         assertThrows(PositionSkillException.class,()->service.change(owner,"payer",id,1,"pause",null));
         verifyNoInteractions(plans,scheduler);
         when(rows.change(eq(owner),eq(id),eq(2L),eq("PAUSED"),isNull(),any())).thenReturn(1);
@@ -109,7 +109,7 @@ class ToolScheduleTest {
         verify(scheduler).cancel(key);
     }
     final long at=System.currentTimeMillis()-1000;
-    final Dispatch due=new Dispatch("me","a","气候大会","DAILY","2099-01-01",at,"payer",pin.code(),pin.sha(),1,"linchong",fields.parametersJson());
+    final Dispatch due=new Dispatch("me","a","气候大会","DAILY","2099-01-01",at,"payer",pin.code(),pin.sha(),1,"linchong",fields.parametersJson(),null,0,null,at-1);
     @Test void occurrenceOnlyCreatesOneMatterAndSchedulesNextRun() {
         var input=new ScheduledInvocation("t",key,1);
         when(rows.due(eq("t"),eq("c"),eq(id),anyLong())).thenReturn(due).thenReturn(null);
@@ -191,7 +191,7 @@ class ToolScheduleTest {
         var service=new ScheduledOrders(tools,orders,true,true,true);
         when(tools.scheduledByCode(author,code)).thenReturn(document(code,"wuyong",pub));
         var actor=new Actor("payer","t","c","me");
-        var d=new Dispatch("me","b","论语","WEEKLY","2099-01-01",at,"payer",code,sha,1,"wuyong",null);
+        var d=new Dispatch("me","b","论语","WEEKLY","2099-01-01",at,"payer",code,sha,1,"wuyong",null,null,0,null,at-1);
         when(orders.place(eq(actor),eq(code),anyString(),eq(sha),anyString(),eq(false),eq(List.of()),eq(true),isNull()))
                 .thenReturn(new PublishedToolOrders.Receipt(code,"task",sha,0,"auto","pending",null));
         assertEquals("task",service.place(owner,id,d));
@@ -220,5 +220,52 @@ class ToolScheduleTest {
         assertFalse(reader.execute(own,"order",action,artifact));
         verify(skill).taskResult(eq(new cn.jia.agent.service.SkillCapabilityLookup.Scope("t","c","me","a")),eq("order"),
                 eq(new cn.jia.agent.messaging.MessageSendSkill.Message("WECHAT","news_friend","简报","简报")),eq(9999999999999L));
+    }
+
+    @Test void previewUsesOnlyTimeFieldsAndDoesNotArmAnything() throws Exception {
+        var mvc=MockMvcBuilders.standaloneSetup(new MySchedulesController(service)).build();
+        var jwt=Jwt.withTokenValue("fixture").header("alg","none").subject("payer").claim("tenant_id","t").claim("client_id","c").claim("jiacn","me").build();
+        String json="""
+            {"protocolVersion":1,"requestId":"preview","data":{"rule":{"mode":"INTERVAL","every":90,"unit":"MINUTES","count":2,"start":"2099-01-01T09:00"}}}
+            """;
+        var req=post("/agent/my-schedules/preview").contentType("application/json").content(json);
+        mvc.perform(req).andExpect(status().isUnauthorized());
+        var response=mvc.perform(req.principal(new JwtAuthenticationToken(jwt,List.of()))).andExpect(status().isOk()).andReturn();
+        var times=JsonMapper.builder().build().readTree(response.getResponse().getContentAsByteArray()).at("/data/times");
+        assertEquals(2,times.size()); assertEquals("2099-01-01T10:30+08:00",times.get(1).asString());
+        mvc.perform(req.content(json.replace("INTERVAL","CRON"))).andExpect(status().isBadRequest());
+        verifyNoInteractions(scheduler,rows,matters);
+    }
+    @Test void finalOccurrenceEndsWithoutAnotherWake() {
+        var f=new Fields("x",null,null,null,Map.of("mode","INTERVAL","every",90,"unit","MINUTES","count",2,"start","2020-01-01T09:00"));
+        assertEquals(f.ruleJson(),org.apache.ibatis.reflection.SystemMetaObject.forObject(f).getValue("ruleJson"));
+        var d=new Dispatch("me","a","x","RULE","9999-12-31",at,"payer",pin.code(),pin.sha(),1,"linchong",null,f.ruleJson(),1,at-5400000,at-6000000);
+        when(rows.due(eq("t"),eq("c"),eq(id),anyLong())).thenReturn(d);
+        when(rows.persona("t","c","me","a")).thenReturn("linchong");
+        when(matters.place(owner,id,d)).thenReturn("task");
+        when(rows.advance(owner,id,at,null,"ENDED","CREATED","task")).thenReturn(1);
+        job.executeScheduled(new ScheduledInvocation("t",key,1));
+        verify(rows).advance(owner,id,at,null,"ENDED","CREATED","task");
+        verifyNoInteractions(scheduler);
+    }
+
+    @Test void newScheduleBindsRuleToReceiptAndPreview() {
+        var rule=Map.<String,Object>of("mode","INTERVAL","every",90,"unit","MINUTES","count",2,"start","2099-01-01T09:00");
+        var f=new Fields(fields.input(),null,null,fields.parameters(),rule);
+        var stored=new Fields(f.input(),"RULE","9999-12-31",f.parameters(),rule);
+        long first=Instant.parse("2099-01-01T01:00:00Z").toEpochMilli();
+        when(rows.persona("t","c","me","a")).thenReturn("linchong");
+        when(matters.pin(owner,"payer","linchong",pin.code(),pin.sha())).thenReturn(pin);
+        when(rows.insert(eq(owner),eq(id),eq("a"),anyString(),eq(stored),eq(first),anyLong(),eq(pin))).thenAnswer(call->{
+            when(rows.receipt(owner,id)).thenReturn(new Receipt(call.getArgument(3),"ACTIVE"));return 1;
+        });
+        service.create(owner,"payer",id,"a",pin.code(),pin.sha(),f);
+        service.create(owner,"payer",id,"a",pin.code(),pin.sha(),f);
+        verify(scheduler).reschedule(key,first);
+        assertEquals("2099-01-01T09:00+08:00",service.preview(owner,rule,null).getFirst());
+        var changed=new java.util.HashMap<>(rule);changed.put("every",91);
+        assertThrows(PositionSkillException.class,()->service.create(owner,"payer",id,"a",pin.code(),pin.sha(),
+                new Fields(f.input(),null,null,f.parameters(),changed)));
+        assertThrows(PositionSkillException.class,()->service.preview(owner,rule,"not-mine"));
     }
 }

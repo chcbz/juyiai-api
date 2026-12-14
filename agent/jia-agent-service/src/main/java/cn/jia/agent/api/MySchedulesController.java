@@ -31,6 +31,12 @@ public final class MySchedulesController {
     @GetMapping("/tools") public ResponseEntity<?> tools(Authentication auth,@RequestParam String agentId) {
         return RunningExecutionEndpoint.ok(schedules.tools(scope(auth),agentId));
     }
+    record Preview(Map<String,Object> rule,String id) {}
+    @PostMapping("/preview") public ResponseEntity<?> preview(Authentication auth,HttpServletRequest request) {
+        var owner=scope(auth);
+        var data=parse(readBounded(request),Preview.class);
+        return RunningExecutionEndpoint.ok(Map.of("times",schedules.preview(owner,data.rule(),data.id())));
+    }
     @PostMapping("/subscriptions") public ResponseEntity<?> create(Authentication auth,HttpServletRequest request) {
         var owner=scope(auth);
         var data=parse(readBounded(request),Create.class);

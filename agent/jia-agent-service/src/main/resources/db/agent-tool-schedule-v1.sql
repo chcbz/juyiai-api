@@ -9,6 +9,7 @@ CREATE TABLE agent_tool_schedule (
   revision BIGINT NOT NULL DEFAULT 1, tool_input VARCHAR(200) NOT NULL, period VARCHAR(10) NOT NULL,
   end_date CHAR(10) NOT NULL, result_skill VARCHAR(64), tool_parameters JSON,
   state VARCHAR(10) NOT NULL, next_at BIGINT, last_at BIGINT, outcome VARCHAR(16),
+  rule_json JSON, completed BIGINT NOT NULL DEFAULT 0, previous_at BIGINT,
   created_at BIGINT NOT NULL,
   INDEX tool_schedule_owner (tenant_id,client_id,owner_jiacn,created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;

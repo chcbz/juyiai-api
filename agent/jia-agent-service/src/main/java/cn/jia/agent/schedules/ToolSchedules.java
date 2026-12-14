@@ -13,7 +13,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.*;
-import java.time.temporal.TemporalAdjusters;
+import cn.jia.task.scheduling.ScheduleRule;
+import tools.jackson.databind.json.JsonMapper;
+import java.util.Map;
 import java.util.List;
 import java.util.UUID;
 import static cn.jia.agent.position.PositionSkillException.require;
@@ -63,17 +65,40 @@ public class ToolSchedules {
         return new Page(items,rows.reminders(s));
     }
 
-    static long next(String period, long now) {
-        var local = Instant.ofEpochMilli(now).atZone(ZONE);
-        var date = local.toLocalDate();
-        if (local.getHour()>=9) date=date.plusDays(1);
-        var due = switch(period) {
-            case "DAILY" -> date;
-            case "WEEKLY" -> date.with(TemporalAdjusters.nextOrSame(DayOfWeek.MONDAY));
-            case "MONTHLY" -> date.getDayOfMonth()==1 ? date : date.with(TemporalAdjusters.firstDayOfNextMonth());
+    private static final JsonMapper JSON=JsonMapper.builder().build();
+    static Map<String,Object> decode(String json) {
+        return json==null ? null : JSON.readValue(json,new tools.jackson.core.type.TypeReference<Map<String,Object>>(){});
+    }
+    static ScheduleRule compile(String period,String end,Map<String,Object> rule) {
+        if(rule!=null) return ScheduleRule.parse(rule);
+        var legacy=new java.util.HashMap<String,Object>();
+        legacy.put("mode","CALENDAR"); legacy.put("start","1970-01-01T00:00");
+        legacy.put("times",List.of("09:00"));
+        legacy.put("unit",switch(period==null?"":period) {
+            case "DAILY" -> "DAYS";
+            case "WEEKLY" -> "WEEKS";
+            case "MONTHLY" -> "MONTHS";
             default -> throw new PositionSkillException(400,"INVALID_PERIOD");
-        };
-        return due.atTime(9,0).atZone(ZONE).toInstant().toEpochMilli();
+        });
+        if(!period.equals("DAILY")) legacy.put("days",List.of(1));
+        if(end!=null) legacy.put("endDate",end);
+        return ScheduleRule.parse(legacy);
+    }
+    static long next(String period,long now) {
+        return compile(period,null,null).calculator().next(now,0);
+    }
+    public List<String> preview(OwnerScope owner,Map<String,Object> rule,String id) {
+        scope.requireAdmitted(owner.tenantId(),owner.clientId());
+        require(rule!=null,400,"INVALID_RULE");
+        long completed=0;
+        if(id!=null) {
+            var item=rows.find(owner,id);
+            require(item!=null,409,"SUBSCRIPTION_CONFLICT");
+            completed=item.completed();
+        }
+        var schedule=ScheduleRule.parse(rule);
+        return schedule.calculator().preview(System.currentTimeMillis(),completed).stream()
+                .map(at -> Instant.ofEpochMilli(at).atZone(schedule.zone()).toOffsetDateTime().toString()).toList();
     }
 
     static long endExclusive(String end) {
@@ -86,11 +111,18 @@ public class ToolSchedules {
         return text!=null && !text.isBlank() && text.length()<=max && text.equals(text.strip())
                 && text.chars().noneMatch(Character::isISOControl);
     }
-    static long validate(Fields f,long now) {
-        require(f!=null && clean(f.input(),200) && f.period()!=null,400,"INVALID_SUBSCRIPTION");
-        long due=next(f.period(),now);
-        require(due<endExclusive(f.endDate()),400,"NO_REMAINING_RUN");
+    static long validate(Fields f,long now) { return validate(f,now,0); }
+    private static long validate(Fields f,long now,long completed) {
+        require(f!=null && clean(f.input(),200),400,"INVALID_SUBSCRIPTION");
+        if(f.rule()==null) endExclusive(f.endDate());
+        Long due=compile(f.period(),f.endDate(),f.rule()).calculator().next(now,completed);
+        require(due!=null,400,"NO_REMAINING_RUN");
         return due;
+    }
+    private static Fields storage(Fields f) {
+        if(f==null || f.rule()==null) return f;
+        require(f.period()==null && f.endDate()==null,400,"INVALID_RULE");
+        return new Fields(f.input(),"RULE",String.valueOf(f.rule().getOrDefault("endDate","9999-12-31")),f.parameters(),f.rule());
     }
 
     static ScheduleKey key(OwnerScope s,String id) { return new ScheduleKey(s.clientId(),HANDLER,id,""); }
@@ -101,7 +133,9 @@ public class ToolSchedules {
         require(clean(id,36) && UUID.fromString(id).toString().equals(id) && clean(agent,128) && f!=null,400,"INVALID_SUBSCRIPTION");
         String persona=persona(s,agent);
         require(clean(code,24) && clean(publicationSha,64),400,"INVALID_TOOL");
-        String digest=hash(cn.jia.agent.service.SkillCanonicalJson.write(java.util.Arrays.asList(payer,agent,code,publicationSha,f.input(),f.period(),f.endDate(),f.parameters())));
+        var identity=new java.util.ArrayList<Object>(java.util.Arrays.asList(payer,agent,code,publicationSha,f.input(),f.period(),f.endDate(),f.parameters()));
+        if(f.rule()!=null) identity.add(f.rule());
+        String digest=hash(cn.jia.agent.service.SkillCanonicalJson.write(identity));
         var old=rows.receipt(s,id);
         if(old!=null) {
             require(old.creationHash().equals(digest) && !old.state().equals("DELETED"),409,"SUBSCRIPTION_CONFLICT");
@@ -110,7 +144,7 @@ public class ToolSchedules {
         long now=System.currentTimeMillis(), due=validate(f,now);
         var pin=matters.pin(s,payer,persona,code,publicationSha);
         cn.jia.agent.service.ToolResultActions.validate(pin.resultSkill(),f.parameters());
-        require(rows.insert(s,id,agent,digest,f,due,now,pin)==1,409,"SUBSCRIPTION_CONFLICT");
+        require(rows.insert(s,id,agent,digest,storage(f),due,now,pin)==1,409,"SUBSCRIPTION_CONFLICT");
         scheduler.reschedule(key(s,id),due);
     }
 
@@ -124,7 +158,7 @@ public class ToolSchedules {
             require(pin!=null && pin.payer().equals(payer),403,"AGENT_REQUIRED");
             require(pin.equals(matters.pin(s,payer,persona(s,row.agentId()),pin.code(),pin.sha())),409,"TOOL_UNAVAILABLE");
         }
-        var f=new Fields(row.input(),row.period(),row.endDate(),cn.jia.agent.service.ToolResultActions.decode(row.parametersJson()));
+        var f=new Fields(row.input(),row.period(),row.endDate(),cn.jia.agent.service.ToolResultActions.decode(row.parametersJson()),decode(row.ruleJson()));
         String state=row.state();
         Long due=null;
         switch(action) {
@@ -132,12 +166,14 @@ public class ToolSchedules {
             case "pause" -> { require(state.equals("ACTIVE"),409,"SUBSCRIPTION_CONFLICT"); state="PAUSED"; }
             case "resume" -> {
                 require(state.equals("PAUSED"),409,"SUBSCRIPTION_CONFLICT");
-                due=validate(f,System.currentTimeMillis()); state="ACTIVE";
+                due=validate(f,System.currentTimeMillis(),row.completed()); state="ACTIVE";
             }
             case "edit" -> {
-                long first=validate(edit,System.currentTimeMillis());
+                // A legacy form cannot safely replace a richer rule it has never displayed.
+                require(row.ruleJson()==null || edit!=null && edit.rule()!=null,409,"SUBSCRIPTION_CONFLICT");
+                long first=validate(edit,System.currentTimeMillis(),row.completed());
                 cn.jia.agent.service.ToolResultActions.validate(row.resultSkill(),edit.parameters());
-                f=edit;
+                f=storage(edit);
                 if(!state.equals("PAUSED")) { state="ACTIVE"; due=first; }
             }
             default -> throw new PositionSkillException(400,"INVALID_ACTION");

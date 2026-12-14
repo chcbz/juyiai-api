@@ -2,7 +2,7 @@ package cn.jia.task.service.impl;
 
 import cn.jia.core.service.BaseServiceImpl;
 import cn.jia.core.util.DateUtil;
-import cn.jia.core.util.LunarUtil;
+import cn.jia.task.scheduling.TaskPlanRules;
 import cn.jia.task.common.TaskConstants;
 import cn.jia.task.dao.TaskDetailDao;
 import cn.jia.task.dao.TaskItemDao;
@@ -14,7 +14,7 @@ import com.github.pagehelper.PageInfo;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
-import java.util.Calendar;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * @author chc
@@ -27,6 +27,7 @@ public class TaskServiceImpl extends BaseServiceImpl<TaskPlanDao, TaskPlanEntity
 	private TaskDetailDao taskDetailDao;
 
 	@Override
+	@Transactional
 	public TaskPlanEntity create(TaskPlanEntity task) {
 		//保存任务信息
 		baseDao.insert(task);
@@ -46,50 +47,19 @@ public class TaskServiceImpl extends BaseServiceImpl<TaskPlanDao, TaskPlanEntity
 			item.setPlanId(task.getId());
 			item.setStatus(TaskConstants.TASK_STATUS_ENABLE);
 			taskItemDao.insert(item);
-		} else if(TaskConstants.TASK_PERIOD_DATE.equals(task.getPeriod())) {
-			TaskItemEntity item = itemFor(task);
-			item.setPlanId(task.getId());
-			item.setStatus(TaskConstants.TASK_STATUS_ENABLE);
-			item.setExecuteTime(task.getStartTime());
-			taskItemDao.insert(item);
 		} else {
-			Long time = task.getStartTime();
-			Long endTime = task.getEndTime();
-			Calendar calendar = Calendar.getInstance();
-			calendar.setTimeInMillis(time);
-			LunarUtil.Lunar lunar = LunarUtil.solarToLunar(calendar.getTime());
-			int lunarMonth = lunar.lunarMonth;
-			int lunarDay = lunar.lunarDay;
-			do {
-				Calendar c = Calendar.getInstance();
-				c.setTimeInMillis(time);
-				if (TaskConstants.COMMON_YES.equals(task.getLunar())) {
-					LunarUtil.Lunar l = LunarUtil.solarToLunar(c.getTime());
-					int m = l.lunarMonth;
-					int d = l.lunarDay;
-					if((TaskConstants.TASK_PERIOD_YEAR.equals(task.getPeriod()) && lunarMonth == m && lunarDay == d) ||
-							(TaskConstants.TASK_PERIOD_MONTH.equals(task.getPeriod()) && lunarDay == d)) {
-						//保存当前执行点
-						TaskItemEntity item = itemFor(task);
-						item.setPlanId(task.getId());
-						item.setStatus(TaskConstants.TASK_STATUS_ENABLE);
-						item.setExecuteTime(time);
-						taskItemDao.insert(item);
-					}
-					//设置下一个执行点
-					c.add(Calendar.DAY_OF_MONTH, 1);
-				} else {
-					//保存当前执行点
-					TaskItemEntity item = itemFor(task);
-					item.setPlanId(task.getId());
-					item.setExecuteTime(time);
-					taskItemDao.insert(item);
-					//设置下一个执行点
-					//noinspection MagicConstant
-					c.add(task.getPeriod(), 1);
-				}
-				time = c.getTimeInMillis();
-			} while (time < endTime);
+			// Alert queries and financial views still consume this projection. Do not arm a second timer.
+			var rule = TaskPlanRules.compile(task);
+			var calculator = rule.calculator();
+			long cursor = Math.subtractExact(rule.start(), 1);
+			for (Long time = calculator.next(cursor, 0); time != null; time = calculator.next(time, 0)) {
+				TaskItemEntity item = itemFor(task);
+				item.setPlanId(task.getId());
+				item.setExecuteTime(time);
+				if (TaskConstants.TASK_PERIOD_DATE.equals(task.getPeriod()) || TaskConstants.COMMON_YES.equals(task.getLunar()))
+					item.setStatus(TaskConstants.TASK_STATUS_ENABLE);
+				taskItemDao.insert(item);
+			}
 		}
 	}
 
@@ -116,6 +86,7 @@ public class TaskServiceImpl extends BaseServiceImpl<TaskPlanDao, TaskPlanEntity
     }
 
 	@Override
+	@Transactional
 	public TaskPlanEntity update(TaskPlanEntity task) {
 		//保存任务信息
 		baseDao.updateById(task);
