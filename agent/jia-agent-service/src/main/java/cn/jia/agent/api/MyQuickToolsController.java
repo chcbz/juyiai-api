@@ -22,6 +22,14 @@ public final class MyQuickToolsController {
         var s=AgentController.requireJwtScope(auth);
         return new QuickToolMapper.Owner(s.tenantId(),s.clientId(),s.ownerJiacn());
     }
+    record Idea(String title,String description,Map<String,Object> template) {}
+    @PostMapping("/ideas") public ResponseEntity<?> createIdea(Authentication auth,
+            @RequestHeader("Idempotency-Key") String key,@RequestBody cn.jia.core.entity.JsonRequest<Idea> body){
+        var scope=owner(auth);var idea=body==null?null:body.data();
+        PositionSkillException.require(idea!=null && idea.title()!=null,400,"INVALID_TOOL_INPUT");
+        return RunningExecutionEndpoint.ok(lifecycle.createIdea(scope,key,idea.title().strip(),
+                idea.description()==null?"":idea.description().strip(),idea.template()));
+    }
     @GetMapping public ResponseEntity<?> list(Authentication auth,@RequestParam(defaultValue="") String after) {
         var rows=tools.summaries(owner(auth),after);
         var page=rows.subList(0,Math.min(rows.size(),50));

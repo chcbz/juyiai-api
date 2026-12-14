@@ -206,3 +206,8 @@ AMQP/WS同一wire重复限制128KiB无独立依据，改为与transport真实MED
 显式应用 `agent-message-send-v1.sql`。只有可信验证方可授予 agent_message_grant，绑定租户、客户端、本人、好汉、安装 ID、包 SHA、渠道、别名、真实单账号、验证时间、失效时间、正的最小间隔（毫秒）；执行和定时用途分别授权，默认均禁用。无收件授权不投递，填写账号不等于验证。安装更新须重新授权。一次执行只允许一个意图；定时每期一个。先提交限流与去重凭据，再调用渠道；仅记摘要、授权引用与结果。SENDING/UNKNOWN 不重投，ACCEPTED 只表示受理。脚本回执查询限本次活跃执行。
 
 `jia.message.smtp.{host,from,username,password}` 复用邮件客户端，要求 STARTTLS 与证书主机名校验，UTF-8 纯文本。`sms.provider.type=aliyun`、已有 `sms.aliyun` 凭据及 `jia.message.sms.{template,signature}`，需获批模板使用 title/content 变量，超限不拆分、不改发其他渠道。`jia.message.wechat.{endpoint,token}` 只允许受信任的个人微信好友连接器；HTTPS POST Bearer、Idempotency-Key 为操作摘要，JSON 字段 account/title/content/requireFriend=true/expiresAt（毫秒）。必须按键去重、验证好友和期限，202 才算受理。公众号不是个人微信。不配置、未验证或未安装不得假报送达。定向用例 MessageSendSkillTest、ToolScheduleTest、OutboundMessageTransportTest、SmsExternalEmailClientTest 和 Runtime message-send-socket.test.mjs。
+
+### 兵工坊待完善草稿（2026-12-14，需先应用 agent-quick-tool-idea-v1.sql）
+沿 `interface-standard.md` 1.4 和本人 JWT 范围。`POST /agent/my-tools/ideas` 发送 `Idempotency-Key`（16–128 位字母数字、连字符或下划线，Web UUID）与 `{"protocolVersion":1,"requestId":"idea","data":{"title":"分账","description":""}}`。标题去首尾空白后 1–80，简介可省略或空、最长 1200；选填 template 为无承办 ID、技能及 execution 的事项模板，仅作素材。成功 data 与本人列表单项一致：`{"code":"t_aaaaaaaaaaaaaaaaaaaaaa","title":"分账","description":"","operation":"idea","published":false,"listed":false,"changed":false}`。同身份同键重试仅返回未变更的原草稿，异参、已变更或删除返回 409，事务内保留摘要与随机码，避免复活已删除工具。
+
+`idea` 不是执行类型，不可试办、发布。仅此状态可用原 `/basics` 清空简介，保留模板。密议 lookup 后以同 code 和 revision 走原 edit 提交完整 code/task，仍走完整校验、版本冲突和显式发布。回归：ExecutionQuickToolsTest、Web hall-armory。未执行生产 DDL。

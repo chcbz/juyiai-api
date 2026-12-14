@@ -75,8 +75,15 @@ final class QuickToolContract {
         var config=(Map<?,?>)doc.get("execution");
         return Map.of("mode","program","language",(String)config.get("language"),"entry",(String)config.get("entry"),"source",(String)config.get("source"));
     }
-    static String taskDraft(Map<?,?> doc) {
+    static String taskDraft(Map<?,?> doc) { return taskDraft(doc,false); }
+    // A seed is inert data inside an idea. Never accepted by document() for execution/publication.
+    static String taskDraft(Map<?,?> doc,boolean seed) {
         var keys=Set.of("title","description","operation","agentId","skillKey","inputLabel","delivery","output","priceWen","files");
+        if(seed){
+            require("task".equals(doc.get("operation")) && !doc.containsKey("execution"),400,"INVALID_TASK_TEMPLATE_FIELDS");
+            keys=new java.util.HashSet<>(keys);
+            keys.removeAll(List.of("agentId","skillKey"));
+        }
         validateFiles(doc);
         var actual=new java.util.HashSet<>(doc.keySet());actual.remove("acceptanceMode");actual.remove("outputMimeType");
         if(actual.remove("execution"))program(doc);
@@ -90,6 +97,7 @@ final class QuickToolContract {
         acceptanceMode(doc);
         require(actual.equals(keys),400,"INVALID_TASK_TEMPLATE_FIELDS");
         for (var key: List.of("title","description","agentId","skillKey","inputLabel","delivery")) {
+            if(!keys.contains(key))continue;
             int limit = switch(key) {case "description", "delivery" -> 1200; case "agentId" -> 100; case "skillKey" -> 64; default -> 80;};
             require(doc.get(key) instanceof String s && !s.isBlank() && s.length()<=limit,400,"INVALID_TASK_TEMPLATE_TEXT");
         }

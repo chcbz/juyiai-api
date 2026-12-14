@@ -25,8 +25,14 @@ public interface QuickToolMapper {
     record AuthorDraft(long revision,String document,boolean published,boolean listed,boolean changed) {}
     @Select("SELECT revision,CAST(draft_json AS CHAR) AS document,(published_json IS NOT NULL) AS published,listed,"+CHANGED+" FROM agent_quick_tool WHERE "+OWN+" AND code=#{code}")
     AuthorDraft authorDraft(@Param("s") Owner s,@Param("code") String code);
-    record Summary(String code,String title,boolean published,boolean listed,boolean changed) {}
-    @Select("SELECT code,JSON_UNQUOTE(JSON_EXTRACT(draft_json,'$.title')) AS title,(published_json IS NOT NULL) AS published,listed,"+CHANGED+" FROM agent_quick_tool WHERE "+OWN+" AND code>#{after} ORDER BY code LIMIT 51")
+    record IdeaRequest(String documentSha,String code) {}
+    @Insert("INSERT INTO agent_quick_tool_idea_request(request_sha,document_sha,code) VALUES(#{key},#{sha},#{code}) ON DUPLICATE KEY UPDATE request_sha=request_sha")
+    void reserveIdea(@Param("key") String key,@Param("sha") String sha,@Param("code") String code);
+    @Select("SELECT document_sha AS documentSha,code FROM agent_quick_tool_idea_request WHERE request_sha=#{key} FOR UPDATE")
+    IdeaRequest ideaRequest(@Param("key") String key);
+    record Summary(String code,String title,boolean published,boolean listed,boolean changed,String operation,String description) {}
+    @Select("SELECT code,JSON_UNQUOTE(JSON_EXTRACT(draft_json,'$.title')) AS title,(published_json IS NOT NULL) AS published,listed,"+CHANGED+
+            ",JSON_UNQUOTE(JSON_EXTRACT(draft_json,'$.operation')) AS operation,JSON_UNQUOTE(JSON_EXTRACT(draft_json,'$.description')) AS description FROM agent_quick_tool WHERE "+OWN+" AND code>#{after} ORDER BY code LIMIT 51")
     List<Summary> summaries(@Param("s") Owner s,@Param("after") String after);
     @Select(CURRENT+" AND code=#{code}") Draft owned(@Param("s") Owner s,@Param("code") String code);
     @Select(CURRENT+" AND code=#{code} FOR SHARE") Draft lockOwnedDraft(@Param("s") Owner s,@Param("code") String code);

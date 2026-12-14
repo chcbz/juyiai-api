@@ -16,6 +16,51 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class ExecutionQuickToolsTest {
+    @Test void manualIdeaIsPrivateIdempotentAndNeverExecutableUntilCompleted() throws Exception {
+        var repo=mock(QuickToolMapper.class);
+        var lifecycle=new QuickToolLifecycle(repo,mock(QuickToolPublicationCheck.class),true);
+        var mvc=MockMvcBuilders.standaloneSetup(new MyQuickToolsController(repo,mock(QuickToolWeChatCode.class),lifecycle)).build();
+        var jwt=org.springframework.security.oauth2.jwt.Jwt.withTokenValue("fixture").header("alg","none")
+                .claim("tenant_id","t").claim("client_id","c").claim("jiacn","me").build();
+        var auth=new org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken(jwt,List.of());
+        var owner=new QuickToolMapper.Owner("t","c","me");
+        var receipts=new HashMap<String,QuickToolMapper.IdeaRequest>();
+        doAnswer(call->{receipts.putIfAbsent(call.getArgument(0),new QuickToolMapper.IdeaRequest(call.getArgument(1),call.getArgument(2)));return null;})
+                .when(repo).reserveIdea(anyString(),anyString(),anyString());
+        when(repo.ideaRequest(anyString())).thenAnswer(call->receipts.get((String)call.getArgument(0)));
+        var doc=SkillCanonicalJson.write(Map.of("operation","idea","title","分账","description",""));
+        when(repo.create(eq(owner),anyString(),eq(doc),anyLong())).thenReturn(1);
+        var key="e2483ca7-434d-4ecf-9989-276d22c3ad1b";
+        var create=post("/agent/my-tools/ideas").principal(auth).header("Idempotency-Key",key).contentType("application/json").content("""
+                {"protocolVersion":1,"requestId":"idea","data":{"title":" 分账 "}}
+                """);
+        mvc.perform(create).andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.operation").value("idea"));
+        var code=receipts.values().iterator().next().code();
+        when(repo.owned(owner,code)).thenReturn(new QuickToolMapper.Draft(code,1,doc,false,false));
+        mvc.perform(create).andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.code").value(code));
+        verify(repo,times(1)).create(eq(owner),eq(code),eq(doc),anyLong());
+        assertThrows(PositionSkillException.class,()->lifecycle.createIdea(owner,key,"不同","",null));
+        assertThrows(PositionSkillException.class,()->lifecycle.createIdea(owner,key," ","",null));
+        assertThrows(PositionSkillException.class,()->lifecycle.publish(owner,code,1,true));
+        assertThrows(PositionSkillException.class,()->lifecycle.editBasics(owner,code,2,"新名称",""));
+        when(repo.editBasics(eq(owner),eq(code),eq(1L),eq("新名称"),eq(""),anyLong())).thenReturn(1);
+        lifecycle.editBasics(owner,code,1,"新名称","");
+        var complete=Map.<String,Object>of("operation","code","title","分账","description","按人数分摊","files",Map.of("index.html","<p>ok</p>","style.css","","main.js",""));
+        when(repo.edit(eq(owner),eq(code),eq(1L),anyString(),anyLong())).thenReturn(1);
+        lifecycle.editDraft(owner,code,1,complete);
+        verify(repo,never()).publish(any(),anyString(),anyLong(),anyBoolean(),anyLong());
+        when(repo.owned(owner,code)).thenReturn(null);
+        mvc.perform(create).andExpect(status().isConflict());
+        when(repo.create(any(),anyString(),eq(doc),anyLong())).thenReturn(1);
+        assertNotEquals(code,lifecycle.createIdea(new QuickToolMapper.Owner("t","c","other"),key,"分账","",null).code());
+    }
+    @Test void seedTemplateHasNoExecutorAndCannotBeSubmittedAsACompleteTool(){
+        var seed=Map.<String,Object>of("operation","task","title","工具","description","用途","delivery","结果","inputLabel","输入",
+                "output","image","priceWen",0,"files",Map.of("index.html","<p>ok</p>","style.css","","main.js",""));
+        QuickToolContract.taskDraft(seed,true);
+        assertThrows(PositionSkillException.class,()->QuickToolContract.document(seed));
+        assertThrows(PositionSkillException.class,()->QuickToolContract.document(Map.of("operation","idea","template",seed)));
+    }
     @Test void runtimeActivityOnlyAdmitsExactAuthenticatedPostLane(){
         String path="/internal/agent/executions/exec/runs/run/activity";
         var req=new org.springframework.mock.web.MockHttpServletRequest("POST",path);
