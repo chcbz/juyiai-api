@@ -217,7 +217,7 @@ class ExecutionQuickToolsTest {
         when(db.queryForMap(anyString(),anyString())).thenReturn(Map.of("request_sha",request),Map.of("request_sha",request,"task_id","prior","price_wen",12L));
         when(repo.lockOwnedDraft(any(),eq(code))).thenReturn(new QuickToolMapper.Draft(code,1,"{}",false,false));
         when(lifecycle.taskTerms(any(),any(),eq(1L))).thenReturn(new PublishedToolOrders.Publication("Tool","result","agent","text/plain",12,null,1,"manual",null,null));
-        when(db.queryForList(anyString(),eq(String.class),eq("t"),eq("c"),eq("agent"),eq(16))).thenReturn(Collections.nCopies(4,"me"));
+        when(db.queryForList(anyString(),eq("t"),eq("c"),eq("agent"),eq(16))).thenReturn(Collections.nCopies(4,Map.of("owner_jiacn","me")));
         withTransaction(()->{
             var failure=assertThrows(PositionSkillException.class,()->orders.tryDraft(actor,code,UUID.randomUUID().toString(),sha,"sample"));
             assertEquals(429,failure.status());assertEquals("TOOL_QUEUE_BUSY",failure.getMessage());
@@ -231,6 +231,38 @@ class ExecutionQuickToolsTest {
             TransactionSynchronizationManager.getSynchronizations().forEach(s->s.afterCompletion(status));
             TransactionSynchronizationManager.clear();
         }
+    }
+    @Test void stalePageCannotSellLastSlotTwiceAndRollbackReleasesIt(){
+        var db=mock(org.springframework.jdbc.core.JdbcTemplate.class);
+        var now=new java.util.concurrent.atomic.AtomicLong();
+        var guard=new ToolOrderCapacity(5,16,now::get);
+        var a=new cn.jia.agent.hosting.HostingRentHttp.Actor("payer","t","c","me");
+        var b=new cn.jia.agent.hosting.HostingRentHttp.Actor("payer2","t","c","other");
+        when(db.queryForList(anyString(),eq("t"),eq("c"),anyString(),eq(16)))
+                .thenReturn(Collections.nCopies(15,Map.of("owner_jiacn","prior")));
+        withTransaction(()->{
+            guard.admit(a,"agent",db).bind("1");
+            assertEquals(429,assertThrows(PositionSkillException.class,()->guard.admit(b,"agent",db)).status());
+        },1);
+        withTransaction(()->guard.admit(a,"agent",db).bind("2"),0);
+        withTransaction(()->{
+            assertEquals(429,assertThrows(PositionSkillException.class,()->guard.admit(b,"agent",db)).status());
+            guard.admit(b,"different",db);
+        },1);
+        now.addAndGet(2_000_000_000L);
+        withTransaction(()->guard.admit(b,"agent",db),1);
+    }
+    @Test void publishedTaskCountsOnceEvenWhenReadersHaveDifferentSnapshots(){
+        var db=mock(org.springframework.jdbc.core.JdbcTemplate.class);
+        var guard=new ToolOrderCapacity(5,16,()->0L);
+        var a=new cn.jia.agent.hosting.HostingRentHttp.Actor("payer","t","c","me");
+        withTransaction(()->guard.admit(a,"agent",db).bind("12"),0);
+        var rows=new ArrayList<Map<String,Object>>(Collections.nCopies(2,Map.of("owner_jiacn","me")));
+        rows.add(Map.of("owner_jiacn","me","task_id","12"));
+        when(db.queryForList(anyString(),eq("t"),eq("c"),eq("agent"),eq(16))).thenReturn(rows);
+        withTransaction(()->guard.admit(a,"agent",db),1);
+        rows.set(2,Map.of("owner_jiacn","me","task_id","13"));
+        withTransaction(()->assertThrows(PositionSkillException.class,()->guard.admit(a,"agent",db)),1);
     }
     @Test void submittingOwnerCannotExhaustSharedCapacityAndPermitsReturn(){
         var db=mock(org.springframework.jdbc.core.JdbcTemplate.class);var guard=new ToolOrderCapacity(5,16);
