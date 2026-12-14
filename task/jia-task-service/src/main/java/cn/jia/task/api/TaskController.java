@@ -29,6 +29,25 @@ public class TaskController {
     @Autowired
     private TaskService taskService;
 
+    @Autowired(required=false)
+    private cn.jia.task.scheduling.TaskPlanProjection projection;
+
+    private String owner() {
+        var context=EsContextHolder.getContext();
+        tenantPolicy.tenantForClient(context.getClientId());
+        String owner=context.getJiacn();
+        if (owner==null || owner.isBlank() || "0".equals(owner))
+            throw new org.springframework.security.access.AccessDeniedException("Missing plan owner");
+        return owner;
+    }
+
+    private TaskPlanEntity owned(Long id) {
+        var plan=taskService.getInOwnerScope(tenantPolicy.businessTenantId(),
+                EsContextHolder.getContext().getClientId(),owner(),id);
+        if (plan==null) throw new org.springframework.security.access.AccessDeniedException("Plan unavailable");
+        return plan;
+    }
+
     @Autowired
     private FixedTenantAdmissionPolicy tenantPolicy;
 
@@ -41,7 +60,7 @@ public class TaskController {
     @PreAuthorize("hasAuthority('task-get')")
     @RequestMapping(value = "/get", method = RequestMethod.GET)
     public Object findById(@RequestParam(name = "id") Long id) throws Exception {
-        TaskPlanEntity task = taskService.get(id);
+        TaskPlanEntity task = owned(id);
         return JsonResult.success(task);
     }
 
@@ -57,6 +76,8 @@ public class TaskController {
         TaskPlanEntity task = protocolRequest == null ? null : protocolRequest.data();
         task.setTenantId(tenantPolicy.businessTenantId());
         task.setClientId(EsContextHolder.getContext().getClientId());
+        task.setId(null);
+        task.setJiacn(owner());
         taskService.create(task);
         return JsonResult.success();
     }
@@ -72,6 +93,8 @@ public class TaskController {
     public Object update(@RequestBody JsonRequest<TaskPlanEntity> protocolRequest) {
         TaskPlanEntity task = protocolRequest == null ? null : protocolRequest.data();
         task.setTenantId(tenantPolicy.businessTenantId());
+        task.setJiacn(owned(task.getId()).getJiacn());
+        task.setClientId(EsContextHolder.getContext().getClientId());
         taskService.update(task);
         return JsonResult.success();
     }
@@ -85,6 +108,7 @@ public class TaskController {
     @PreAuthorize("hasAuthority('task-delete')")
     @RequestMapping(value = "/delete", method = RequestMethod.DELETE)
     public Object delete(@RequestParam(name = "id") Long id) {
+        owned(id);
         taskService.delete(id);
         return JsonResult.success();
     }
@@ -98,6 +122,7 @@ public class TaskController {
     @PreAuthorize("hasAuthority('task-cancel')")
     @RequestMapping(value = "/cancel", method = RequestMethod.DELETE)
     public Object cancel(@RequestParam(name = "id") Long id) {
+        owned(id);
         taskService.cancel(id);
         return JsonResult.success();
     }
@@ -112,6 +137,7 @@ public class TaskController {
     public Object search(@RequestBody JsonRequest<JsonRequestPage<TaskPlanVO>> protocolRequest) {
         JsonRequestPage<TaskPlanVO> page = protocolRequest == null ? null : protocolRequest.data();
         TaskPlanVO plan = Optional.ofNullable(page.getSearch()).orElse(new TaskPlanVO());
+        plan.setJiacn(owner());
         plan.setTenantId(tenantPolicy.businessTenantId());
         plan.setClientId(EsContextHolder.getContext().getClientId());
         PageInfo<TaskPlanEntity> taskList = taskService.findPage(plan, page.getPageNum(), page.getPageSize(), page.getOrderBy());
@@ -124,11 +150,17 @@ public class TaskController {
      *
      * @return 任务明细列表
      */
+    @PreAuthorize("isAuthenticated()")
     @RequestMapping(value = "/item/search", method = RequestMethod.POST)
     public Object searchItem(@RequestBody JsonRequest<JsonRequestPage<TaskDetailVO>> protocolRequest) {
         JsonRequestPage<TaskDetailVO> page = protocolRequest == null ? null : protocolRequest.data();
         TaskDetailVO item = Optional.ofNullable(page.getSearch()).orElse(new TaskDetailVO());
         item.setTenantId(tenantPolicy.businessTenantId());
+        item.setJiacn(owner());
+        item.setClientId(EsContextHolder.getContext().getClientId());
+        if (item.getStatus()==null) item.setStatus(1);
+        if (projection!=null && item.getTimeEnd()!=null && item.getTimeStart()!=null && item.getTimeStart()<item.getTimeEnd())
+            projection.calendar(item.getClientId(),item.getJiacn(),item.getTimeEnd());
         PageInfo<TaskDetailEntity> taskList = taskService.findItems(item, page.getPageNum(), page.getPageSize(), page.getOrderBy());
         JsonResultPage<TaskDetailEntity> result = JsonResultPage.page(taskList.getList(), taskList.getPageNum(), taskList.getPageSize(), taskList.getTotal());
         return result;

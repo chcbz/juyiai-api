@@ -20,6 +20,10 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Calendar;
+import cn.jia.task.scheduling.*;
+import cn.jia.task.mapper.TaskPlanCursorMapper;
+import cn.jia.task.mapper.ScheduledWorkMapper;
+import static org.mockito.Mockito.*;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -189,6 +193,7 @@ class TaskPlanTenantPersistenceTest {
         config.addMapper(TaskPlanMapper.class);
         config.addMapper(TaskItemMapper.class);
         config.addMapper(TaskDetailMapper.class);
+        config.addMapper(TaskPlanCursorMapper.class);
         var factory = new MybatisSqlSessionFactoryBean();
         factory.setDataSource(source);
         factory.setConfiguration(config);
@@ -200,6 +205,56 @@ class TaskPlanTenantPersistenceTest {
         pagination.setProperties(properties);
         factory.setPlugins(pagination, new TaskTenantConfiguration().taskPlanTenantInterceptor(policy));
         return new SqlSessionTemplate(factory.getObject());
+    }
+
+    @Test void durableProjectionDoesNotReplayOrReplaceHistory() throws Exception {
+        jdbc.execute("CREATE TABLE task_plan_cursor(tenant_id VARCHAR(50),client_id VARCHAR(50),plan_id BIGINT PRIMARY KEY,owner_jiacn VARCHAR(32),next_at BIGINT)");
+        var template=processSession("0");
+        var clock=mock(ScheduledWorkMapper.class);
+        var scheduler=mock(ScheduleService.class);
+        var manager=new org.springframework.jdbc.datasource.DataSourceTransactionManager(source);
+        var tx=new org.springframework.transaction.support.TransactionTemplate(manager);
+        var projection=new TaskPlanProjection(template.getMapper(TaskPlanCursorMapper.class),
+                (TaskItemDaoImpl)ReflectionTestUtils.getField(service,"taskItemDao"),clock,scheduler,
+                new FixedTenantAdmissionPolicy("0","client-A"),manager);
+        ReflectionTestUtils.setField(service,"projection",projection);
+        long start=1800000000000L, day=86400000L;
+        when(clock.nowMillis()).thenReturn(start-day);
+        var p=plan("0").setPeriod(5).setType(3).setStatus(1).setStartTime(start).setEndTime(start+500*day);
+        tx.executeWithoutResult(st -> service.create(p));
+        var key=new ScheduleKey("client-A",projection.getName(),p.getId().toString(),"");
+        verify(scheduler).reschedule(key,start-600000);
+        projection.calendar("client-A","other",start+day);
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM task_item",Integer.class));
+        when(clock.nowMillis()).thenReturn(start+1);
+        var invocation=new ScheduledInvocation("0",key,1);
+        projection.executeScheduled(invocation);
+        projection.executeScheduled(invocation);
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM task_item",Integer.class));
+        projection.calendar("client-A","owner-A",start+3*day);
+        assertEquals(3,jdbc.queryForObject("SELECT COUNT(*) FROM task_item",Integer.class));
+        tx.executeWithoutResult(st -> service.update(new TaskPlanEntity().setId(p.getId()).setName("renamed")));
+        assertEquals(start+3*day,jdbc.queryForObject("SELECT next_at FROM task_plan_cursor",Long.class));
+        tx.executeWithoutResult(st -> service.update(new TaskPlanEntity().setId(p.getId()).setPeriod(3)));
+        assertEquals(start+7*day,jdbc.queryForObject("SELECT next_at FROM task_plan_cursor",Long.class));
+        tx.executeWithoutResult(st -> service.cancel(p.getId()));
+        projection.executeScheduled(invocation);
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM task_plan_cursor",Integer.class));
+        assertEquals(start,jdbc.queryForObject("SELECT execute_time FROM task_item WHERE status=1",Long.class));
+        assertThrows(IllegalArgumentException.class,() -> tx.executeWithoutResult(st ->
+                service.create(plan("0").setPeriod(6).setStatus(1).setStartTime(start-day))));
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM task_plan",Integer.class));
+    }
+
+    @Test void legacySeekKeepsAnchorAndLunarDay() {
+        long start=1609459200123L;
+        var p=plan("0").setPeriod(13).setStartTime(start).setEndTime(start+500*86400000L);
+        assertEquals(start+1000001000L,TaskPlanRules.firstAtOrAfter(TaskPlanRules.compile(p),p,start+1000000001L));
+        p.setPeriod(1).setLunar(1);
+        var rule=TaskPlanRules.compile(p);
+        long anniversary=rule.calculator().next(start,0);
+        assertEquals(anniversary,TaskPlanRules.firstAtOrAfter(rule,p,anniversary));
+        assertNull(TaskPlanRules.firstAtOrAfter(rule,p,anniversary+1));
     }
 
     private TaskPlanEntity plan(String tenant) {

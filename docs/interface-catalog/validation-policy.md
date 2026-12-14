@@ -228,3 +228,6 @@ Runtime 通过标准 v1 POST `/internal/agent/executions/messages/take`（instal
 
 ### 通用调度规则（2026-12-14，候选）
 `POST /agent/my-schedules/preview` 使用 Q.data `{rule,id?}`（编辑时带本人 id），只读返回 R.data.times，最多五个带偏移的时间。订阅 fields 使用 rule 或原 period/endDate，禁止混用。rule.start 为本地 YYYY-MM-DDTHH:mm，zone 默认 Asia/Shanghai；ONCE、INTERVAL（every 正整数，unit MINUTES/HOURS/DAYS/WEEKS/MONTHS/YEARS）、CALENDAR（后四种 unit、times 数组 HH:mm，周 days=1–7，月/年 days=1–31 或 LAST，年另填 month）。缺日及夏令时缺口跳过，重叠取较早偏移。endDate 含当地当天，或 count 为新规则累计成功创建事项上限（编辑、恢复不重置），都不填为长期。misfire 默认 COALESCE，下一期也已到时 SKIP 才跳过，不消耗次数。拒绝未知规则、handler、无效日期，防止越权或误派单；保存无未来点拒绝。内部 Cron 不开放注册。回归 ScheduleRuleTest、CronScheduleDispatcherTest、ToolScheduleTest、TaskPlanTenantPersistenceTest。旧库先执行 agent-tool-schedule-v2-upgrade.sql，新库只用新版 v1 建表；未切齐执行节点前禁止写新规则。
+
+### 2026-12-15 TaskPlan 明细
+任务接口以认证上下文绑定用户、应用、租户，避免代查或改变他人计划；仅新增或改期时拒绝无剩余执行点的启用计划，不重放历史。日历单次扩展超过4096条整笔回滚，避免远期高频请求放大写入，后台每批128条续算。回归：TaskControllerTenantTest、TaskPlanTenantPersistenceTest。

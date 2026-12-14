@@ -29,6 +29,6 @@ public class TaskItemDaoImpl extends BaseDaoImpl<TaskItemMapper, TaskItemEntity>
         entity.setStatus(0);
         return baseMapper.update(entity, Wrappers.lambdaUpdate(TaskItemEntity.class)
                 .eq(TaskItemEntity::getPlanId, planId)
-                .ge(TaskItemEntity::getExecuteTime, time));
+                .and(w -> w.ge(TaskItemEntity::getExecuteTime, time).or().isNull(TaskItemEntity::getExecuteTime)));
     }
 }

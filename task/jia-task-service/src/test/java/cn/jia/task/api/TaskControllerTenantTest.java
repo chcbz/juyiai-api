@@ -24,13 +24,18 @@ class TaskControllerTenantTest {
             ReflectionTestUtils.setField(controller, "taskService", service);
             ReflectionTestUtils.setField(controller, "tenantPolicy",
                     new FixedTenantAdmissionPolicy(tenant, "client"));
-            var context = new EsContext(); context.setClientId("client");
+            var context = new EsContext(); context.setClientId("client"); context.setJiacn("owner");
             EsContextHolder.setContext(context);
             var plan = new TaskPlanEntity(); plan.setTenantId("forged");
             controller.create(new JsonRequest<>(1, "create", plan));
             assertEquals(tenant, plan.getTenantId());
             assertEquals("client", plan.getClientId());
             verify(service).create(plan);
+            assertEquals("owner",plan.getJiacn());
+            plan.setId(1L);
+            org.mockito.Mockito.when(service.getInOwnerScope(tenant,"client","owner",1L)).thenReturn(plan);
+            org.junit.jupiter.api.Assertions.assertThrows(org.springframework.security.access.AccessDeniedException.class,
+                    () -> controller.cancel(2L));
             plan.setTenantId("forged");
             controller.update(new JsonRequest<>(1, "update", plan));
             assertEquals(tenant, plan.getTenantId());

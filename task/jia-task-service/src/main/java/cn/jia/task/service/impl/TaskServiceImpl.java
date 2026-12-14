@@ -3,6 +3,9 @@ package cn.jia.task.service.impl;
 import cn.jia.core.service.BaseServiceImpl;
 import cn.jia.core.util.DateUtil;
 import cn.jia.task.scheduling.TaskPlanRules;
+import cn.jia.task.scheduling.TaskPlanProjection;
+import java.util.Objects;
+import java.io.Serializable;
 import cn.jia.task.common.TaskConstants;
 import cn.jia.task.dao.TaskDetailDao;
 import cn.jia.task.dao.TaskItemDao;
@@ -25,12 +28,18 @@ public class TaskServiceImpl extends BaseServiceImpl<TaskPlanDao, TaskPlanEntity
 	private TaskItemDao taskItemDao;
 	@Autowired
 	private TaskDetailDao taskDetailDao;
+	@Autowired(required=false)
+	private TaskPlanProjection projection;
 
 	@Override
 	@Transactional
 	public TaskPlanEntity create(TaskPlanEntity task) {
 		//保存任务信息
 		baseDao.insert(task);
+		if (projection!=null && !TaskConstants.TASK_PERIOD_ALLTIME.equals(task.getPeriod())) {
+			projection.register(projection.lock(task.getId()),projection.now());
+			return task;
+		}
 		//保存任务执行明细
 		saveItems(task);
 		return task;
@@ -88,6 +97,25 @@ public class TaskServiceImpl extends BaseServiceImpl<TaskPlanDao, TaskPlanEntity
 	@Override
 	@Transactional
 	public TaskPlanEntity update(TaskPlanEntity task) {
+		if (projection!=null) {
+			var old=projection.lock(task.getId());
+			task.setTenantId(old.getTenantId());
+			task.setClientId(old.getClientId());
+			task.setJiacn(old.getJiacn());
+			baseDao.updateById(task);
+			var current=projection.lock(task.getId());
+			if (Objects.equals(old.getPeriod(),current.getPeriod()) && Objects.equals(old.getLunar(),current.getLunar())
+					&& Objects.equals(old.getStartTime(),current.getStartTime()) && Objects.equals(old.getEndTime(),current.getEndTime())
+					&& Objects.equals(old.getStatus(),current.getStatus())) return current;
+			projection.stop(old);
+			long now=projection.now();
+			taskItemDao.cancelByPlan(old.getId(),now);
+			if (TaskConstants.TASK_STATUS_ENABLE.equals(current.getStatus())) {
+				if (TaskConstants.TASK_PERIOD_ALLTIME.equals(current.getPeriod())) saveItems(current);
+				else projection.register(current,now);
+			}
+			return current;
+		}
 		//保存任务信息
 		baseDao.updateById(task);
 		//清空原有任务执行明细
@@ -104,14 +132,23 @@ public class TaskServiceImpl extends BaseServiceImpl<TaskPlanDao, TaskPlanEntity
 	}
 
 	@Override
+	@Transactional
+	public boolean delete(Serializable id) {
+		if (projection!=null) projection.stop(projection.lock(Long.parseLong(id.toString())));
+		return super.delete(id);
+	}
+
+	@Override
+	@Transactional
 	public void cancel(Long id) {
+		if (projection!=null) projection.stop(projection.lock(id));
 		//失效当前任务
 		TaskPlanEntity task = new TaskPlanEntity();
 		task.setId(id);
 		task.setStatus(TaskConstants.TASK_STATUS_DISABLE);
 		baseDao.updateById(task);
 		//失效还没有执行的任务明细
-		Long now = DateUtil.nowTime();
+		Long now = projection==null ? DateUtil.nowTime() : projection.now();
 		taskItemDao.cancelByPlan(id, now);
 	}
 
