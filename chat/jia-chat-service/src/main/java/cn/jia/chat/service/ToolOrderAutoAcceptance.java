@@ -42,13 +42,22 @@ public class ToolOrderAutoAcceptance {
         WHERE b.source_business_action_id=? AND b.task_id=? AND b.tenant_id=? AND b.client_id=? AND b.owner_jiacn=? AND b.status='ADMITTED'
           AND s.state='RESULT_COMMITTED' AND l.state='RESULT_COMMITTED' AND o.output_state='COMMITTED'
         """;
-    // Discovery only: never lease a still-running order. SOURCE below remains authoritative.
+    // Discovery only: a later turn must not repeatedly wake a failed original request. SOURCE below remains authoritative.
+    // Match the indexed outbox collation on the order side; binary casts here force a scan per order.
     static final String READY="""
         SELECT operation_sha,task_id,tenant_id,client_id,owner_jiacn,result_action FROM agent_quick_tool_order q
         WHERE acceptance_status='pending' AND acceptance_mode='auto' AND next_review_at<=?
-          AND EXISTS (SELECT 1 FROM chat_interaction_step s WHERE s.tenant_id=BINARY q.tenant_id
-            AND s.client_id=BINARY q.client_id AND s.owner_jiacn=BINARY q.owner_jiacn AND s.task_id=BINARY q.task_id
-            AND s.step_number=1 AND s.kind='EXECUTE' AND s.state='RESULT_COMMITTED')
+          AND EXISTS (
+            SELECT 1 FROM agent_task_bounty_bootstrap_outbox b
+            JOIN chat_interaction_step s ON s.tenant_id=b.tenant_id AND s.client_id=b.client_id
+              AND s.owner_jiacn=b.owner_jiacn AND s.task_id=b.task_id AND s.request_id=b.admitted_request_id
+              AND s.conversation_id=b.admitted_conversation_id AND s.assignment_revision=b.assignment_revision
+              AND s.grant_id=b.grant_id AND s.step_number=1 AND s.kind='EXECUTE' AND s.state='RESULT_COMMITTED'
+            WHERE b.tenant_id=q.tenant_id COLLATE utf8mb4_0900_bin
+              AND b.client_id=q.client_id COLLATE utf8mb4_0900_bin
+              AND b.owner_jiacn=q.owner_jiacn COLLATE utf8mb4_0900_bin
+              AND b.task_id=BINARY q.task_id AND b.status='ADMITTED'
+              AND b.source_business_action_id=CONVERT(CONCAT('ASSIGN_AND_START:fixed-tool-',q.operation_sha) USING utf8mb4) COLLATE utf8mb4_0900_bin)
         """;
     private static final RowMapper<Order> ORDER=(r,i)->new Order(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5),r.getString(6));
 

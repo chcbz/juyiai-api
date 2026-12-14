@@ -55,6 +55,37 @@ class WorkspaceProjectionQueryMySqlTest extends SkillManagementMySqlFixture {
         for (String id : List.of("a", "b", "c"))
             assertTrue(projector.pendingExecution(new WorkspaceExecutionProjectionHint("0","client","owner",id)).isEmpty());
     }
+    @Test void autoReviewRequiresTheOriginalAdmittedRequestForWakeAndRecovery() {
+        jdbc.execute("ALTER TABLE chat_interaction_step ADD task_id VARCHAR(50), ADD conversation_id VARCHAR(50), ADD assignment_revision BIGINT, ADD grant_id VARCHAR(50), ADD step_number INT");
+        jdbc.execute("ALTER TABLE chat_interaction_step CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin");
+        jdbc.execute("""
+            CREATE TABLE agent_task_bounty_bootstrap_outbox (tenant_id VARCHAR(50),client_id VARCHAR(50),owner_jiacn VARCHAR(50),
+              task_id VARCHAR(50),source_business_action_id VARCHAR(100),status VARCHAR(30),admitted_request_id VARCHAR(50),
+              admitted_conversation_id VARCHAR(50),assignment_revision BIGINT,grant_id VARCHAR(50)) COLLATE utf8mb4_0900_bin
+            """);
+        jdbc.execute("""
+            CREATE TABLE agent_quick_tool_order (operation_sha CHAR(64) CHARACTER SET ascii COLLATE ascii_bin,
+              task_id VARCHAR(50),tenant_id VARCHAR(50),client_id VARCHAR(50),owner_jiacn VARCHAR(50),result_action VARCHAR(50),
+              acceptance_status VARCHAR(30),acceptance_mode VARCHAR(30),next_review_at BIGINT) COLLATE utf8mb4_bin
+            """);
+        jdbc.update("INSERT INTO agent_quick_tool_order VALUES ('abc','42','0','c','o',NULL,'pending','auto',100)");
+        jdbc.update("INSERT INTO agent_task_bounty_bootstrap_outbox VALUES ('0','c','o','42','ASSIGN_AND_START:fixed-tool-abc','ADMITTED','first','conv',1,'grant')");
+        jdbc.update("""
+            INSERT INTO chat_interaction_step VALUES
+              ('0','c','o','first','a','EXECUTE','FAILED','42','conv',1,'grant',1),
+              ('0','c','o','later','b','EXECUTE','RESULT_COMMITTED','42','conv',1,'grant',1)
+            """);
+        String scan=ToolOrderAutoAcceptance.READY+" ORDER BY next_review_at,operation_sha LIMIT 8";
+        String wake=ToolOrderAutoAcceptance.READY+" AND tenant_id=? AND client_id=? AND owner_jiacn=? AND task_id=?";
+        assertTrue(jdbc.queryForList(scan,100).isEmpty());
+        assertTrue(jdbc.queryForList(wake,100,"0","c","o","42").isEmpty());
+        jdbc.update("UPDATE chat_interaction_step SET state='RESULT_COMMITTED' WHERE request_id='first'");
+        assertEquals(1,jdbc.queryForList(scan,100).size());
+        assertEquals(1,jdbc.queryForList(wake,100,"0","c","o","42").size());
+        assertTrue(jdbc.queryForList(scan,99).isEmpty());
+        jdbc.update("UPDATE agent_quick_tool_order SET operation_sha='ABC'");
+        assertTrue(jdbc.queryForList(scan,100).isEmpty());
+    }
     @Test void exactScopeRejectsCaseAndTrailingSpaceAliases() {
         row("exec","RESULT_COMMITTED",6);
         for(var hint:List.of(new WorkspaceExecutionProjectionHint("0","CLIENT","owner","exec"),
