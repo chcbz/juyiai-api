@@ -1733,20 +1733,22 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
     public cn.jia.agent.service.SkillExecutionService.Inputs inputs(RuntimeScope authenticatedScope,String executionId,String runId,ConversationFence fence) {
         final RuntimeScope scope=executionScope(authenticatedScope,executionId,runId);
         requireSkillEnabled();nativeAuthentication(scope);
-        return withConversationRoot(scope,executionId,runId,true,execution->{
+        return nativeMutation(scope,()->withConversationRoot(scope,executionId,runId,true,execution->{
             if(!Objects.equals(6,execution.getExecutionProtocolVersion()))throw failure(Reason.NOT_FOUND);
             requireConversationFence(scope,execution,fence,false);
             var skill=skillRow(skillOwner(scope),execution.getExecutionId(),false);var snapshot=skillMap(skill.getSnapshotJson());
             var inputs=skillInputs(snapshot);for(var input:inputs)verifySkillInput(skillOwner(scope),execution,input);
             return new cn.jia.agent.service.SkillExecutionService.Inputs(6,execution.getExecutionId(),fence.version(),skill.getSnapshotSha256(),inputs.isEmpty(),inputs);
-        });
+        }));
     }
     private record SkillInputPreparation(String executionId,String taskId,String conversationId,String snapshotDigest,Map<String,Object> input,long generation,String storageUri,String filename) { }
     @Override
     public RuntimeDownload inputContent(RuntimeScope authenticatedScope,String executionId,String runId,String inputRef,ConversationFence fence) {
         final RuntimeScope scope=executionScope(authenticatedScope,executionId,runId);
         requireSkillEnabled();nativeAuthentication(scope);id(inputRef,"inputRef",100);
-        var prepared=withConversationRoot(scope,executionId,runId,true,execution->{
+        // Parallel readers must take the same identity -> task locks before and after IO.
+        // Never hold either transaction across the stream open or transfer.
+        var prepared=nativeMutation(scope,()->withConversationRoot(scope,executionId,runId,true,execution->{
             if(!Objects.equals(6,execution.getExecutionProtocolVersion()))throw failure(Reason.NOT_FOUND);
             requireConversationFence(scope,execution,fence,false);
             var skill=skillRow(skillOwner(scope),execution.getExecutionId(),false);var snapshot=skillMap(skill.getSnapshotJson());
@@ -1759,7 +1761,7 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
                 uri=version.getStorageUri();filename=version.getOriginalFilename();
             }
             return new SkillInputPreparation(execution.getExecutionId(),execution.getTaskId(),execution.getConversationId(),skill.getSnapshotSha256(),input,nativeGeneration(snapshot),uri,filename);
-        });
+        }));
         RuntimeDownload content;
         if(prepared.storageUri()!=null) {
             var stream=storage.openStream(storageScope(scope),prepared.storageUri(),skillString(prepared.input(),"sha256"),skillLong(prepared.input().get("byteLength")),skillString(prepared.input(),"contentMimeType"));

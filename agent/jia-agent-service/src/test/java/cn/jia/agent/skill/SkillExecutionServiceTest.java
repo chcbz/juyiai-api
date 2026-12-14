@@ -356,8 +356,17 @@ public class SkillExecutionServiceTest {
         var input=Map.<String,Object>of("inputRef","source","sourceKind","CURRENT_CONVERSATION_ASSET",
                 "sha256",HASH,"byteLength",3,"contentMimeType","image/png","sourceIdentity",Map.of("kind","CURRENT_CONVERSATION_ASSET"));
         var snap=snapshot();snap.put("inputs",List.of(input));replaceSnapshot(snap);
+        var phases=new ArrayList<String>();
+        var auth=mock(AgentRuntimeAuthenticationService.class);
+        when(auth.withNativeFence(any(),any())).thenAnswer(i->{
+            phases.add("identity");
+            try {return ((Supplier<?>)i.getArgument(1)).get();}
+            finally {phases.add("released");}
+        });service.setRuntimeAuthentication(auth);
+        when(pwe.lock("0","client","owner","exec")).thenAnswer(i->{phases.add("execution");return execution;});
         var closed=new java.util.concurrent.atomic.AtomicBoolean();
         when(sources.open(any(),eq("task"),eq("42"),eq(1L),any())).thenAnswer(i->{
+            phases.add("open");
             execution.setConversationLeaseVersion(2L);
             return new RuntimeDownload("image","image/png",HASH,3,new java.io.ByteArrayInputStream(new byte[]{1,2,3}) {
                 @Override public void close() {closed.set(true);}
@@ -365,6 +374,7 @@ public class SkillExecutionServiceTest {
         });
         assertThrows(Failure.class,()->service.inputContent(runtime,"exec","run","source",fence));
         assertTrue(closed.get());
+        assertEquals(List.of("identity","execution","released","open","identity","execution","released"),phases);
     }
 
     @Test void nativeLocalFileReceiptDoesNotRequireALocalScriptRunner() {
