@@ -45,6 +45,16 @@ class WorkspaceProjectionQueryMySqlTest extends SkillManagementMySqlFixture {
         jdbc.update("UPDATE chat_step_execution_link SET state='RESULT_COMMITTED' WHERE execution_id='ok'");
         assertTrue(projector.pendingExecution(hint).isEmpty());
     }
+    @Test void indexedJoinsStillRejectCollationAliasesBeforePagination() {
+        for (String id : List.of("a", "b", "c", "d", "e")) row(id,"RESULT_COMMITTED",6);
+        jdbc.update("UPDATE chat_step_execution_link SET step_id='STEP-a' WHERE execution_id='a'");
+        jdbc.update("UPDATE chat_step_execution_link SET execution_id='b ' WHERE execution_id='b'");
+        jdbc.update("UPDATE agent_personal_workspace_execution SET owner_jiacn='Owner' WHERE execution_id='c'");
+        assertEquals(List.of("d"),projector.pending(null,1).stream().map(ChatBountyAssetProjector.Candidate::executionId).toList());
+        assertEquals(List.of("e"),projector.pending("step-d",1).stream().map(ChatBountyAssetProjector.Candidate::executionId).toList());
+        for (String id : List.of("a", "b", "c"))
+            assertTrue(projector.pendingExecution(new WorkspaceExecutionProjectionHint("0","client","owner",id)).isEmpty());
+    }
     @Test void exactScopeRejectsCaseAndTrailingSpaceAliases() {
         row("exec","RESULT_COMMITTED",6);
         for(var hint:List.of(new WorkspaceExecutionProjectionHint("0","CLIENT","owner","exec"),

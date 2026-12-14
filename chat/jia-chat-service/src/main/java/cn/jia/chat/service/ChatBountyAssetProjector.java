@@ -97,12 +97,16 @@ public class ChatBountyAssetProjector {
             args.add(partition.clientId()); args.add(partition.clientId());
         }
         java.util.Collections.addAll(args, parameters);
+        // Plain equalities expose the step and scoped execution indexes. Keep
+        // byte-exact checks as well: collations can fold case or trailing spaces.
         return jdbc.query("""
                 SELECT s.tenant_id,s.owner_jiacn,s.client_id,s.request_id,s.step_id,l.execution_id
                 FROM chat_interaction_step s
-                JOIN chat_step_execution_link l ON BINARY l.step_id=BINARY s.step_id
+                JOIN chat_step_execution_link l ON l.step_id=s.step_id AND BINARY l.step_id=BINARY s.step_id
                   AND BINARY l.tenant_id=BINARY s.tenant_id AND BINARY l.owner_jiacn=BINARY s.owner_jiacn AND BINARY l.client_id=BINARY s.client_id
-                JOIN agent_personal_workspace_execution e ON BINARY e.execution_id=BINARY l.execution_id
+                JOIN agent_personal_workspace_execution e ON e.tenant_id=s.tenant_id AND e.client_id=s.client_id
+                  AND e.owner_jiacn=s.owner_jiacn AND e.execution_id=l.execution_id
+                  AND BINARY e.execution_id=BINARY l.execution_id
                   AND BINARY e.tenant_id=BINARY s.tenant_id AND BINARY e.client_id=BINARY s.client_id AND BINARY e.owner_jiacn=BINARY s.owner_jiacn
                   AND e.execution_state IN ('RESULT_COMMITTED','FAILED','INPUTS_REVOKED','CANCELLED') AND e.execution_mode='CONVERSATION'
                 WHERE s.tenant_id=? AND BINARY s.tenant_id=BINARY ? AND e.execution_protocol_version=6 AND s.kind='EXECUTE' AND l.state='RUNNING'
