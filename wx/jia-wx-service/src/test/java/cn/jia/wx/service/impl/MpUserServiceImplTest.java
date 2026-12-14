@@ -11,6 +11,8 @@ import cn.jia.wx.dao.MpUserDao;
 import cn.jia.wx.entity.MpUserEntity;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import java.nio.file.Path;
 import org.mockito.InjectMocks;
 import org.mockito.MockedStatic;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -24,6 +26,9 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
 class MpUserServiceImplTest extends BaseMockTest {
+    @TempDir
+    Path avatarRoot;
+
     @InjectMocks
     private MpUserServiceImpl mpUserService;
 
@@ -46,7 +51,7 @@ class MpUserServiceImplTest extends BaseMockTest {
         try (MockedStatic<ImgUtil> theMock = mockStatic(ImgUtil.class);
              MockedStatic<SpringContextHolder> theMock2 = mockStatic(SpringContextHolder.class)) {
             theMock.when(() -> ImgUtil.fromUrl(anyString())).thenReturn(new byte[0]);
-            theMock2.when(() -> SpringContextHolder.getProperty(anyString(), any())).thenReturn("path");
+            theMock2.when(() -> SpringContextHolder.getProperty(anyString(), any())).thenReturn(avatarRoot.toString());
             when(fileService.create(any())).thenReturn(new IspFileEntity());
             when(userService.create(any())).thenReturn(new UserVO().setJiacn("mysql-uid"));
             when(mpUserDao.insert(any())).thenReturn(1);
@@ -123,7 +128,7 @@ class MpUserServiceImplTest extends BaseMockTest {
         try (MockedStatic<ImgUtil> theMock = mockStatic(ImgUtil.class);
              MockedStatic<SpringContextHolder> theMock2 = mockStatic(SpringContextHolder.class)) {
             theMock.when(() -> ImgUtil.fromUrl(anyString())).thenReturn(new byte[0]);
-            theMock2.when(() -> SpringContextHolder.getProperty(anyString(), any())).thenReturn("path");
+            theMock2.when(() -> SpringContextHolder.getProperty(anyString(), any())).thenReturn(avatarRoot.toString());
             when(fileService.create(any())).thenReturn(new IspFileEntity());
             when(userService.create(any())).thenReturn(new UserVO().setJiacn("mysql-uid"));
             when(mpUserDao.insert(any())).thenReturn(1);
