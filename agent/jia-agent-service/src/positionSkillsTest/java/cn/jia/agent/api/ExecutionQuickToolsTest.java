@@ -8,6 +8,7 @@ import cn.jia.agent.service.PersonalWorkspaceExecutionService.RuntimeScope;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import java.util.*;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import static org.junit.jupiter.api.Assertions.*;
@@ -204,6 +205,44 @@ class ExecutionQuickToolsTest {
         mvc.perform(request).andExpect(status().isConflict());
         mvc.perform(request).andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.deleted").value(true));
         mvc.perform(request).andExpect(status().isConflict());
+    }
+    @Test void busyQueueRejectsBeforeCreationButNeverBlocksReceiptReplay(){
+        var db=mock(org.springframework.jdbc.core.JdbcTemplate.class);
+        var repo=mock(QuickToolMapper.class);var lifecycle=mock(QuickToolLifecycle.class);
+        var create=mock(AgentTaskCreationOperationService.class);var assign=mock(PublishedToolAssignment.class);
+        var orders=new PublishedToolOrders(db,create,assign,repo,lifecycle);
+        var actor=new cn.jia.agent.hosting.HostingRentHttp.Actor("payer","t","c","me");
+        var code="t_"+"x".repeat(22);var sha=PublishedToolOrders.draftSha(code,1,"{}");
+        var request=cn.jia.agent.position.PositionSkillService.hash(SkillCanonicalJson.write(List.of(sha,"sample")));
+        when(db.queryForMap(anyString(),anyString())).thenReturn(Map.of("request_sha",request),Map.of("request_sha",request,"task_id","prior","price_wen",12L));
+        when(repo.lockOwnedDraft(any(),eq(code))).thenReturn(new QuickToolMapper.Draft(code,1,"{}",false,false));
+        when(lifecycle.taskTerms(any(),any(),eq(1L))).thenReturn(new PublishedToolOrders.Publication("Tool","result","agent","text/plain",12,null,1,"manual",null,null));
+        when(db.queryForList(anyString(),eq(String.class),eq("t"),eq("c"),eq("agent"),eq(16))).thenReturn(Collections.nCopies(4,"me"));
+        withTransaction(()->{
+            var failure=assertThrows(PositionSkillException.class,()->orders.tryDraft(actor,code,UUID.randomUUID().toString(),sha,"sample"));
+            assertEquals(429,failure.status());assertEquals("TOOL_QUEUE_BUSY",failure.getMessage());
+        },1);
+        assertEquals("prior",orders.tryDraft(actor,code,UUID.randomUUID().toString(),sha,"sample").taskId());
+        verifyNoInteractions(create,assign);
+    }
+    private static void withTransaction(Runnable work,int status){
+        TransactionSynchronizationManager.initSynchronization();TransactionSynchronizationManager.setActualTransactionActive(true);
+        try{work.run();}finally{
+            TransactionSynchronizationManager.getSynchronizations().forEach(s->s.afterCompletion(status));
+            TransactionSynchronizationManager.clear();
+        }
+    }
+    @Test void submittingOwnerCannotExhaustSharedCapacityAndPermitsReturn(){
+        var db=mock(org.springframework.jdbc.core.JdbcTemplate.class);var guard=new ToolOrderCapacity(5,16);
+        var a=new cn.jia.agent.hosting.HostingRentHttp.Actor("payer","t","c","me");
+        var b=new cn.jia.agent.hosting.HostingRentHttp.Actor("payer","t","d","me");
+        for(int status:List.of(0,1,0))withTransaction(()->{
+            guard.admit(a,"a",db);guard.admit(a,"b",db);
+            assertThrows(PositionSkillException.class,()->guard.admit(a,"c",db));
+            guard.admit(b,"a",db);guard.admit(b,"b",db);
+            guard.admit(new cn.jia.agent.hosting.HostingRentHttp.Actor("p","t","d","other"),"a",db);
+            assertThrows(PositionSkillException.class,()->guard.admit(new cn.jia.agent.hosting.HostingRentHttp.Actor("p","t","d","last"),"a",db));
+        },status);
     }
     @Test void draftTrialChecksOwnerAndReviewedRevisionBeforeCreatingAnything(){
         var repo=mock(QuickToolMapper.class);var jdbc=mock(org.springframework.jdbc.core.JdbcTemplate.class);

@@ -629,6 +629,9 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
                     throw failure(Reason.TASK_CONFLICT);
                 afterCreatedAt=candidate.getCreatedAt();
                 afterExecutionId=candidate.getExecutionId();
+            }
+            // Advance the keyset on the original FIFO page, not its delivery order.
+            for (var candidate:roundRobin(rows,PersonalWorkspaceExecutionEntity::getOwnerJiacn)) {
                 if (result.size()>=limit || !Objects.equals(6,candidate.getExecutionProtocolVersion()) || !"CONVERSATION".equals(candidate.getExecutionMode())
                         || candidate.getConversationProviderStartedAt()!=null
                         || !"QUEUED".equals(candidate.getExecutionState())
@@ -636,13 +639,12 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
                         || !same(candidate.getClientId(),scope.clientId())
                         || !same(candidate.getTargetAgentId(),scope.agentId())) continue;
                 try {
-                    // Materialize immutable package metadata before acquiring the task lock. The
-                    // locked skillCommand repeats authority/fence checks; this read is not a grant.
+                    // Match claim/input lock order. Never retain one task lock while reading another.
                     final RuntimeScope taskScope=executionScope(scope,candidate.getExecutionId(),candidate.getRunId());
                     java.util.function.Supplier<ConversationCommandView> view=()->withConversationRoot(
                             taskScope,candidate.getExecutionId(),candidate.getRunId(),false,
                             execution -> commandView(taskScope,candidate,execution));
-                    result.add(view.get());
+                    result.add(nativeMutation(taskScope,view));
                 } catch (Failure stale) {
                     if (stale.getReason()!=Reason.NOT_FOUND && stale.getReason()!=Reason.GRANT_REVOKED
                             && stale.getReason()!=Reason.TASK_CONFLICT) throw stale;
@@ -651,6 +653,17 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
             if (rows.size()<16) break;
         }
         return List.copyOf(result);
+    }
+
+    /** Round robin over the visible page, preserving each owner's FIFO and the oldest request. */
+    static <T> List<T> roundRobin(List<T> page,java.util.function.Function<T,String> owner) {
+        if(page.size()<3)return page;
+        var groups=new java.util.LinkedHashMap<String,java.util.ArrayDeque<T>>();
+        for(T item:page)groups.computeIfAbsent(owner.apply(item),k->new java.util.ArrayDeque<>()).add(item);
+        if(groups.size()==1)return page;
+        var ordered=new ArrayList<T>(page.size());
+        while(ordered.size()<page.size())for(var group:groups.values())if(!group.isEmpty())ordered.add(group.remove());
+        return ordered;
     }
 
     private ConversationCommandView commandView(RuntimeScope scope,
@@ -838,7 +851,7 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
         catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
         // Original root/ACL/consumed START and lease are checked before storage, and again
         // after preparation. No Runtime or business row lock spans filesystem I/O.
-        var preparation=withConversationRoot(scope,executionId,runId,true,false,false,execution -> {
+        var preparation=nativeMutation(scope,()->withConversationRoot(scope,executionId,runId,true,false,false,execution -> {
             requireConversationFence(scope,execution,fence,false);
             validate.accept(execution);
             var existing=executions.lockOutput(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),
@@ -846,7 +859,7 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
             if(existing!=null) requireMatchingStagedOutput(execution,existing,
                     new PersonalWorkspaceStorage.StoredObject(existing.getStorageUri(),hash,byteLength,mimeType));
             return new NativeResultPreparation(nativeExecutionBinding(execution),existing==null?null:preparedOutput(existing));
-        });
+        }));
         PersonalWorkspaceStorage.StoredObject stored;
         if (preparation.existing() != null) stored = preparation.existing().stored();
         else try (var input = source.open()) {
@@ -1913,7 +1926,7 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
         String digest=plainSha(skillJson(envelope));if(!same("manifest_"+digest,manifestId))throw failure(Reason.BAD_REQUEST);envelope.put("resultDigest",digest);envelope.put("manifestId",manifestId);
         // MySQL JSON can reformat objects on read. Compare complete canonical envelopes, not storage spelling.
         String canonicalEnvelope=skillJson(envelope);
-        var preparation=withConversationRoot(scope,executionId,runId,true,true,false,execution->{
+        var preparation=nativeMutation(scope,()->withConversationRoot(scope,executionId,runId,true,true,false,execution->{
             if(!Objects.equals(6,execution.getExecutionProtocolVersion()))throw failure(Reason.NOT_FOUND);
             requireConversationFence(scope,execution,command.fence(),"RESULT_COMMITTED".equals(execution.getExecutionState()));
             var skill=skillRow(skillOwner(scope),execution.getExecutionId(),true);requireSkillSnapshot(skill,execution.getExecutionId(),command.snapshotDigest());
@@ -1943,7 +1956,7 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
                 prepared.add(preparedOutput(output));
             }
             return prepared;
-        });
+        }));
         for(var output:preparation) {
             var stored=output.stored();
             try(var verified=storage.openStream(storageScope(scope),stored.storageUri(),stored.sha256(),stored.byteLength(),stored.mimeType())) {

@@ -19,6 +19,7 @@ public class PublishedToolOrders {
     private final cn.jia.agent.mapper.QuickToolMapper tools;
     private final QuickToolLifecycle lifecycle;
     private final JdbcTemplate db;
+    private final ToolOrderCapacity capacity=new ToolOrderCapacity(5,16); // shared runtime slots, command page
     private final AgentTaskCreationOperationService creation;
     private final PublishedToolAssignment assignment;
     private final JsonMapper json=JsonMapper.builder().build();
@@ -85,6 +86,7 @@ public class PublishedToolOrders {
                 pub.resultSkill(),action.agent(),pub.title(),action.parameters(),action.deadline()));
         var scope=new AgentTaskCreationOperationService.Scope(actor.tenantId(),actor.clientId(),actor.ownerJiacn());
         var cmd=new AgentTaskCreationOperationService.CreateCommand(2,pub.title(),true,pub.delivery()+"\n\n"+text,false,null,false,null,attachments);
+        capacity.admit(actor,pub.agentId(),db);
         var task=creation.create(scope,"tool-"+operation,cmd);require(!task.replay(),409,"MISSING_ORIGINAL_TOOL_RECEIPT");
         Map<String,String> program=null;
         if(pub.program()!=null){

@@ -429,10 +429,22 @@ public class SkillExecutionServiceTest {
         var command=(SkillExecutionService.Command)service.runtimeConversationCommandViews(runtime,16).getFirst();
         assertEquals("RESPONSE_V2",command.usageMode());assertEquals("METERED_CAPTURE_V2",command.captureProtocol());
     }
+    @Test void fairDeliveryPreservesOwnerFifoAndDoesNotMoveThePagingCursor(){
+        var fifo=List.of("a1","a2","a3","b1","b2","c1");
+        java.util.function.Function<String,String> owner=item->item.substring(0,1);
+        List<String> ordered=ReflectionTestUtils.invokeMethod(PersonalWorkspaceExecutionServiceImpl.class,"roundRobin",fifo,owner);
+        assertEquals(List.of("a1","b1","c1","a2","b2","a3"),ordered);
+        assertEquals("c1",fifo.getLast());
+    }
     @Test void emptySkillsCommandRetainsExplicitLocalPolicyInstructionParametersAndInputs() {
         emptySkills();skill.setPhase("READY");execution.setInstruction("write a real file");
         when(pwe.listQueuedConversationsByTarget(eq("0"),eq("client"),eq("owner"),eq("agent"),isNull(),isNull(),eq(16))).thenReturn(List.of(execution));
+        var auth=new OutputFence();
         var command=(SkillExecutionService.Command)service.runtimeConversationCommandViews(runtime,16).getFirst();
+        var order=inOrder(auth.runtimes,conversations,auth.manager);
+        order.verify(auth.runtimes).lockInScope("0","client","agent");
+        order.verify(conversations).withLockedAccessible(any(),eq("42"),any());
+        order.verify(auth.manager).commit(auth.status);
         assertEquals(6,command.executionProtocolVersion());assertEquals(List.of(),command.skills());assertNull(command.usageMode());assertNull(command.captureProtocol());
         assertEquals(SkillExecutionService.NATIVE_LOCAL_FILES_POLICY,command.toolPolicyRef());assertEquals("write a real file",command.instruction());
         assertEquals(Map.of(),command.parameters());assertEquals(List.of(),command.inputRefs());assertEquals(outputs,command.outputs());
@@ -630,7 +642,7 @@ public class SkillExecutionServiceTest {
         });
         assertThrows(RuntimeException.class,this::stageNativeFile);
         verify(pwe,never()).insertOutput(any());verify(auth.manager).rollback(auth.status);
-        verify(auth.manager,never()).commit(any());
+        verify(auth.manager).commit(auth.status); // preparation only; storage ran outside the transaction
     }
     @Test void nativeStorageOccursOutsideRootAndPersistentFenceButInsertionInsideFence() {
         emptySkills();var auth=new OutputFence();var rootActive=new java.util.concurrent.atomic.AtomicBoolean();
@@ -654,7 +666,7 @@ public class SkillExecutionServiceTest {
     @Test void stagedNativeReplayStillRequiresPersistentIdentityFence() {
         emptySkills();var auth=new OutputFence();
         when(pwe.lockOutput("0","client","owner","exec","output_native_1")).thenReturn(stagedRow("original"));
-        assertEquals("STAGED",stageNativeFile().state());verify(auth.manager).commit(auth.status);
+        assertEquals("STAGED",stageNativeFile().state());verify(auth.manager,times(2)).commit(auth.status);
         auth.row.setRuntimeSessionGeneration(3L);assertThrows(RuntimeException.class,this::stageNativeFile);
         verify(auth.manager).rollback(auth.status);verify(pwe,never()).insertOutput(any());
         verify(storage,never()).storeStream(any(),any(),anyLong(),anyString());
