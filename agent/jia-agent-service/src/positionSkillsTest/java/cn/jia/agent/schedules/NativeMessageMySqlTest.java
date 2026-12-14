@@ -70,6 +70,8 @@ class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
                 """;
         assertFalse(actions.execute(owner,"order",snapshot,artifact));
         db.update("INSERT INTO agent_message_grant VALUES('g','t','c','me','a','install',?,'EMAIL','home','test@example.org',1,9999999999999,NULL,0,1,60000,0)",sha);
+        assertFalse(actions.execute(owner,"order",snapshot,artifact)); // Execution-only consent cannot authorize schedules.
+        db.update("UPDATE agent_message_grant SET allow_schedule=1,allow_execution=0 WHERE id='g'");
         // Commit the ticket separately from the pending review, as in the REQUIRES_NEW service.
         tx.executeWithoutResult(status -> assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,"order",snapshot,artifact)));
         String op=db.queryForObject("SELECT operation_sha FROM agent_message_receipt WHERE scheduled=1",String.class);

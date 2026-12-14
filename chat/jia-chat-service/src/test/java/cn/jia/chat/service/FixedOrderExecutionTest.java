@@ -104,7 +104,7 @@ class FixedOrderExecutionTest {
         verify(db,never()).update(contains("review_attempts"),anyLong(),anyString());
         verify(db,never()).update(contains("acceptance_status='failed'"),anyString());
         var result=new ChatTaskDeliveryReviewReadService.Item("a","1","hash","RESULT","RESULT",Map.of("kind","CONVERSATION_OUTPUT","requestId","req","stepId","step","outputId","out"),null);
-        var batch=new ChatTaskDeliveryReviewReadService.Batch("d","1","SUBMITTED","digest","",1,List.of(result),List.of("ACCEPT"));
+        var batch=new ChatTaskDeliveryReviewReadService.Batch("d","1","SUBMITTED",sha,"",1,List.of(result),List.of("ACCEPT"));
         var context=mock(ChatTaskDeliveryReviewReadService.Context.class);
         when(context.currentDelivery()).thenReturn(batch);
         when(context.assignmentRevision()).thenReturn("1");
