@@ -195,7 +195,7 @@ public class SkillExecutionServiceTest {
         ordering.verify(pwe).insert(any());ordering.verify(attachments).insertReady(any());
         verify(initial).admit(eq(new AgentTaskExecutionGrantService.Scope("0","client","owner")),eq("task"),any(),eq(result.executionId()),eq((String)snapshot().get("toolPolicyRef")),argThat(v->v.equals(snapshot().get("skills"))),eq(outputs),isNull());
         ordering.verify(pwe).registerTaskMember(same(execution),isNull());
-        ordering.verify(hints).afterCommit(new NativeConversationWorkAvailable("0","client","agent"));
+        ordering.verify(hints).afterCommit(new NativeConversationWorkAvailable("0","client","agent"),result.executionId());
         assertTrue(result.executionId().matches("pwe_[a-f0-9]{60}"));assertTrue(result.runId().matches("pwe_run_[a-f0-9]{64}"));assertEquals("READY",skill.getPhase());assertNull(execution.getControlledConsentId());assertEquals(6,execution.getExecutionProtocolVersion());assertNull(execution.getOutputContentMimeType());
         verify(grants).admit(any(),eq("task"),eq("grant"),eq(1L),eq(7L),eq("agent"),eq("EXECUTE_SKILL"),eq(false));
         verify(management).admitNative(eq(new SkillCapabilityLookup.Scope("0","client","owner","agent")),eq("analysis"),eq("install"),any());
