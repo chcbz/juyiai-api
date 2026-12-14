@@ -1,0 +1,101 @@
+package cn.jia.agent.schedules;
+
+import cn.jia.agent.entity.skill.SkillManagedStateEntity;
+import cn.jia.agent.mapper.MessageSendMapper;
+import cn.jia.agent.mapper.skill.SkillManagementMapper;
+import cn.jia.agent.messaging.MessageSendSkill;
+import cn.jia.agent.position.PositionSkillException;
+import cn.jia.agent.security.AgentRuntimeAuthentication;
+import cn.jia.agent.security.AgentRuntimeAuthenticationService.Proof;
+import cn.jia.agent.service.InstalledSkillDescriptorLookup;
+import cn.jia.agent.service.PersonalWorkspaceExecutionService;
+import cn.jia.agent.service.PersonalWorkspaceExecutionService.*;
+import cn.jia.agent.service.SkillCapabilityLookup.Scope;
+import cn.jia.agent.service.TaskResultActionService;
+import cn.jia.agent.service.ToolResultActions;
+import cn.jia.agent.skill.SkillManagementMySqlFixture;
+import org.apache.ibatis.session.Configuration;
+import org.junit.jupiter.api.Test;
+import org.mybatis.spring.SqlSessionFactoryBean;
+import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.transaction.support.TransactionTemplate;
+import java.io.ByteArrayInputStream;
+import java.util.List;
+import static cn.jia.agent.position.PositionSkillService.hash;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+/** Private mysqld, real migration/mapper, no external messages or production identities. */
+class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
+    @Test void receiptMigrationAndScopedOwnerDelivery() throws Exception {
+        admin.execute("CREATE DATABASE native_mail CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin");
+        var ds=source("native_mail");
+        var db=new JdbcTemplate(ds);
+        var tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
+        new ResourceDatabasePopulator(new ClassPathResource("db/agent-message-send-v1.sql")).execute(ds);
+        db.update("INSERT INTO agent_message_receipt VALUES (?,?, 'g','SENDING',1,NULL)","1".repeat(64),"2".repeat(64));
+        new ResourceDatabasePopulator(new ClassPathResource("db/agent-message-runtime-v2.sql")).execute(ds);
+        db.execute("CREATE TABLE agent_identity_registry(id INT,binding_id INT,tenant_id TEXT,client_id TEXT,owner_jiacn TEXT,canonical_agent_id TEXT,lifecycle_status TEXT,canonical_type TEXT)");
+        db.execute("CREATE TABLE agent_persona_binding(id INT,client_id TEXT,jiacn TEXT,tenant_id TEXT,status INT,bound_at BIGINT,persona_code TEXT,agent_id TEXT)");
+        db.execute("CREATE TABLE agent_identity_alias(registry_id INT,tenant_id TEXT,client_id TEXT,owner_jiacn TEXT,alias_value TEXT,canonical_agent_id TEXT,alias_type TEXT,alias_status TEXT,valid_from BIGINT,valid_to BIGINT,audit_reason TEXT)");
+        db.update("INSERT INTO agent_identity_registry VALUES(1,1,'t','c','me','a','ACTIVE','PERSONAL')");
+        db.update("INSERT INTO agent_persona_binding VALUES(1,'c','me','t',1,1,'role','a')");
+        var config=new Configuration();config.setMapUnderscoreToCamelCase(true);config.addMapper(MessageSendMapper.class);
+        var factory=new SqlSessionFactoryBean();factory.setConfiguration(config);factory.setDataSource(ds);
+        var rows=new SqlSessionTemplate(factory.getObject()).getMapper(MessageSendMapper.class);
+        assertEquals("UNKNOWN",rows.receipt("1".repeat(64)).outcome());
+        var installed=mock(InstalledSkillDescriptorLookup.class);
+        var managed=mock(SkillManagementMapper.class);
+        var scope=new Scope("t","c","me","a");
+        var sha="f".repeat(64);
+        var descriptor=new InstalledSkillDescriptorLookup.Descriptor("message-send","2.0.0","install",sha,null,null,"rt","host",null,true);
+        when(installed.readCurrent(scope)).thenReturn(new InstalledSkillDescriptorLookup.Snapshot(List.of(descriptor)));
+        when(managed.lockState("t","c","a","message-send")).thenReturn(new SkillManagedStateEntity().setDesiredEnabled(true).setActiveInstallationId("install"));
+        var skill=new MessageSendSkill(installed,managed,rows,true);
+        var proof=new Proof(new AgentRuntimeAuthentication.Scope("t","c","me","a","instance"),"rt","host",1,"session",1,1);
+        var exec=mock(PersonalWorkspaceExecutionService.class);
+        var owner=new OwnerScope("t","c","me");
+        var content="原始成果\n第二行";
+        var artifact=new TaskResultActionService.Artifact("task","exec","conv","worker","out",hash(content));
+        when(exec.get(owner,"exec")).thenReturn(new ExecutionView("exec","task","run","conv","worker","OUTPUT_COMMITTED",null,null,1,"text/plain",List.of(),null,"CONVERSATION",null,null,null));
+        when(exec.openConversationOutput(owner,"exec","run","out")).thenAnswer(i->new ConversationDownload("exec","out","report.txt","text/plain",artifact.sha(),content.getBytes(UTF_8).length,new ByteArrayInputStream(content.getBytes(UTF_8))));
+        var actions=new ToolResultActions(exec,skill);
+        String snapshot="""
+                {"skill":"message-send","agent":"a","title":"报告","parameters":{"channel":"EMAIL","account":"test@example.org"},"deadline":9999999999999}
+                """;
+        assertFalse(actions.execute(owner,"order",snapshot,artifact));
+        db.update("INSERT INTO agent_message_grant VALUES('g','t','c','me','a','install',?,'EMAIL','home','test@example.org',1,9999999999999,NULL,0,1,60000,0)",sha);
+        // Commit the ticket separately from the pending review, as in the REQUIRES_NEW service.
+        tx.executeWithoutResult(status -> assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,"order",snapshot,artifact)));
+        String op=db.queryForObject("SELECT operation_sha FROM agent_message_receipt WHERE scheduled=1",String.class);
+        assertEquals("QUEUED",rows.receipt(op).outcome());
+        assertNull(rows.next(new Scope("t","c","other","a"),"install",sha,null,System.currentTimeMillis()));
+        assertNull(rows.next(scope,"install",sha,op,System.currentTimeMillis()));
+        db.update("UPDATE agent_message_grant SET revoked_at=1");
+        assertTrue(skill.take(proof,"install",sha,null).isEmpty());
+        db.update("UPDATE agent_message_grant SET revoked_at=NULL");
+        tx.executeWithoutResult(status->{assertEquals(1,skill.take(proof,"install",sha,null).size());status.setRollbackOnly();});
+        var ticket=tx.execute(status->skill.take(proof,"install",sha,null).getFirst());
+        assertEquals(content,ticket.content());assertEquals("test@example.org",ticket.account());
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_message_receipt WHERE delivery_content IS NOT NULL OR delivery_title IS NOT NULL",Integer.class));
+        assertTrue(skill.take(proof,"install",sha,null).isEmpty());
+        assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,"order",snapshot,artifact));
+        assertThrows(PositionSkillException.class,()->skill.finish(proof,op,"wrong","ACCEPTED"));
+        tx.executeWithoutResult(status->skill.finish(proof,op,ticket.claim(),"ACCEPTED"));
+        assertTrue(actions.execute(owner,"order",snapshot,artifact));
+        assertTrue(actions.execute(owner,"order",snapshot,artifact));
+        assertFalse(actions.execute(owner,"different",snapshot,artifact));
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_message_receipt",Integer.class));
+        db.update("UPDATE agent_message_grant SET next_allowed_at=0");
+        assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,"late",snapshot,artifact));
+        db.update("UPDATE agent_message_receipt SET deadline=1 WHERE outcome='QUEUED'");
+        skill.expire();
+        assertFalse(actions.execute(owner,"late",snapshot,artifact));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_message_receipt WHERE outcome='EXPIRED' AND delivery_content IS NULL AND delivery_title IS NULL",Integer.class));
+    }
+}

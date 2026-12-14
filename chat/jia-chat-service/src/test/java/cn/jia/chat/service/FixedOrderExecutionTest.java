@@ -87,4 +87,38 @@ class FixedOrderExecutionTest {
             return new SkillExecutionService.Creation("exec","task","run","42","agent","QUEUED",ChatSkillSnapshotJson.sha(cmd.snapshot()));});
         assertEquals("exec",service.start(owner,claim,conversation,sha,"untrusted text","action").executionId());
     }
+    @Test void pendingOwnerActionDefersSubmissionAndAcceptanceUntilReceipt(){
+        var db=mock(org.springframework.jdbc.core.JdbcTemplate.class);
+        var submissions=mock(ChatSelectedOutputFinalizationService.class);
+        var batches=mock(ChatTaskDeliveryReviewReadService.class);
+        var reviews=mock(ChatTaskDeliveryReviewService.class);
+        var actions=mock(TaskResultActionService.class);
+        var flow=new ToolOrderAutoAcceptance(db,submissions,batches,reviews,mock(org.springframework.context.ApplicationEventPublisher.class),actions);
+        var orders=List.of(new ToolOrderAutoAcceptance.Order("key","task","t","c","me","snapshot"));
+        var original=new ToolOrderAutoAcceptance.Source("req","step","conv",1,"out","hash","execution","agent");
+        when(db.update(contains("next_review_at<=?"),anyLong(),eq("key"),anyLong())).thenReturn(1);
+        doReturn(List.of(original)).when(db).query(eq(ToolOrderAutoAcceptance.SOURCE),any(org.springframework.jdbc.core.RowMapper.class),anyString(),anyString(),anyString(),anyString(),anyString());
+        when(actions.execute(any(),eq("key"),eq("snapshot"),any())).thenThrow(new TaskResultActionService.Pending()).thenReturn(true);
+        flow.review(orders,100L);
+        verifyNoInteractions(submissions,batches,reviews);
+        verify(db,never()).update(contains("review_attempts"),anyLong(),anyString());
+        verify(db,never()).update(contains("acceptance_status='failed'"),anyString());
+        var result=new ChatTaskDeliveryReviewReadService.Item("a","1","hash","RESULT","RESULT",Map.of("kind","CONVERSATION_OUTPUT","requestId","req","stepId","step","outputId","out"),null);
+        var batch=new ChatTaskDeliveryReviewReadService.Batch("d","1","SUBMITTED","digest","",1,List.of(result),List.of("ACCEPT"));
+        var context=mock(ChatTaskDeliveryReviewReadService.Context.class);
+        when(context.currentDelivery()).thenReturn(batch);
+        when(context.assignmentRevision()).thenReturn("1");
+        when(context.taskVersion()).thenReturn("2");
+        when(batches.read(any(),eq("task"))).thenReturn(context);
+        var submission=mock(ChatSelectedOutputFinalizationService.Receipt.class);
+        when(submission.state()).thenReturn("completed");when(submission.stage()).thenReturn("SUBMITTED");
+        when(submission.deliveryId()).thenReturn("d");
+        when(submission.selectedOutputs()).thenReturn(List.of(new ChatSelectedOutputFinalizationService.Selection("req","step","out","hash","工具成果","RESULT")));
+        when(submissions.submit(any(),eq("task"),eq("tool-submit-key"),any())).thenReturn(submission);
+        var receipt=mock(ChatDeliveryReviewContract.Receipt.class);
+        when(receipt.state()).thenReturn("COMMITTED");when(receipt.decision()).thenReturn("ACCEPT");when(receipt.deliveryId()).thenReturn("d");
+        when(reviews.accept(any(),eq("task"),eq("tool-accept-key"),any())).thenReturn(receipt);
+        flow.review(orders,5100L);
+        verify(db).update(contains("acceptance_status='accepted'"),eq("out"),eq("hash"),eq("key"));
+    }
 }
