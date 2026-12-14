@@ -380,7 +380,9 @@ class AgentRuntimeSecurityIntegrationTest {
         String path="/internal/agent/position-skills";
         position.perform(headers(get(path),A,"runtime-a",TOKEN_A)).andExpect(status().isOk());
         verify(installations,times(1)).lock(anyString()); // filter only
-        verify(installations).findInScope(anyString(),anyString(),anyString());
+        var sequence=inOrder(service,installations);
+        sequence.verify(service).prepare(any(),eq(A));
+        sequence.verify(installations).findInScope(anyString(),anyString(),anyString());
         verify(rows,never()).lockInScope(anyString(),anyString(),anyString());
         verify(service,never()).commands(any(),any());
         clearInvocations(installations,rows);
