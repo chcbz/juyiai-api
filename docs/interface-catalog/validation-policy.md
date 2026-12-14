@@ -216,3 +216,6 @@ Runtime 通过标准 v1 POST `/internal/agent/executions/messages/take`（instal
 ### 第三方登录身份匹配与目录投影（2026-12-14）
 
 `UserServiceImpl.upsert` 的候选查询是多字段 OR，含模糊联系方式和可能不区分大小写的数据库比较。为防误登、错绑，命中多行、已有身份缺 jiacn、微信 OpenID/平台 ID 均无精确匹配或 GitHub ID 不精确匹配时拒绝本次更新；不能拿 LDAP 命中降级授权。MySQL 写入、默认角色或归属失败回滚，不发同步。`UserDirectoryMirror` 发现本地身份已变化、目录候选不唯一或 UID 不同，只跳过投影，避免覆盖他人目录。`LdapUserServiceImpl.createMirror` 只接收系统生成格式的 UID、不接收密码，按 UID 构造 DN；外部目录创建仍分配新 UID。回归：`UserServiceImplTest`、`UserDirectoryMirrorTest`、`MpUserServiceImplTest`、`OauthControllerAccountSecurityTest`。
+
+### 工具 HTTP 下单短时排队（2026-12-14）
+正式/草稿共用单进程事务外窗口：5 个下单、每用户 2 个；至多另等一批 5 个、每用户 1 个，最多 250ms。用户按租户、客户端、本人隔离；跳过已封顶用户。超限只按原身份、请求摘要读已提交回执，不创建新单；未命中返回 429 TOOL_QUEUE_BUSY。窗口中相同操作未决返回 409 TOOL_SUBMISSION_PENDING，中断 503 TOOL_SUBMISSION_INTERRUPTED，均非未建单证明，保留原键。下单事务仍复查容量、授权、金额及幂等；不涉及定时任务及执行配额。仅 ExecutionQuickToolsTest 与隔离突发场景验证本边界，不是分布式限额。
