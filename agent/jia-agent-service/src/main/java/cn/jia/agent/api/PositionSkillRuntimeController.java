@@ -18,6 +18,12 @@ public class PositionSkillRuntimeController {
     @GetMapping public ResponseEntity<?> commands(Authentication principal){
         var proof=authentication.requireProof(principal);
         var prepared=service.prepare(PositionSkillRuntimeService.scope(proof),proof.scope().agentId());
+        // No command, package or reconciliation to authorize. Recheck the session
+        // after preparation without joining the installation/binding write locks.
+        if (prepared.isEmpty()) {
+            authentication.validateCurrent(proof, false);
+            return ok(java.util.List.of());
+        }
         return authentication.withNativeFence(principal,()->ok(service.commands(proof,prepared)));
     }
     @GetMapping("/{id}/receipt") public ResponseEntity<?> outcome(Authentication principal,@PathVariable String id){var proof=authentication.requireProof(principal);return authentication.withNativeFence(principal,()->ok(service.outcome(proof,id)));}

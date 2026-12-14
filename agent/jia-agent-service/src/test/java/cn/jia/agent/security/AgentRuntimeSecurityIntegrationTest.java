@@ -369,6 +369,26 @@ class AgentRuntimeSecurityIntegrationTest {
             archive.perform(headers(post(path),A,"runtime-a",TOKEN_A)).andExpect(status().isForbidden());
         verifyNoInteractions(keys);
     }
+    @Test void emptyPositionDiscoveryRechecksSessionWithoutTakingBusinessLocks() throws Exception {
+        var service=mock(cn.jia.agent.position.PositionSkillRuntimeService.class);
+        var prepared=new cn.jia.agent.position.PositionSkillRuntimeService.Prepared(null,null,null,null);
+        when(service.prepare(any(),eq(A))).thenReturn(List.of()).thenReturn(List.of(prepared));
+        when(service.commands(any(),eq(List.of(prepared)))).thenReturn(List.of());
+        var position=MockMvcBuilders.standaloneSetup(new cn.jia.agent.api.PositionSkillRuntimeController(service,auth))
+                .addFilters(context.getBean(FilterChainProxy.class)).build();
+        clearInvocations(installations,rows);
+        String path="/internal/agent/position-skills";
+        position.perform(headers(get(path),A,"runtime-a",TOKEN_A)).andExpect(status().isOk());
+        verify(installations,times(1)).lock(anyString()); // filter only
+        verify(installations).findInScope(anyString(),anyString(),anyString());
+        verify(rows,never()).lockInScope(anyString(),anyString(),anyString());
+        verify(service,never()).commands(any(),any());
+        clearInvocations(installations,rows);
+        position.perform(headers(get(path),A,"runtime-a",TOKEN_A)).andExpect(status().isOk());
+        verify(installations,times(2)).lock(anyString()); // filter + native fence
+        verify(rows).lockInScope(anyString(),anyString(),eq(A));
+        verify(service).commands(any(),eq(List.of(prepared)));
+    }
     @Test void positionNativeCommandsRequireCurrentRuntimeEvenForBrowserJwtAndReceiptRecovery() throws Exception {
         var service=mock(cn.jia.agent.position.PositionSkillRuntimeService.class);
         when(service.prepare(any(),eq(A))).thenReturn(List.of());when(service.commands(any(),any())).thenReturn(List.of());
