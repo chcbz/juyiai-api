@@ -11,6 +11,7 @@ public interface AgentTaskExecutionGrantDao {
             String ownerJiacn, String taskId);
     AgentTaskExecutionGrantEntity findByGrant(String tenantId, String clientId,
             String ownerJiacn, String taskId, String grantId);
+    /** Authority projection only: scope, target, grant ID/version/state and frozen executor owner/binding. */
     AgentTaskExecutionGrantEntity findLatestByTaskAgent(String tenantId, String clientId,
             String ownerJiacn, String taskId, String agentId);
     /** Latest durable TASK_ASSIGNED payload under the locked owner-scoped root; null fails closed. */

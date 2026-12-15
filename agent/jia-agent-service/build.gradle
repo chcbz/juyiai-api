@@ -515,6 +515,7 @@ def mmdU1GrantSourceSet = sourceSets.create('mmdU1Grant') {
     java {
         srcDir 'src/test/java'
         include 'cn/jia/agent/service/impl/TaskAssigneeAuthorityServiceImplTest.java'
+        include 'cn/jia/agent/service/impl/AgentWorkItemLeaseServiceImplTest.java'
         include 'cn/jia/agent/service/impl/AgentExternalServicePolicyServiceImplTest.java'
         include 'cn/jia/agent/api/AgentExternalServicePolicyControllerTest.java'
         include 'cn/jia/agent/service/impl/AgentExternalServicePolicyMySqlTest.java'

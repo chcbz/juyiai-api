@@ -3,6 +3,7 @@ package cn.jia.agent.service.impl;
 import cn.jia.agent.dao.AgentExternalServicePolicyDao;
 import cn.jia.agent.dao.AgentTaskExecutionGrantDao;
 import cn.jia.agent.entity.AgentIdentityRegistryEntity;
+import cn.jia.agent.entity.AgentTaskExecutionGrantEntity;
 import cn.jia.agent.service.*;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
@@ -46,6 +47,9 @@ public final class TaskAssigneeAuthorityServiceImpl implements TaskAssigneeAutho
         var grant=grants.findByGrant(tenant,client,taskOwner,task,grantId);
         if (grant==null || !Objects.equals(grant.getGrantVersion(),version)
                 || grant.getExecutorOwnerJiacn()==null || grant.getExecutorBindingId()==null) throw missing();
+        return verifiedTarget(tenant, client, grant);
+    }
+    private Target verifiedTarget(String tenant, String client, AgentTaskExecutionGrantEntity grant) {
         var identity=identity(tenant,client,grant.getTargetAgentId());
         if (!Objects.equals(identity.getOwnerJiacn(),grant.getExecutorOwnerJiacn())
                 || !Objects.equals(identity.getBindingId(),grant.getExecutorBindingId())) throw missing();
@@ -70,11 +74,20 @@ public final class TaskAssigneeAuthorityServiceImpl implements TaskAssigneeAutho
         if (active) {
             var current = grants.findActiveByTask(tenant, client, owner, task);
             if (!"ACTIVE".equals(grant.getState()) || current == null
-                    || grant.getGrantId() == null || !grant.getGrantId().equals(current.getGrantId())
+                    || grant.getGrantId() == null || grant.getGrantId().isBlank()
+                    || !grant.getGrantId().equals(grant.getGrantId().strip())
+                    || grant.getGrantId().codePointCount(0,grant.getGrantId().length()) > 100
+                    || grant.getGrantId().chars().anyMatch(Character::isISOControl)
+                    || !grant.getGrantId().equals(current.getGrantId())
                     || grant.getGrantVersion() == null || grant.getGrantVersion() < 1
                     || !Objects.equals(grant.getGrantVersion(), current.getGrantVersion())) throw missing();
-            return requireGrantTarget(tenant, client, owner, task,
-                    grant.getGrantId(), grant.getGrantVersion()).agentId();
+            // The scoped active lookup already returned the complete grant. Do not reload it by ID.
+            if (!"ACTIVE".equals(current.getState()) || !tenant.equals(current.getTenantId())
+                    || !client.equals(current.getClientId()) || !owner.equals(current.getOwnerJiacn())
+                    || !task.equals(current.getTaskId()) || !agent.equals(current.getTargetAgentId())
+                    || !grant.getExecutorOwnerJiacn().equals(current.getExecutorOwnerJiacn())
+                    || !grant.getExecutorBindingId().equals(current.getExecutorBindingId())) throw missing();
+            return verifiedTarget(tenant, client, current).agentId();
         }
         // Historical canonical validation is not live authorization; revoked bindings must
         // remain inspectable so expiry and aggregation can consume the persisted snapshot.

@@ -72,7 +72,9 @@ public interface AgentTaskExecutionGrantMapper extends BaseMapper<AgentTaskExecu
             @Param("clientId") String clientId, @Param("ownerJiacn") String ownerJiacn,
             @Param("taskId") String taskId, @Param("grantId") String grantId);
 
-    @Select("SELECT " + COLUMNS + " FROM agent_task_execution_grant"
+    // Latest assignment is read for authority / revocation only, never as an execution payload.
+    @Select("SELECT tenant_id,client_id,owner_jiacn,task_id,target_agent_id,grant_id,grant_version,"
+            + "state,executor_owner_jiacn,executor_binding_id FROM agent_task_execution_grant"
             + " WHERE tenant_id=#{tenantId} AND client_id=#{clientId} AND owner_jiacn=#{ownerJiacn}"
             + " AND task_id=#{taskId} AND target_agent_id=#{agentId}" + EXACT_SCOPE + EXACT_TASK + """
               AND CAST(target_agent_id AS BINARY)=CAST(#{agentId} AS BINARY)

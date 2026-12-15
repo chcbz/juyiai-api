@@ -174,10 +174,10 @@ class AgentWorkItemLeaseServiceImplTest extends BaseMockTest {
         i.setTenantId(TENANT); i.setClientId(CLIENT);
         when(grants.findLatestByTaskAgent(TENANT,CLIENT,OWNER,TASK,AGENT)).thenReturn(g);
         when(grants.findActiveByTask(TENANT,CLIENT,OWNER,TASK)).thenReturn(g);
-        when(grants.findByGrant(TENANT,CLIENT,OWNER,TASK,"grant-external")).thenReturn(g);
         when(policies.identity(TENANT,CLIENT,AGENT)).thenReturn(i);
         service.setAssigneeAuthority(new TaskAssigneeAuthorityServiceImpl(policies,identities,grants));
         claimReadyUsesScopedCasAndPreservesCompleteSnapshot();
+        verify(grants,never()).findByGrant(any(),any(),any(),any(),any());
         verify(identities).requireActiveIdentityForBinding(TENANT,CLIENT,"provider-b",9L,AGENT);
         verify(policies,never()).latestForUpdate(any(),any(),any(),anyLong());
     }

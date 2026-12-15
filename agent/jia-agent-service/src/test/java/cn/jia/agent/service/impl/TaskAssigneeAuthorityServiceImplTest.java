@@ -57,7 +57,6 @@ class TaskAssigneeAuthorityServiceImplTest {
         g.setTenantId("0"); g.setClientId("client");
         when(grants.findLatestByTaskAgent("0","client","A","task","agent-b")).thenReturn(g);
         when(grants.findActiveByTask("0","client","A","task")).thenReturn(g);
-        when(grants.findByGrant("0","client","A","task","grant")).thenReturn(g);
         return g;
     }
     @Test void liveTaskIdentityUsesFrozenProviderAndDoesNotRecheckSwitch() {
@@ -66,6 +65,18 @@ class TaskAssigneeAuthorityServiceImplTest {
         verify(identities).requireActiveIdentityForBinding("0","client","B",2L,"agent-b");
         verify(policies,never()).latestForUpdate(any(),any(),any(),anyLong());
         verify(identities,never()).requireCanonicalAgentIdInScope(any(),any(),eq("A"),any());
+    }
+    @Test void activeRowMustMatchTheFrozenExecutorEvenWithSameIdAndVersion() {
+        var latest=taskGrant();
+        var current=taskGrant();
+        when(grants.findLatestByTaskAgent("0","client","A","task","agent-b")).thenReturn(latest);
+        current.setExecutorBindingId(99L);
+        assertThrows(AgentTaskExecutionGrantException.class,
+                ()->service.requireTaskAgent("0","client","A","task","agent-b",true));
+        current.setExecutorBindingId(2L).setGrantVersion(2L);
+        assertThrows(AgentTaskExecutionGrantException.class,
+                ()->service.requireTaskAgent("0","client","A","task","agent-b",true));
+        verifyNoInteractions(identities);
     }
     @Test void revokedGrantIsHistoricalOnly() {
         taskGrant().setState("REVOKED");

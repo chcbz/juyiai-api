@@ -28,6 +28,23 @@ class AgentTaskExecutionGrantSchemaContractTest {
     }
 
     @Test
+    void latestAuthorityReadsOnlyScopedIdentityAndGrantFields() throws Exception {
+        var query=cn.jia.agent.mapper.AgentTaskExecutionGrantMapper.class
+                .getMethod("selectLatestByTaskAgent",String.class,String.class,String.class,String.class,String.class)
+                .getAnnotation(org.apache.ibatis.annotations.Select.class);
+        String sql=String.join(" ",query.value());
+        String columns=sql.substring(0,sql.indexOf(" FROM "));
+        for (String key:List.of("tenant_id","client_id","owner_jiacn","task_id","target_agent_id")) {
+            assertTrue(columns.contains(key));
+            assertTrue(sql.contains("CAST("+key+" AS BINARY)"));
+        }
+        for (String key:List.of("grant_id","grant_version","state","executor_owner_jiacn","executor_binding_id"))
+            assertTrue(columns.contains(key));
+        assertFalse(columns.contains("_json"));
+        assertTrue(sql.contains("ORDER BY assignment_revision DESC, created_at DESC, id DESC LIMIT 1"));
+    }
+
+    @Test
     void latestAssignmentEpochQueryIsOwnerExactAndEventVersionOrdered() throws Exception {
         var query=cn.jia.agent.mapper.AgentTaskExecutionGrantMapper.class
                 .getMethod("selectLatestAssignmentEventJson",String.class,String.class,String.class,String.class)
