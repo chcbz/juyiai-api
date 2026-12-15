@@ -195,7 +195,7 @@ AMQP/WS同一wire重复限制128KiB无独立依据，改为与transport真实MED
 
 旧版 period/endDate 仅作兼容，不能与 rule 混用。北京时间 DAILY 每天、WEEKLY 每周一、MONTHLY 每月一日 09:00，结束日含当天，无执行点拒绝。输入至多 200 字符。执行时重验绑定、准入与发布摘要，使用 `PublishedToolOrders.place`；工具的正式 `delivery` 负责业务要求，附加输入固定为 JSON `{input,period,from,until}`，时间为带偏移量的区间，私有参数不进入承办方上下文。按周期事务创建、派发并登记下期；不轮询成果。taskId 为最近一期事项，列表只读关联订单验收状态。定向回归 `positionSkillsTest --tests '*ToolScheduleTest'`。
 
-上线需 `agent-tool-schedule-v1.sql` 和现行调度、工具订单、执行、自动验收表，开启 `cyf.task.scheduling.enabled`、`jia.agent.quick-tools.task-orders-enabled`、`chat.bounty-bootstrap.enabled`、`chat.bounty-asset.enabled`、`chat.delivery-review.enabled`、`chat.selected-output-finalization.enabled` 及对应执行能力。未部署过的旧专用草案无需建表或迁移。兵工坊 task 文档可选 schedulePersona（目标密议角色编码，区别于承办 agentId）。只支持 0 文、auto、text/plain 或 text/markdown；每次使用已发布版本，撤回或改版不替换原授权。目录只读已发布摘要，不从草稿取代码。通过原 `/public-tools/{code}` 加载三文件沙箱，`juyi.schedules.create({input,period,endDate})` 需真实点击并在宿主核对同意；身份、发布摘要、定时任务 ID 及授权均由宿主提供。草稿不得创建定时任务。关闭或换号清除页面内输入。账号由用户填入工具，宿主不回传已存账号或身份给沙箱。
+上线需 `agent-tool-schedule-v1.sql` 和现行调度、工具订单、执行、自动验收表，开启 `cyf.task.scheduling.enabled`、`jia.agent.quick-tools.task-orders-enabled`、`chat.bounty-bootstrap.enabled`、`chat.bounty-asset.enabled`、`chat.delivery-review.enabled`、`chat.selected-output-finalization.enabled` 及对应执行能力。未部署过的旧专用草案无需建表或迁移。兵工坊 task 文档可选 schedulePersona（目标密议角色编码，区别于承办 agentId）。只支持 0 文、auto、text/plain 或 text/markdown；每次使用已发布版本，撤回或改版不替换原授权。目录只读已发布摘要，不从草稿取代码。通过 `/public-tools/{code}` 加载发布文档，定时工具的兼容文件不执行。用户在宿主表单核对并授权；身份、发布摘要及定时任务 ID 均由宿主提供。草稿不得创建定时任务。关闭或换号清除页面内输入。仅声明 message-send 时由宿主收集接收渠道及账号。
 
 示例见 Web 兵工坊模板 international-brief.json。以真实可公开承办的联网检索好汉和技能创建事项工具草稿，应用模板并发布。检索要求及微信提示在三文件工具文档内，不配置工具编号、版本或角色白名单。
 
