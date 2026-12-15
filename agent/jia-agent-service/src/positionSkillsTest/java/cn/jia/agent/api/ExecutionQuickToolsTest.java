@@ -82,7 +82,12 @@ class ExecutionQuickToolsTest {
         for(boolean enabled:List.of(false,true)){
             var bundle=(Map<?,?>)QuickToolContract.describe(enabled).get("codeBundle");
             var capabilities=(List<?>)bundle.get("taskCapabilities");
-            for(String method:List.of("schedules.create","tasks.newRound","materials.pick","materials.watch","materials.readThumbnail"))assertEquals(enabled,capabilities.contains(method));
+            assertFalse(capabilities.contains("schedules.create"));
+            assertFalse(capabilities.contains("schedules.watch"));
+            var task=(Map<?,?>)QuickToolContract.describe(enabled).get("task");
+            assertTrue(task.get("schedule").toString().contains("inputLabel"));
+            assertFalse(task.get("schedule").toString().contains("juyi.schedules"));
+            for(String method:List.of("tasks.newRound","materials.pick","materials.watch","materials.readThumbnail"))assertEquals(enabled,capabilities.contains(method));
             assertEquals(List.of(),bundle.get("capabilities"));
         }
     }
