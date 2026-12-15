@@ -1,6 +1,8 @@
 package cn.jia.agent.schedules;
 
 import cn.jia.agent.api.MySchedulesController;
+import cn.jia.agent.messaging.VideoResultSkill;
+import cn.jia.agent.service.SkillCapabilityLookup.Scope;
 import cn.jia.agent.api.PublishedToolOrders;
 import cn.jia.agent.hosting.HostingRentHttp.Actor;
 import cn.jia.agent.mapper.QuickToolMapper;
@@ -34,7 +36,8 @@ class ToolScheduleTest {
     final TaskService plans=mock(TaskService.class);
     final FixedTenantAdmissionPolicy scope=new FixedTenantAdmissionPolicy("t","c");
     final ScheduledOrders matters=mock(ScheduledOrders.class);
-    final ToolSchedules service=new ToolSchedules(rows,scheduler,plans,scope,matters);
+    final VideoResultSkill videos=mock(VideoResultSkill.class);
+    final ToolSchedules service=new ToolSchedules(rows,scheduler,plans,scope,matters,videos);
     final PlatformTransactionManager manager=mock(PlatformTransactionManager.class);
     final ToolScheduleJob job=new ToolScheduleJob(rows,scheduler,scope,manager,matters);
     final Pin pin=new Pin("payer","t_"+"x".repeat(22),"a".repeat(64),"linchong","国际消息订阅","关注内容","简报","message-send");
@@ -43,6 +46,26 @@ class ToolScheduleTest {
     final Fields fields=new Fields("气候大会","DAILY","2099-12-31",Map.of("channel","WECHAT","account","news_friend"));
     final ScheduleKey key=ToolSchedules.key(owner,id);
 
+    @Test void videoAccountIsPinnedByRuntimeAndNeverReplacedOnEditOrResume(){
+        var video=new Pin("payer",pin.code(),pin.sha(),"linchong","视频","主题","简报",VideoResultSkill.KEY);
+        var subject=new Scope("t","c","me","a");
+        when(rows.persona("t","c","me","a")).thenReturn("linchong");
+        when(matters.pin(owner,"payer","linchong",pin.code(),pin.sha())).thenReturn(video);
+        when(videos.boundMid(subject,pin.sha())).thenReturn("123");
+        var form=new Fields("主题","DAILY","2099-12-31",Map.of("channel","EMAIL","account","test@example.org","publish","PUBLIC"));
+        var saved=new Fields("主题","DAILY","2099-12-31",Map.of("channel","EMAIL","account","test@example.org","publish","PUBLIC","mid","123"));
+        when(rows.insert(eq(owner),eq(id),eq("a"),anyString(),eq(saved),anyLong(),anyLong(),eq(video))).thenReturn(1);
+        assertThrows(PositionSkillException.class,()->service.create(owner,"payer",id,"a",pin.code(),pin.sha(),fields));
+        service.create(owner,"payer",id,"a",pin.code(),pin.sha(),form);
+        when(rows.pin(owner,id)).thenReturn(video);
+        when(rows.lock(owner,id)).thenReturn(new Item(id,2,saved.input(),saved.period(),saved.endDate(),saved.parametersJson(),
+                "PAUSED",null,null,null,null,"a",video.title(),video.inputLabel(),video.delivery(),video.resultSkill(),pin.code(),pin.sha(),null,0));
+        when(videos.boundMid(subject,pin.sha())).thenReturn("456");
+        assertEquals("VIDEO_ACCOUNT_CHANGED",assertThrows(PositionSkillException.class,()->service.create(owner,"payer",id,"a",pin.code(),pin.sha(),saved)).getMessage());
+        for(String action:List.of("edit","resume"))
+            assertEquals("VIDEO_ACCOUNT_CHANGED",assertThrows(PositionSkillException.class,()->service.change(owner,"payer",id,2,action,action.equals("edit")?form:null)).getMessage());
+        verify(scheduler).reschedule(eq(key),anyLong());
+    }
     @Test void mapperBindsOptionalParametersAsJson(){
         var meta=org.apache.ibatis.reflection.SystemMetaObject.forObject(fields);
         assertEquals(fields.parametersJson(),meta.getValue("parametersJson"));

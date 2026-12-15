@@ -7,6 +7,9 @@ import cn.jia.agent.service.SkillCanonicalJson;
 import cn.jia.agent.service.SkillCapabilityLookup.Scope;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -59,10 +62,33 @@ public class VideoResultSkill {
         }
         return digest(s.tenantId(),s.clientId(),s.ownerJiacn(),s.agentId(),mid,publication,parts);
     }
+    // Runtime polls every 30s, including when there are no orders. Never infer an account from old orders.
+    private record Account(String mid,String publication,String digest,long observedAt) {
+        boolean expired(long now) { return now-observedAt>=90_000_000_000L; }
+    }
+    private final ConcurrentHashMap<Scope,Account> accounts=new ConcurrentHashMap<>();
+    private static Scope scope(Proof proof) {
+        var a=proof.scope();
+        return new Scope(a.tenantId(),a.clientId(),a.ownerJiacn(),a.agentId());
+    }
+    public String boundMid(Scope scope,String publication) {
+        require(enabled,409,"VIDEO_UNAVAILABLE");
+        var account=accounts.get(scope);
+        require(account!=null && account.publication().equals(publication) && !account.expired(System.nanoTime())
+                && account.digest().equals(binding(scope,account.mid(),publication,null,null)),409,"VIDEO_ACCOUNT_UNAVAILABLE");
+        return account.mid();
+    }
+    private void rememberAfterCommit(Scope scope,Account account) {
+        if(!TransactionSynchronizationManager.isSynchronizationActive()) return;
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCommit() {
+                accounts.merge(scope,account,(old,next)->next.observedAt()-old.observedAt()>0?next:old);
+            }
+        });
+    }
     private String binding(Proof p,Selection selection){
         require(selection!=null,400,"VIDEO_SELECTION_REQUIRED");
-        var a=p.scope();
-        return binding(new Scope(a.tenantId(),a.clientId(),a.ownerJiacn(),a.agentId()),selection.mid(),selection.publicationSha(),p,selection);
+        return binding(scope(p),selection.mid(),selection.publicationSha(),p,selection);
     }
     @Transactional(propagation=Propagation.REQUIRES_NEW)
     public Result progress(Scope s,String order,String mid,String content,long deadline) {
@@ -89,6 +115,7 @@ public class VideoResultSkill {
                 WHERE binding_sha=? AND phase IN ('QUEUED','CHECK') AND next_at<=? AND deadline>?
                 ORDER BY next_at,operation_sha LIMIT 1 FOR UPDATE SKIP LOCKED
                 """,(r,i)->new Job(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getLong(5),r.getString(6),nonce),binding,now,now);
+        rememberAfterCommit(scope(p),new Account(selection.mid(),selection.publicationSha(),binding,System.nanoTime()));
         if(jobs.isEmpty())return jobs;
         var j=jobs.getFirst();boolean first="QUEUED".equals(j.phase());
         require(!first || j.sourceSha().equals(hash(j.content())),409,"VIDEO_SOURCE_CHANGED");
@@ -113,5 +140,8 @@ public class VideoResultSkill {
         return target;
     }
     @org.springframework.scheduling.annotation.Scheduled(fixedDelay=60000)
-    public void expire(){if(enabled)db.update("UPDATE agent_video_result SET phase='EXPIRED',source_text=NULL,claim_sha=NULL WHERE deadline<=? AND phase IN ('QUEUED','RENDER','CHECK')",System.currentTimeMillis());}
+    public void expire(){
+        long now=System.nanoTime();
+        accounts.values().removeIf(account->account.expired(now));
+        if(enabled)db.update("UPDATE agent_video_result SET phase='EXPIRED',source_text=NULL,claim_sha=NULL WHERE deadline<=? AND phase IN ('QUEUED','RENDER','CHECK')",System.currentTimeMillis());}
 }

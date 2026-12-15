@@ -1,6 +1,9 @@
 package cn.jia.agent.schedules;
 
 import cn.jia.agent.mapper.ToolScheduleMapper;
+import cn.jia.agent.messaging.VideoResultSkill;
+import cn.jia.agent.service.SkillCapabilityLookup.Scope;
+import cn.jia.agent.service.ToolResultActions;
 import cn.jia.agent.mapper.ToolScheduleMapper.*;
 import cn.jia.agent.position.PositionSkillException;
 import cn.jia.agent.service.HallRequestDraftService.OwnerScope;
@@ -31,14 +34,30 @@ public class ToolSchedules {
     private final TaskService plans;
     private final FixedTenantAdmissionPolicy scope;
     private final ScheduledOrders matters;
-    @org.springframework.beans.factory.annotation.Value("${jia.agent.native-video.enabled:false}")
-    private boolean videoEnabled;
-    private void available(String skill){
-        require(videoEnabled || !cn.jia.agent.messaging.VideoResultSkill.KEY.equals(skill),409,"VIDEO_UNAVAILABLE");
+    private final VideoResultSkill videos;
+
+    private Fields bind(OwnerScope owner,String agent,Pin pin,Fields fields,Item original) {
+        if(VideoResultSkill.KEY.equals(pin.resultSkill())) {
+            var subject=new Scope(owner.tenantId(),owner.clientId(),owner.ownerJiacn(),agent);
+            String mid=videos.boundMid(subject,pin.sha());
+            if(original!=null) {
+                var saved=ToolResultActions.decode(original.parametersJson());
+                require(saved!=null && mid.equals(saved.get("mid")),409,"VIDEO_ACCOUNT_CHANGED");
+            }
+            var args=fields.parameters();
+            require(args!=null && "PUBLIC".equals(args.get("publish")),400,"CONSENT_REQUIRED");
+            require(!args.containsKey("mid") || mid.equals(args.get("mid")),409,"VIDEO_ACCOUNT_CHANGED");
+            var bound=new java.util.HashMap<>(args);
+            bound.put("mid",mid);
+            fields=new Fields(fields.input(),fields.period(),fields.endDate(),bound,fields.rule());
+        }
+        ToolResultActions.validate(pin.resultSkill(),fields.parameters());
+        return fields;
     }
 
     public ToolSchedules(ToolScheduleMapper rows, ScheduleService scheduler, TaskService plans,
-                         FixedTenantAdmissionPolicy scope, ScheduledOrders matters) {
+                         FixedTenantAdmissionPolicy scope, ScheduledOrders matters, VideoResultSkill videos) {
+        this.videos=videos;
         this.matters=matters;
         this.rows=rows; this.scheduler=scheduler; this.plans=plans; this.scope=scope;
     }
@@ -148,8 +167,7 @@ public class ToolSchedules {
         }
         long now=System.currentTimeMillis(), due=validate(f,now);
         var pin=matters.pin(s,payer,persona,code,publicationSha);
-        available(pin.resultSkill());
-        cn.jia.agent.service.ToolResultActions.validate(pin.resultSkill(),f.parameters());
+        f=bind(s,agent,pin,f,null);
         require(rows.insert(s,id,agent,digest,storage(f),due,now,pin)==1,409,"SUBSCRIPTION_CONFLICT");
         scheduler.reschedule(key(s,id),due);
     }
@@ -159,9 +177,9 @@ public class ToolSchedules {
         scope.requireAdmitted(s.tenantId(),s.clientId());
         Item row=rows.lock(s,id);
         require(row!=null && row.revision()==revision,409,"SUBSCRIPTION_CONFLICT");
+        Pin pin=null;
         if (action.equals("edit") || action.equals("resume")) {
-            available(row.resultSkill());
-            var pin=rows.pin(s,id);
+            pin=rows.pin(s,id);
             require(pin!=null && pin.payer().equals(payer),403,"AGENT_REQUIRED");
             require(pin.equals(matters.pin(s,payer,persona(s,row.agentId()),pin.code(),pin.sha())),409,"TOOL_UNAVAILABLE");
         }
@@ -173,14 +191,14 @@ public class ToolSchedules {
             case "pause" -> { require(state.equals("ACTIVE"),409,"SUBSCRIPTION_CONFLICT"); state="PAUSED"; }
             case "resume" -> {
                 require(state.equals("PAUSED"),409,"SUBSCRIPTION_CONFLICT");
+                f=bind(s,row.agentId(),pin,f,row);
                 due=validate(f,System.currentTimeMillis(),row.completed()); state="ACTIVE";
             }
             case "edit" -> {
                 // A legacy form cannot safely replace a richer rule it has never displayed.
                 require(row.ruleJson()==null || edit!=null && edit.rule()!=null,409,"SUBSCRIPTION_CONFLICT");
                 long first=validate(edit,System.currentTimeMillis(),row.completed());
-                cn.jia.agent.service.ToolResultActions.validate(row.resultSkill(),edit.parameters());
-                f=storage(edit);
+                f=storage(bind(s,row.agentId(),pin,edit,row));
                 if(!state.equals("PAUSED")) { state="ACTIVE"; due=first; }
             }
             default -> throw new PositionSkillException(400,"INVALID_ACTION");

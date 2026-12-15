@@ -118,6 +118,16 @@ class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
         var video=new VideoResultSkill(db,installed,managed,true);
         var pipeline=new ToolResultActions(exec,skill,video);
         var select=new VideoResultSkill.Selection("123",sha,new VideoResultSkill.Pin("video-create",sha),new VideoResultSkill.Pin("bilibili-publish",sha));
+        assertThrows(PositionSkillException.class,()->video.boundMid(scope,sha));
+        tx.executeWithoutResult(t->assertTrue(video.take(proof,select).isEmpty()));
+        assertEquals("123",video.boundMid(scope,sha));
+        assertThrows(PositionSkillException.class,()->video.boundMid(new Scope("t","c","other","a"),sha));
+        assertThrows(PositionSkillException.class,()->video.boundMid(scope,hash("other publication")));
+        tx.executeWithoutResult(t->{
+            video.take(proof,new VideoResultSkill.Selection("321",sha,select.creator(),select.publisher()));
+            t.setRollbackOnly();
+        });
+        assertEquals("123",video.boundMid(scope,sha));
         String intent="""
                 {"skill":"bilibili-publish","agent":"a","title":"报告","parameters":{"channel":"EMAIL","account":"test@example.org","mid":"123","publish":"PUBLIC"},"deadline":9999999999999}
                 """;
