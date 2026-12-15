@@ -68,92 +68,88 @@ class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
         var artifact=new TaskResultActionService.Artifact("task","exec","conv","worker","out",hash(content));
         when(exec.get(owner,"exec")).thenReturn(new ExecutionView("exec","task","run","conv","worker","OUTPUT_COMMITTED",null,null,1,"text/plain",List.of(),null,"CONVERSATION",null,null,null));
         when(exec.openConversationOutput(owner,"exec","run","out")).thenAnswer(i->new ConversationDownload("exec","out","report.txt","text/plain",artifact.sha(),content.getBytes(UTF_8).length,new ByteArrayInputStream(content.getBytes(UTF_8))));
-        var actions=new ToolResultActions(exec,skill);
+        new ResourceDatabasePopulator(new ClassPathResource("db/agent-quick-tool-order-v1.sql")).execute(ds);
+        var video=new VideoResultSkill(installed,managed,true);
+        var actions=new ToolResultActions(exec,skill,video,db);
+        String insert="""
+            INSERT INTO agent_quick_tool_order(operation_sha,request_sha,tenant_id,client_id,owner_jiacn,payer,code,
+                publication_sha,task_id,price_wen,acceptance_mode,acceptance_status,result_action)
+            VALUES(?,?,'t','c','me','payer','code',?, ?,0,'auto','pending',?)
+            """;
         String snapshot="""
-                {"skill":"message-send","agent":"a","title":"报告","parameters":{"channel":"EMAIL","account":"test@example.org"},"deadline":9999999999999}
+                {"protocol":"runtime-v1","skill":"message-send","agent":"a","title":"报告","parameters":{"channel":"EMAIL","account":"test@example.org"},"deadline":9999999999999}
                 """;
-        assertFalse(actions.execute(owner,"order",snapshot,artifact));
-        db.update("INSERT INTO agent_message_grant VALUES('g','t','c','me','a','install',?,'EMAIL','home','test@example.org',1,9999999999999,NULL,0,1,60000,0)",sha);
-        assertFalse(actions.execute(owner,"order",snapshot,artifact)); // Execution-only consent cannot authorize schedules.
-        db.update("UPDATE agent_message_grant SET allow_schedule=1,allow_execution=0 WHERE id='g'");
-        // Commit the ticket separately from the pending review, as in the REQUIRES_NEW service.
-        tx.executeWithoutResult(status -> assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,"order",snapshot,artifact)));
-        String op=db.queryForObject("SELECT operation_sha FROM agent_message_receipt WHERE scheduled=1",String.class);
-        assertEquals("QUEUED",rows.receipt(op).outcome());
-        assertNull(rows.next(new Scope("t","c","other","a"),"install",sha,null,System.currentTimeMillis()));
-        assertNull(rows.next(scope,"install",sha,op,System.currentTimeMillis()));
-        db.update("UPDATE agent_message_grant SET revoked_at=1");
-        assertTrue(skill.take(proof,"install",sha,null).isEmpty());
-        db.update("UPDATE agent_message_grant SET revoked_at=NULL");
-        tx.executeWithoutResult(status->{assertEquals(1,skill.take(proof,"install",sha,null).size());status.setRollbackOnly();});
-        var ticket=tx.execute(status->skill.take(proof,"install",sha,null).getFirst());
+        var text=hash("text");
+        db.update(insert,text,sha,sha,"task",snapshot);
+        java.util.function.Function<String,String> load=key->db.queryForObject("SELECT result_action FROM agent_quick_tool_order WHERE operation_sha=?",String.class,key);
+        assertTrue(actions.takeMessage(proof,"install",sha).isEmpty());
+        assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,text,load.apply(text),artifact));
+        db.update("UPDATE agent_persona_binding SET status=0");
+        assertTrue(actions.takeMessage(proof,"install",sha).isEmpty());
+        db.update("UPDATE agent_persona_binding SET status=1");
+        tx.executeWithoutResult(t->{assertEquals(1,actions.takeMessage(proof,"install",sha).size());t.setRollbackOnly();});
+        var ticket=tx.execute(t->actions.takeMessage(proof,"install",sha).getFirst());
         assertEquals(content,ticket.content());assertEquals("test@example.org",ticket.account());
-        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_message_receipt WHERE delivery_content IS NOT NULL OR delivery_title IS NOT NULL",Integer.class));
-        assertTrue(skill.take(proof,"install",sha,null).isEmpty());
-        assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,"order",snapshot,artifact));
-        assertThrows(PositionSkillException.class,()->skill.finish(proof,op,"wrong","ACCEPTED"));
-        tx.executeWithoutResult(status->skill.finish(proof,op,ticket.claim(),"ACCEPTED"));
-        assertTrue(actions.execute(owner,"order",snapshot,artifact));
-        assertTrue(actions.execute(owner,"order",snapshot,artifact));
-        assertFalse(actions.execute(owner,"different",snapshot,artifact));
-        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_message_receipt",Integer.class));
-        db.update("UPDATE agent_message_grant SET next_allowed_at=0");
-        assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,"late",snapshot,artifact));
-        db.update("UPDATE agent_message_receipt SET deadline=1 WHERE outcome='QUEUED'");
-        skill.expire();
-        assertFalse(actions.execute(owner,"late",snapshot,artifact));
-        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_message_receipt WHERE outcome='EXPIRED' AND delivery_content IS NULL AND delivery_title IS NULL",Integer.class));
-        // Same committed report, different occurrence. No worker-selected URL or recipient.
-        new ResourceDatabasePopulator(new ClassPathResource("db/agent-video-result-v1.sql")).execute(ds);
-        db.execute("CREATE TABLE agent_quick_tool_order(operation_sha CHAR(64),publication_sha CHAR(64),tenant_id TEXT,client_id TEXT,owner_jiacn TEXT)");
+        assertTrue(ticket.claim().startsWith("r:") && ticket.claim().length()<=36);
+        assertTrue(actions.takeMessage(proof,"install",sha).isEmpty());
+        assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,text,load.apply(text),artifact));
+        var changed=new Proof(proof.scope(),"rt","host",2,"other",1,1);
+        assertThrows(PositionSkillException.class,()->actions.finishMessage(changed,text,ticket.claim(),"ACCEPTED"));
+        tx.executeWithoutResult(t->actions.finishMessage(proof,text,ticket.claim(),"ACCEPTED"));
+        assertTrue(actions.execute(owner,text,load.apply(text),artifact));
+        assertThrows(PositionSkillException.class,()->actions.finishMessage(proof,text,ticket.claim(),"ACCEPTED"));
+        assertFalse(actions.execute(owner,text,load.apply(text),new TaskResultActionService.Artifact("task","exec","conv","worker","out",sha)));
+        db.update("UPDATE agent_quick_tool_order SET acceptance_status='accepted',task_id='old' WHERE operation_sha=?",text);
+        // No recipient grants or delivery queue. Only a terminal BV receipt uses the video table.
         var order=hash("video");
-        db.update("INSERT INTO agent_quick_tool_order VALUES(?,?,'t','c','me')",order,sha);
-        db.update("UPDATE agent_message_grant SET next_allowed_at=0");
         var all=new java.util.ArrayList<>(List.of(descriptor));
         for(String key:List.of("video-create","bilibili-publish")){
             all.add(new InstalledSkillDescriptorLookup.Descriptor(key,"1.0.0",key,sha,null,null,"rt","host",null,true));
             when(managed.lockState("t","c","a",key)).thenReturn(new SkillManagedStateEntity().setDesiredEnabled(true).setActiveInstallationId(key));
         }
         when(installed.readCurrent(scope)).thenReturn(new InstalledSkillDescriptorLookup.Snapshot(all));
-        var video=new VideoResultSkill(db,installed,managed,true);
-        var pipeline=new ToolResultActions(exec,skill,video);
+
         var select=new VideoResultSkill.Selection("123",sha,new VideoResultSkill.Pin("video-create",sha),new VideoResultSkill.Pin("bilibili-publish",sha));
         assertThrows(PositionSkillException.class,()->video.boundMid(scope,sha));
-        tx.executeWithoutResult(t->assertTrue(video.take(proof,select).isEmpty()));
+        tx.executeWithoutResult(t->assertTrue(actions.takeVideo(proof,select).isEmpty()));
         assertEquals("123",video.boundMid(scope,sha));
         assertThrows(PositionSkillException.class,()->video.boundMid(new Scope("t","c","other","a"),sha));
         assertThrows(PositionSkillException.class,()->video.boundMid(scope,hash("other publication")));
         tx.executeWithoutResult(t->{
-            video.take(proof,new VideoResultSkill.Selection("321",sha,select.creator(),select.publisher()));
+            actions.takeVideo(proof,new VideoResultSkill.Selection("321",sha,select.creator(),select.publisher()));
             t.setRollbackOnly();
         });
         assertEquals("123",video.boundMid(scope,sha));
         String intent="""
-                {"skill":"bilibili-publish","agent":"a","title":"报告","parameters":{"channel":"EMAIL","account":"test@example.org","mid":"123","publish":"PUBLIC"},"deadline":9999999999999}
+                {"protocol":"runtime-v1","skill":"bilibili-publish","agent":"a","title":"报告","parameters":{"channel":"EMAIL","account":"test@example.org","mid":"123","publish":"PUBLIC"},"deadline":9999999999999}
                 """;
-        assertFalse(pipeline.execute(owner,order,intent.replace("PUBLIC","DRAFT"),artifact));
-        assertThrows(TaskResultActionService.Pending.class,()->pipeline.execute(owner,order,intent,artifact));
-        assertTrue(video.take(proof,new VideoResultSkill.Selection("321",sha,select.creator(),select.publisher())).isEmpty());
-        var job=tx.execute(t->video.take(proof,select).getFirst());
-        assertEquals(content,job.content());assertTrue(video.take(proof,select).isEmpty());
+        db.update(insert,order,sha,sha,"task",intent);
+        assertFalse(actions.execute(owner,order,intent.replace("PUBLIC","DRAFT"),artifact));
+        assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,order,load.apply(order),artifact));
+        assertTrue(actions.takeVideo(proof,new VideoResultSkill.Selection("321",sha,select.creator(),select.publisher())).isEmpty());
+        var job=tx.execute(t->actions.takeVideo(proof,select).getFirst());
+        assertEquals(content,job.content());assertTrue(actions.takeVideo(proof,select).isEmpty());
         var seal=new VideoResultSkill.Update(select,order,job.claim(),sha,null);
-        assertEquals("CHECK",video.update(proof,"seal",seal));
-        assertThrows(PositionSkillException.class,()->video.update(proof,"seal",seal));
-        assertThrows(TaskResultActionService.Pending.class,()->pipeline.execute(owner,order,intent,artifact));
-        assertTrue(skill.take(proof,"install",sha,null).isEmpty());
-        db.update("UPDATE agent_video_result SET next_at=0");
-        var check=tx.execute(t->video.take(proof,select).getFirst());
+        assertEquals("CHECK",actions.updateVideo(proof,"seal",seal));
+        assertThrows(PositionSkillException.class,()->actions.updateVideo(proof,"seal",seal));
+        assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,order,load.apply(order),artifact));
+        assertTrue(actions.takeMessage(proof,"install",sha).isEmpty());
+        db.update("UPDATE agent_quick_tool_order SET result_action=JSON_SET(result_action,'$.receipt.until',0) WHERE operation_sha=?",order);
+        var check=tx.execute(t->actions.takeVideo(proof,select).getFirst());
         assertEquals("CHECK",check.phase());assertNull(check.content());
         String bv="BV1234567890";
-        assertThrows(PositionSkillException.class,()->video.update(proof,"public",new VideoResultSkill.Update(select,order,check.claim(),hash("other"),bv)));
-        assertEquals("PUBLIC",video.update(proof,"public",new VideoResultSkill.Update(select,order,check.claim(),sha,bv)));
-        assertThrows(TaskResultActionService.Pending.class,()->pipeline.execute(owner,order,intent,artifact));
-        var link=tx.execute(t->skill.take(proof,"install",sha,null).getFirst());
+        assertThrows(PositionSkillException.class,()->actions.updateVideo(proof,"public",new VideoResultSkill.Update(select,order,check.claim(),hash("other"),bv)));
+        new ResourceDatabasePopulator(new ClassPathResource("db/agent-video-result-v1.sql")).execute(ds);
+        assertEquals("PUBLIC",actions.updateVideo(proof,"public",new VideoResultSkill.Update(select,order,check.claim(),sha,bv)));
+        assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,order,load.apply(order),artifact));
+        var link=tx.execute(t->actions.takeMessage(proof,"install",sha).getFirst());
         assertEquals("https://www.bilibili.com/video/BV1234567890/",link.content());
-        skill.finish(proof,link.operation(),link.claim(),"ACCEPTED");
-        assertTrue(pipeline.execute(owner,order,intent,artifact));
-        assertTrue(pipeline.execute(owner,order,intent,artifact));
-        assertTrue(video.take(proof,select).isEmpty());assertTrue(skill.take(proof,"install",sha,null).isEmpty());
+        actions.finishMessage(proof,link.operation(),link.claim(),"ACCEPTED");
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_message_grant",Integer.class));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_message_receipt",Integer.class));
+        assertTrue(actions.execute(owner,order,load.apply(order),artifact));
+        assertTrue(actions.execute(owner,order,load.apply(order),artifact));
+        assertTrue(actions.takeVideo(proof,select).isEmpty());assertTrue(actions.takeMessage(proof,"install",sha).isEmpty());
     }
 
     @Test void legacyMigrationAndRuleCursorAreAtomicAndOwnerScoped() throws Exception {

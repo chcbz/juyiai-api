@@ -32,15 +32,15 @@ class MessageSendSkillTest {
         var descriptor=new InstalledSkillDescriptorLookup.Descriptor("message-send","2.0.0","install",sha,null,null,"runtime","host",null,true);
         when(installed.readCurrent(scope)).thenReturn(new InstalledSkillDescriptorLookup.Snapshot(List.of(descriptor)));
     }
-    void grant(boolean scheduled){
-        when(rows.grant(eq(scope),eq("install"),eq(sha),eq("EMAIL"),eq(scheduled?account:"home"),eq(scheduled),anyLong()))
+    void grant(){
+        when(rows.grant(eq(scope),eq("install"),eq(sha),eq("EMAIL"),eq("home"),anyLong()))
                 .thenReturn(new MessageSendMapper.Grant("g",account,Long.MAX_VALUE));
         when(rows.consume(eq("g"),anyLong())).thenReturn(1);
-        when(rows.begin(anyString(),anyString(),eq("g"),anyLong(),eq(scheduled),anyString(),anyString(),anyString(),anyLong())).thenAnswer(i->{
+        when(rows.begin(anyString(),anyString(),eq("g"),anyLong(),anyString(),anyString(),anyString(),anyLong())).thenAnswer(i->{
             String op=i.getArgument(0);
             when(rows.receipt(op)).thenReturn(new MessageSendMapper.Receipt(i.getArgument(1),"QUEUED"));
-            var pending=new MessageSendMapper.Pending(op,"EMAIL",account,i.getArgument(6),i.getArgument(7),i.getArgument(8),i.getArgument(5));
-            when(rows.next(eq(scope),eq("install"),eq(sha),eq(scheduled?null:op),anyLong())).thenReturn(pending,(MessageSendMapper.Pending)null);
+            var pending=new MessageSendMapper.Pending(op,"EMAIL",account,i.getArgument(5),i.getArgument(6),i.getArgument(7),i.getArgument(4));
+            when(rows.next(eq(scope),eq("install"),eq(sha),eq(op),anyLong())).thenReturn(pending,(MessageSendMapper.Pending)null);
             return 1;
         });
     }
@@ -50,13 +50,13 @@ class MessageSendSkillTest {
         verify(rows,never()).consume(any(),anyLong());
     }
     @Test void oneClaimWithSessionBoundAcknowledgmentAndNoReplay(){
-        grant(false);
+        grant();
         var first=skill.execution(scope,"exec",selected,msg,false);
         assertEquals("QUEUED",first.status());
         assertEquals(first,skill.execution(scope,"exec",selected,msg,false));
         assertEquals(first,skill.execution(scope,"exec",selected,msg,true));
         verify(rows).consume(eq("g"),anyLong());
-        assertTrue(skill.take(proof,"install",sha,null).isEmpty());
+        assertThrows(PositionSkillException.class,()->skill.take(proof,"install",sha,null));
         var captor=org.mockito.ArgumentCaptor.forClass(String.class);
         when(rows.take(eq(first.operation()),captor.capture(),anyLong())).thenReturn(1);
         var ticket=skill.take(proof,"install",sha,first.operation()).getFirst();
@@ -75,29 +75,20 @@ class MessageSendSkillTest {
         assertThrows(PositionSkillException.class,()->skill.execution(scope,"e",new Selection("runtime","host","old",sha),msg,false));
         assertThrows(PositionSkillException.class,()->skill.execution(scope,"e",selected,msg,true));
         assertThrows(PositionSkillException.class,()->skill.execution(scope,"e",selected,msg,false));
-        grant(false);when(rows.consume(eq("g"),anyLong())).thenReturn(0);
+        grant();when(rows.consume(eq("g"),anyLong())).thenReturn(0);
         assertThrows(PositionSkillException.class,()->skill.execution(scope,"e",selected,msg,false));
         state.setPendingChangeId("revoking");
         assertThrows(PositionSkillException.class,()->skill.execution(scope,"e",selected,msg,false));
-        verify(rows,never()).begin(any(),any(),any(),anyLong(),anyBoolean(),any(),any(),any(),anyLong());
+        verify(rows,never()).begin(any(),any(),any(),anyLong(),any(),any(),any(),anyLong());
     }
-    @Test void taskActionRequiresDistinctPermissionAndNeverResends(){
-        grant(false);
-        var message=new Message("EMAIL",account,"报告","成果");
-        assertThrows(PositionSkillException.class,()->skill.taskResult(scope,"order",message,Long.MAX_VALUE));
-        grant(true);
-        var result=skill.taskResult(scope,"order",message,Long.MAX_VALUE);
-        assertEquals("QUEUED",result.status());
-        assertTrue(skill.take(proof,"install",sha,result.operation()).isEmpty());
-        assertThrows(PositionSkillException.class,()->skill.take(proof,"old",sha,null));
-        when(rows.take(eq(result.operation()),any(),anyLong())).thenReturn(1);
-        assertEquals(account,skill.take(proof,"install",sha,null).getFirst().account());
-        assertTrue(skill.take(proof,"install",sha,null).isEmpty());
+    @Test void resultBindingNeedsLiveInstallationButNoAliasGrant(){
+        assertThrows(PositionSkillException.class,()->skill.resultBinding(scope,new Selection("runtime","host","old",sha)));
+        assertEquals(skill.resultBinding(scope,null),skill.resultBinding(scope,selected));
         state.setDesiredEnabled(false);
-        assertThrows(PositionSkillException.class,()->skill.taskResult(scope,"other",message,Long.MAX_VALUE));
+        assertThrows(PositionSkillException.class,()->skill.resultBinding(scope,selected));
+        verifyNoInteractions(rows);
     }
-    @Test void expiredUnconfiguredAndInvalidInputDoNotConsumeGrant(){
-        assertEquals("EXPIRED",skill.taskResult(scope,"k",msg,1).status());
+    @Test void unconfiguredAndInvalidInputDoNotConsumeGrant(){
         assertEquals("UNCONFIGURED",new MessageSendSkill(installed,managed,rows,false).execution(scope,"e",selected,msg,false).status());
         assertThrows(PositionSkillException.class,()->skill.execution(scope,"e",selected,new Message("EMAIL","home","a\r\nb","body"),false));
         verify(rows,never()).consume(any(),anyLong());

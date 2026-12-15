@@ -43,53 +43,49 @@ public class MessageSendSkill {
             default -> false;
         };
     }
-    @Transactional(propagation=Propagation.REQUIRES_NEW)
-    public void requireRecipient(Scope s,String channel,String account) {
-        var skill=current(s,null);
-        require(enabled && "2.0.0".equals(skill.skillVersion()) && rows.grant(s,skill.installationId(),skill.packageSha256(),channel,account,true,System.currentTimeMillis())!=null,403,"RECIPIENT_REQUIRED");
-    }
-    @Transactional(propagation=Propagation.REQUIRES_NEW)
-    public Result taskResult(Scope scope,String occurrence,Message message,long expires) {
-        return claim(scope,occurrence,null,message,expires,false);
+    // Scheduled work is authorized by the immutable order, never by a model-selected alias.
+    public String resultBinding(Scope scope,Selection selection) {
+        var skill=current(scope,selection);
+        require(enabled && "2.0.0".equals(skill.skillVersion()),403,"MESSAGE_UNAVAILABLE");
+        return hash(SkillCanonicalJson.write(List.of(skill.installationId(),skill.packageSha256(),
+                skill.runtimeInstallationId(),skill.runtimeHostId())));
     }
     // Join the locked execution lease and snapshot. No I/O occurs under this lock.
     @Transactional(propagation=Propagation.MANDATORY)
     public Result execution(Scope scope,String execution,Selection selection,Message message,boolean receiptOnly) {
         require(selection!=null,403,"SKILL_REQUIRED");
-        return claim(scope,execution,selection,message,Long.MAX_VALUE,receiptOnly);
+        return claim(scope,execution,selection,message,receiptOnly);
     }
-    private Result claim(Scope s,String key,Selection selection,Message m,long deadline,boolean receiptOnly) {
-        boolean scheduled=selection==null;
+    private Result claim(Scope s,String key,Selection selection,Message m,boolean receiptOnly) {
         var skill=current(s,selection);
-        String op=hash(SkillCanonicalJson.write(List.of(KEY,s.tenantId(),s.clientId(),s.ownerJiacn(),s.agentId(),scheduled,key)));
+        String op=hash(SkillCanonicalJson.write(List.of(KEY,s.tenantId(),s.clientId(),s.ownerJiacn(),s.agentId(),false,key)));
         var old=rows.receipt(op);
-        require(m!=null && text(m.title(),120) && text(m.channel(),8) && text(m.recipient(),scheduled?254:64)
-                && (scheduled || m.recipient().matches("[A-Za-z0-9_-]+")) && m.content()!=null && !m.content().isBlank()
+        require(m!=null && text(m.title(),120) && text(m.channel(),8) && text(m.recipient(),64)
+                && m.recipient().matches("[A-Za-z0-9_-]+") && m.content()!=null && !m.content().isBlank()
                 && m.content().getBytes(UTF_8).length<=65536,400,"INVALID_MESSAGE");
         String digest=hash(SkillCanonicalJson.write(List.of(m.channel(),m.recipient(),m.title(),m.content())));
         if(old!=null){require(digest.equals(old.requestSha()),409,"MESSAGE_CHANGED");return new Result(op,!enabled && ("QUEUED".equals(old.outcome()) || "SENDING".equals(old.outcome())) ? "UNCONFIGURED":old.outcome());}
         require(!receiptOnly,404,"DOMAIN_RECEIPT_NOT_FOUND");
         require("EMAIL".equals(m.channel()) || "WECHAT".equals(m.channel()),400,"INVALID_MESSAGE");
         long now=System.currentTimeMillis();
-        if(deadline<=now)return new Result(op,"EXPIRED");
         if(!enabled || !"2.0.0".equals(skill.skillVersion()))return new Result(op,"UNCONFIGURED");
-        var grant=rows.grant(s,skill.installationId(),skill.packageSha256(),m.channel(),m.recipient(),scheduled,now);
-        require(grant!=null && valid(m.channel(),grant.account()) && (!scheduled || grant.account().equals(m.recipient())),403,"RECIPIENT_REQUIRED");
+        var grant=rows.grant(s,skill.installationId(),skill.packageSha256(),m.channel(),m.recipient(),now);
+        require(grant!=null && valid(m.channel(),grant.account()),403,"RECIPIENT_REQUIRED");
         require(rows.consume(grant.id(),System.currentTimeMillis())==1,409,"MESSAGE_LIMIT");
-        long expires=Math.min(Math.min(grant.expiresAt(),deadline),now+(scheduled?180000L:60000L));
+        long expires=Math.min(grant.expiresAt(),now+60000L);
         String delivery=deliveryHash(s,skill.installationId(),skill.packageSha256(),op,m.channel(),grant.account(),m.title(),m.content());
-        require(rows.begin(op,digest,grant.id(),now,scheduled,delivery,m.title(),m.content(),expires)==1,409,"MESSAGE_CONFLICT");
+        require(rows.begin(op,digest,grant.id(),now,delivery,m.title(),m.content(),expires)==1,409,"MESSAGE_CONFLICT");
         return new Result(op,"QUEUED");
     }
     private InstalledSkillDescriptorLookup.Descriptor current(Scope s,Selection selection) {
-        boolean scheduled=selection==null;
+        boolean checkDevice=selection!=null;
         // INSTRUCTION installations intentionally have admissionEnabled=false (legacy executables only).
         var state=managed.lockState(s.tenantId(),s.clientId(),s.agentId(),KEY);
         require(state!=null && Boolean.TRUE.equals(state.getDesiredEnabled())
                 && state.getPendingChangeId()==null && state.getActiveInstallationId()!=null,403,"SKILL_REQUIRED");
         var matches=installed.readCurrent(s).skills().stream().filter(d->KEY.equals(d.skillKey()) && d.domainApi()
                 && d.verifiedNative() && d.manifestSha256()==null && state.getActiveInstallationId().equals(d.installationId())
-                && (scheduled || (d.isInstructionOn(selection.installation(),selection.host()) && d.installationId().equals(selection.id())
+                && (!checkDevice || (d.isInstructionOn(selection.installation(),selection.host()) && d.installationId().equals(selection.id())
                 && d.packageSha256().equals(selection.sha())))).toList();
         require(matches.size()==1,403,"SKILL_REQUIRED");
         return matches.getFirst();
@@ -107,7 +103,7 @@ public class MessageSendSkill {
     }
     @Transactional(propagation=Propagation.MANDATORY)
     public List<Delivery> take(Proof p,String id,String sha,String operation) {
-        require(enabled && (operation==null || operation.matches("[0-9a-f]{64}")),403,"MESSAGE_UNAVAILABLE");
+        require(enabled && operation!=null && operation.matches("[0-9a-f]{64}"),403,"MESSAGE_UNAVAILABLE");
         var a=p.scope();var s=new Scope(a.tenantId(),a.clientId(),a.ownerJiacn(),a.agentId());
         var skill=current(s,new Selection(p.installationId(),p.hostId(),id,sha));
         require("2.0.0".equals(skill.skillVersion()),403,"SKILL_REQUIRED");

@@ -69,6 +69,14 @@ public class ScheduledOrders {
         return new Pin(payer,code,sha,persona,tool.title(),tool.inputLabel(),tool.delivery(),tool.resultSkill());
     }
 
+    static java.time.ZonedDateTime windowStart(Map<String,Object> rule,java.time.ZonedDateTime end,Long previous,long created) {
+        if(previous!=null || "ONCE".equals(rule.get("mode")))
+            return Instant.ofEpochMilli(previous==null?created:previous).atZone(end.getZone());
+        var unit=java.time.temporal.ChronoUnit.valueOf((String)rule.get("unit"));
+        try { return end.minus(((Number)rule.getOrDefault("every",1)).longValue(),unit); }
+        catch(java.time.DateTimeException impossible) { return Instant.ofEpochMilli(created).atZone(end.getZone()); }
+    }
+
     String place(OwnerScope owner,String id,Dispatch d) {
         String code=d.code(), sha=d.sha();
         pin(owner,d.payer(),d.persona(),code,sha);
@@ -78,7 +86,7 @@ public class ScheduledOrders {
         var schedule=ToolSchedules.compile(d.period(),d.endDate(),data);
         var end=Instant.ofEpochMilli(d.nextAt()).atZone(schedule.zone());
         var start=switch(d.period()) {
-            case "RULE" -> Instant.ofEpochMilli(d.previousAt()==null ? d.createdAt() : d.previousAt()).atZone(schedule.zone());
+            case "RULE" -> windowStart(data,end,d.previousAt(),d.createdAt());
             case "DAILY" -> end.minusDays(1);
             case "WEEKLY" -> end.minusWeeks(1);
             case "MONTHLY" -> end.minusMonths(1);

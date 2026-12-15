@@ -66,6 +66,15 @@ class ToolScheduleTest {
             assertEquals("VIDEO_ACCOUNT_CHANGED",assertThrows(PositionSkillException.class,()->service.change(owner,"payer",id,2,action,action.equals("edit")?form:null)).getMessage());
         verify(scheduler).reschedule(eq(key),anyLong());
     }
+    @Test void firstPeriodicWindowCoversOnePeriodThenUsesActualCursor(){
+        var end=java.time.ZonedDateTime.parse("2026-12-15T20:30+08:00[Asia/Shanghai]");
+        var created=end.minusMinutes(7).toInstant().toEpochMilli();
+        var daily=Map.<String,Object>of("mode","CALENDAR","unit","DAYS");
+        assertEquals(end.minusDays(1),ScheduledOrders.windowStart(daily,end,null,created));
+        assertEquals(end.minusHours(3),ScheduledOrders.windowStart(Map.of("mode","INTERVAL","every",3,"unit","HOURS"),end,null,created));
+        assertEquals(end.minusMinutes(7),ScheduledOrders.windowStart(Map.of("mode","ONCE"),end,null,created));
+        assertEquals(end.minusMinutes(7),ScheduledOrders.windowStart(daily,end,created,0));
+    }
     @Test void mapperBindsOptionalParametersAsJson(){
         var meta=org.apache.ibatis.reflection.SystemMetaObject.forObject(fields);
         assertEquals(fields.parametersJson(),meta.getValue("parametersJson"));
@@ -228,9 +237,10 @@ class ToolScheduleTest {
     @Test void onlyExactCommittedArtifactMayInvokeSkill() throws Exception {
         var exec=mock(PersonalWorkspaceExecutionService.class);
         var skill=mock(cn.jia.agent.messaging.MessageSendSkill.class);
-        var reader=new ToolResultActions(exec,skill);
+        var db=mock(org.springframework.jdbc.core.JdbcTemplate.class);
+        var reader=new ToolResultActions(exec,skill,null,db);
         var artifact=new ToolResultActions.Artifact("task","exec","conv","agent","output",hash("简报"));
-        String action="{\"skill\":\"message-send\",\"agent\":\"a\",\"title\":\"简报\",\"parameters\":"+fields.parametersJson()+",\"deadline\":9999999999999}";
+        String action="{\"protocol\":\"runtime-v1\",\"skill\":\"message-send\",\"agent\":\"a\",\"title\":\"简报\",\"parameters\":"+fields.parametersJson()+",\"deadline\":9999999999999}";
         var own=new PersonalWorkspaceExecutionService.OwnerScope("t","c","me");
         when(exec.get(own,"exec")).thenReturn(new PersonalWorkspaceExecutionService.ExecutionView("exec","task","run","conv","agent",
                 "OUTPUT_COMMITTED",null,null,1,"text/plain",List.of(),null,"CONVERSATION",null,null,null));
@@ -238,11 +248,10 @@ class ToolScheduleTest {
         when(exec.openConversationOutput(own,"exec","run","output")).thenReturn(
                 new PersonalWorkspaceExecutionService.ConversationDownload("exec","output","news.txt","text/plain",artifact.sha(),bytes.length,new java.io.ByteArrayInputStream(bytes)),
                 new PersonalWorkspaceExecutionService.ConversationDownload("exec","output","news.txt","text/plain",artifact.sha(),bytes.length,new java.io.ByteArrayInputStream(new byte[bytes.length])));
-        when(skill.taskResult(any(),any(),any(),anyLong())).thenReturn(new cn.jia.agent.messaging.MessageSendSkill.Result("op","ACCEPTED"));
-        assertTrue(reader.execute(own,"order",action,artifact));
+        assertThrows(cn.jia.agent.service.TaskResultActionService.Pending.class,()->reader.execute(own,"order",action,artifact));
         assertFalse(reader.execute(own,"order",action,artifact));
-        verify(skill).taskResult(eq(new cn.jia.agent.service.SkillCapabilityLookup.Scope("t","c","me","a")),eq("order"),
-                eq(new cn.jia.agent.messaging.MessageSendSkill.Message("WECHAT","news_friend","简报","简报")),eq(9999999999999L));
+        assertFalse(reader.execute(own,"order",action.replace("runtime-v1","unknown"),artifact));
+        verifyNoInteractions(skill);
     }
 
     @Test void previewUsesOnlyTimeFieldsAndDoesNotArmAnything() throws Exception {

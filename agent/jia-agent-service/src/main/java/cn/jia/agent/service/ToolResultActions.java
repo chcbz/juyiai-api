@@ -7,6 +7,13 @@ import cn.jia.agent.service.PersonalWorkspaceExecutionService.OwnerScope;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Map;
+import java.util.List;
+import java.util.UUID;
+import cn.jia.agent.security.AgentRuntimeAuthenticationService.Proof;
+import cn.jia.agent.service.SkillCapabilityLookup.Scope;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import java.util.Set;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.json.JsonMapper;
@@ -23,20 +30,21 @@ public class ToolResultActions implements TaskResultActionService {
     private final PersonalWorkspaceExecutionService executions;
     private final MessageSendSkill messages;
 
+    private final JdbcTemplate db;
     private final VideoResultSkill videos;
-    public ToolResultActions(PersonalWorkspaceExecutionService executions,MessageSendSkill messages) {
-        this(executions,messages,null);
+    public ToolResultActions(PersonalWorkspaceExecutionService executions,MessageSendSkill messages,VideoResultSkill videos,JdbcTemplate db) {
+        this.executions=executions;this.messages=messages;this.videos=videos;this.db=db;
     }
-    @org.springframework.beans.factory.annotation.Autowired
-    public ToolResultActions(PersonalWorkspaceExecutionService executions,MessageSendSkill messages,VideoResultSkill videos) {
-        this.videos=videos;
-        this.executions=executions;
-        this.messages=messages;
-    }
-    public record Action(String skill,String agent,String title,Map<String,String> parameters,long deadline) {
+    // Only new, explicitly opted-in orders. Old device tickets must never be replayed as new actions.
+    public record Action(String skill,String agent,String title,Map<String,String> parameters,long deadline,
+                         String protocol,Artifact artifact,Receipt receipt) {
+        public static Action forRuntime(String skill,String agent,String title,Map<String,String> parameters,long deadline) {
+            return new Action(skill,agent,title,parameters,deadline,"runtime-v1",null,null);
+        }
         @Override public String toString(){return "Action[redacted]";}
     }
-
+    public record Receipt(String phase,String binding,String claimSha,long until,String materialSha,String bvid) {}
+    private record Order(String operation,String publication,Action action) {}
     public static Map<String,String> decode(String json) {
         return json==null?null:JSON.readValue(json,new tools.jackson.core.type.TypeReference<Map<String,String>>(){});
     }
@@ -53,30 +61,157 @@ public class ToolResultActions implements TaskResultActionService {
     }
     @Override public boolean execute(OwnerScope owner,String order,String snapshot,Artifact artifact) {
         var action=JSON.readValue(snapshot,Action.class);
-        var args=action.parameters();
+        if(!"runtime-v1".equals(action.protocol()) || artifact==null)return false;
         try {
-            validate(action.skill(),args);
-            String content=read(owner,artifact);
-            if(content==null)return false;
-            var scope=new SkillCapabilityLookup.Scope(owner.tenantId(),owner.clientId(),owner.ownerJiacn(),action.agent());
-            if(VideoResultSkill.KEY.equals(action.skill())) {
-                if(videos==null)return false;
-                messages.requireRecipient(scope,args.get("channel"),args.get("account"));
-                var result=videos.progress(scope,order,args.get("mid"),content,action.deadline());
-                if(Set.of("QUEUED","RENDER","CHECK").contains(result.phase()))throw new TaskResultActionService.Pending();
-                if(!"PUBLIC".equals(result.phase()) || result.link()==null)return false;
-                content=result.link();
+            validate(action.skill(),action.parameters());
+            if(action.artifact()!=null && !artifact.equals(action.artifact()))return false;
+            Receipt receipt=action.receipt();
+            if(receipt!=null) {
+                if(action.artifact()==null)return false;
+                if("ACCEPTED".equals(receipt.phase()))return true;
+                if(!Set.of("RENDER","CHECK","PUBLIC","SENDING").contains(receipt.phase()))return false;
+                if("SENDING".equals(receipt.phase()) && receipt.until()<=System.currentTimeMillis())return false;
             }
-            var msg=new MessageSendSkill.Message(args.get("channel"),args.get("account"),action.title(),content);
-            var ticket=messages.taskResult(scope,order,msg,action.deadline());
-            var status=ticket.status();
-            // A concurrent worker must not close the order while the original claim is in flight.
-            if("QUEUED".equals(status) || "SENDING".equals(status))throw new TaskResultActionService.Pending();
-            return "ACCEPTED".equals(status);
+            if(action.deadline()<=System.currentTimeMillis())return false;
+            if(action.artifact()==null) {
+                // Record only the identity of the one original committed output. No outbox or content copy.
+                if(read(owner,artifact)==null)return false;
+                db.update("""
+                    UPDATE agent_quick_tool_order SET result_action=JSON_SET(result_action,'$.artifact',CAST(? AS JSON))
+                    WHERE operation_sha=? AND tenant_id=? AND client_id=? AND owner_jiacn=? AND task_id=?
+                      AND acceptance_status='pending' AND acceptance_mode='auto' AND price_wen=0
+                      AND result_action=CAST(? AS JSON)
+                    """,JSON.writeValueAsString(artifact),order,owner.tenantId(),owner.clientId(),owner.ownerJiacn(),artifact.task(),snapshot);
+            }
+            throw new Pending();
         } catch(PositionSkillException denied) {
             if(denied.status()>=500)throw denied;
             return false;
         } catch(IOException failure) {throw new java.io.UncheckedIOException(failure);}
+    }
+
+    private static Scope scope(Proof proof) {
+        var a=proof.scope();return new Scope(a.tenantId(),a.clientId(),a.ownerJiacn(),a.agentId());
+    }
+    private static String claim(Proof p,String operation,String nonce) {
+        return hash(SkillCanonicalJson.write(List.of(operation,p.installationId(),p.hostId(),p.scope().runtimeInstanceId(),p.sessionGeneration(),nonce)));
+    }
+    private static final String OWNED="""
+        FROM agent_quick_tool_order q
+        WHERE acceptance_status='pending' AND acceptance_mode='auto' AND price_wen=0
+          AND tenant_id=? AND client_id=? AND owner_jiacn=? AND result_action->>'$.agent'=?
+          AND result_action->>'$.protocol'='runtime-v1' AND result_action->>'$.artifact.task'=task_id
+          AND CAST(result_action->>'$.deadline' AS UNSIGNED)>?
+          AND EXISTS (SELECT 1
+        """+cn.jia.agent.mapper.AgentExternalServicePolicyMapper.BOUND_IDENTITIES+"""
+            WHERE BINARY i.tenant_id=BINARY q.tenant_id AND BINARY i.client_id=BINARY q.client_id
+              AND BINARY i.owner_jiacn=BINARY q.owner_jiacn AND BINARY i.canonical_agent_id=BINARY (q.result_action->>'$.agent')
+              AND i.lifecycle_status='ACTIVE' AND i.canonical_type!='SYSTEM')
+        """;
+    private static final String MESSAGE="""
+         AND ((result_action->>'$.skill'='message-send' AND result_action->>'$.receipt.phase' IS NULL)
+           OR (result_action->>'$.skill'='bilibili-publish' AND result_action->>'$.receipt.phase'='PUBLIC'))
+        """;
+    private static final String VIDEO="""
+         AND result_action->>'$.skill'='bilibili-publish' AND publication_sha=? AND result_action->>'$.parameters.mid'=?
+         AND (result_action->>'$.receipt.phase' IS NULL OR
+              (result_action->>'$.receipt.phase'='CHECK' AND CAST(result_action->>'$.receipt.until' AS UNSIGNED)<=?))
+        """;
+    // Discover without locking the pending-order index. Lock and recheck the exact order before every effect.
+    private Order select(Proof proof,String operation,VideoResultSkill.Selection selection) {
+        var s=scope(proof);long now=System.currentTimeMillis();
+        var args=new java.util.ArrayList<Object>(List.of(s.tenantId(),s.clientId(),s.ownerJiacn(),s.agentId(),now));
+        String filter=OWNED;
+        if(operation==null) {
+            filter+=selection==null?MESSAGE:VIDEO;
+            if(selection!=null)args.addAll(List.of(selection.publicationSha(),selection.mid(),now));
+            var candidates=db.queryForList("SELECT operation_sha "+filter+" ORDER BY next_review_at,operation_sha LIMIT 1",String.class,args.toArray());
+            if(candidates.isEmpty())return null;
+            operation=candidates.getFirst();
+        }
+        args.add(operation);
+        var rows=db.query("SELECT operation_sha,publication_sha,result_action "+filter+" AND operation_sha=? FOR UPDATE",
+                (r,i)->new Order(r.getString(1),r.getString(2),JSON.readValue(r.getString(3),Action.class)),args.toArray());
+        if(rows.isEmpty())return null;
+        var order=rows.getFirst();
+        validate(order.action.skill,order.action.parameters);
+        return order;
+    }
+    private void save(Order order,Receipt receipt) {
+        require(db.update("""
+                UPDATE agent_quick_tool_order SET result_action=JSON_SET(result_action,'$.receipt',CAST(? AS JSON))
+                WHERE operation_sha=? AND acceptance_status='pending'
+                """,JSON.writeValueAsString(receipt),order.operation)==1,409,"RESULT_CHANGED");
+    }
+    private String content(Proof p,Action action) {
+        var s=scope(p);
+        try {
+            String text=read(new OwnerScope(s.tenantId(),s.clientId(),s.ownerJiacn()),action.artifact);
+            require(text!=null,409,"RESULT_CHANGED");return text;
+        } catch(IOException failure){throw new java.io.UncheckedIOException(failure);}
+    }
+    @Transactional(propagation=Propagation.MANDATORY)
+    public List<MessageSendSkill.Delivery> takeMessage(Proof p,String id,String sha) {
+        var s=scope(p);
+        String binding=messages.resultBinding(s,new MessageSendSkill.Selection(p.installationId(),p.hostId(),id,sha));
+        var order=select(p,null,null);
+        if(order==null)return List.of();
+        var a=order.action;var args=a.parameters;var prior=a.receipt;
+        String text;
+        if(VideoResultSkill.KEY.equals(a.skill)) {
+            require(prior!=null && prior.binding.equals(videos.resultBinding(s,args.get("mid"),order.publication))
+                    && prior.bvid!=null && prior.bvid.matches("BV[0-9A-Za-z]{10}"),409,"VIDEO_PIN_CHANGED");
+            text="https://www.bilibili.com/video/"+prior.bvid+"/";
+        } else text=content(p,a);
+        String nonce="r:"+UUID.randomUUID().toString().replace("-","");long until=Math.min(a.deadline,System.currentTimeMillis()+180000);
+        save(order,new Receipt("SENDING",binding,claim(p,order.operation,nonce),until,
+                prior==null?null:prior.materialSha,prior==null?null:prior.bvid));
+        return List.of(new MessageSendSkill.Delivery(order.operation,args.get("channel"),args.get("account"),a.title,text,until,nonce));
+    }
+    @Transactional(propagation=Propagation.MANDATORY)
+    public MessageSendSkill.Result finishMessage(Proof p,String operation,String nonce,String status) {
+        require(operation!=null && nonce!=null && status!=null && Set.of("ACCEPTED","REJECTED","UNKNOWN","EXPIRED","UNCONFIGURED").contains(status),400,"INVALID_MESSAGE_RESULT");
+        String binding=messages.resultBinding(scope(p),null);
+        var order=select(p,operation,null);var r=order==null?null:order.action.receipt;
+        require(r!=null && "SENDING".equals(r.phase) && r.until>System.currentTimeMillis() && binding.equals(r.binding)
+                && claim(p,operation,nonce).equals(r.claimSha),409,"MESSAGE_CONFLICT");
+        save(order,new Receipt(status,binding,null,System.currentTimeMillis(),r.materialSha,r.bvid));
+        return new MessageSendSkill.Result(operation,status);
+    }
+    @Transactional(propagation=Propagation.MANDATORY)
+    public List<VideoResultSkill.Job> takeVideo(Proof p,VideoResultSkill.Selection selection) {
+        String binding=videos.observe(p,selection);
+        var order=select(p,null,selection);
+        if(order==null)return List.of();
+        messages.resultBinding(scope(p),null);
+        var a=order.action;var prior=a.receipt;
+        require(prior==null || binding.equals(prior.binding),409,"VIDEO_PIN_CHANGED");
+        boolean first=prior==null;String nonce=UUID.randomUUID().toString();
+        String material=first?null:prior.materialSha;
+        String source=first?content(p,a):null;
+        save(order,new Receipt(first?"RENDER":"CHECK",binding,claim(p,order.operation,nonce),System.currentTimeMillis()+60000,material,null));
+        return List.of(new VideoResultSkill.Job(order.operation,first?"QUEUED":"CHECK",a.artifact.sha(),source,a.deadline,material,nonce));
+    }
+    @Transactional(propagation=Propagation.MANDATORY)
+    public String updateVideo(Proof p,String verb,VideoResultSkill.Update u) {
+        require(u!=null && u.operation()!=null && u.claim()!=null && u.claim().length()==36,400,"INVALID_VIDEO_UPDATE");
+        String binding=videos.binding(p,u.selection());
+        var order=select(p,u.operation(),null);var r=order==null?null:order.action.receipt;
+        boolean seal="seal".equals(verb), publish="public".equals(verb), reject="reject".equals(verb);
+        require((seal || publish || reject) && (reject || u.materialSha()!=null && u.materialSha().matches("[0-9a-f]{64}"))
+                && (publish ? u.bvid()!=null && u.bvid().matches("BV[0-9A-Za-z]{10}"):u.bvid()==null),400,"INVALID_VIDEO_RECEIPT");
+        require(r!=null && binding.equals(r.binding) && claim(p,u.operation(),u.claim()).equals(r.claimSha)
+                && (seal || u.materialSha()==null ? "RENDER":"CHECK").equals(r.phase)
+                && java.util.Objects.equals(r.materialSha,seal?null:u.materialSha()),409,"VIDEO_CLAIM_CHANGED");
+        String phase=seal?"CHECK":publish?"PUBLIC":"REJECTED";
+        // Preserve the cross-order unique BV index, including publications from the previous protocol.
+        // Only a final public fact, never a pickup row or manuscript.
+        if(publish)db.update("""
+            INSERT INTO agent_video_result(operation_sha,binding_sha,source_sha,deadline,phase,next_at,material_sha,bvid)
+            VALUES(?,?,?,?,'PUBLIC',0,?,?)
+            """,order.operation,binding,order.action.artifact.sha(),order.action.deadline,u.materialSha(),u.bvid());
+        save(order,new Receipt(phase,binding,null,System.currentTimeMillis()+30000,u.materialSha(),u.bvid()));
+        return phase;
     }
     String read(OwnerScope owner,Artifact a) throws IOException {
         if(a.execution()==null || a.output()==null || a.sha()==null || a.target()==null || a.conversation()==null)return null;

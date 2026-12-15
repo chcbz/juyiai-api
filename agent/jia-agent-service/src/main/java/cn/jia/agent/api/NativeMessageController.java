@@ -1,6 +1,7 @@
 package cn.jia.agent.api;
 
 import cn.jia.agent.messaging.MessageSendSkill;
+import cn.jia.agent.service.ToolResultActions;
 import cn.jia.agent.position.PositionSkillException;
 import cn.jia.agent.security.AgentRuntimeAuthenticationService;
 import cn.jia.core.entity.JsonRequest;
@@ -15,7 +16,8 @@ import static cn.jia.agent.position.PositionSkillException.require;
 public class NativeMessageController {
     private final AgentRuntimeAuthenticationService auth;
     private final MessageSendSkill skill;
-    public NativeMessageController(AgentRuntimeAuthenticationService auth,MessageSendSkill skill){this.auth=auth;this.skill=skill;}
+    private final ToolResultActions results;
+    public NativeMessageController(AgentRuntimeAuthenticationService auth,MessageSendSkill skill,ToolResultActions results){this.results=results;this.auth=auth;this.skill=skill;}
     public record Take(String installationId,String packageSha256,String operation) {}
     public record Finish(String operation,String claim,String status) {
         @Override public String toString(){return "Finish[redacted]";}
@@ -23,12 +25,16 @@ public class NativeMessageController {
     @PostMapping("/take") public ResponseEntity<?> take(Authentication principal,@RequestBody JsonRequest<Take> request){
         var proof=AgentRuntimeAuthenticationService.requireProof(principal);
         require(request!=null && request.data()!=null,400,"BAD_REQUEST");var d=request.data();
-        return RunningExecutionEndpoint.ok(auth.withNativeFence(principal,()->skill.take(proof,d.installationId(),d.packageSha256(),d.operation())));
+        return RunningExecutionEndpoint.ok(auth.withNativeFence(principal,()->d.operation()==null
+                ?results.takeMessage(proof,d.installationId(),d.packageSha256())
+                :skill.take(proof,d.installationId(),d.packageSha256(),d.operation())));
     }
     @PostMapping("/finish") public ResponseEntity<?> finish(Authentication principal,@RequestBody JsonRequest<Finish> request){
         var proof=AgentRuntimeAuthenticationService.requireProof(principal);
         require(request!=null && request.data()!=null,400,"BAD_REQUEST");var d=request.data();
-        return RunningExecutionEndpoint.ok(auth.withNativeFence(principal,()->skill.finish(proof,d.operation(),d.claim(),d.status())));
+        return RunningExecutionEndpoint.ok(auth.withNativeFence(principal,()->d.claim()!=null && d.claim().startsWith("r:")
+                ?results.finishMessage(proof,d.operation(),d.claim(),d.status())
+                :skill.finish(proof,d.operation(),d.claim(),d.status())));
     }
     @ExceptionHandler(PositionSkillException.class) public ResponseEntity<?> reject(PositionSkillException e){
         return ResponseEntity.status(e.status()).header("Cache-Control","private, no-store").body(JsonResult.failure(e.getMessage(),e.getMessage()));

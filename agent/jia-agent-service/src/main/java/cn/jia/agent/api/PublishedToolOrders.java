@@ -92,7 +92,7 @@ public class PublishedToolOrders {
         require((autoConsent?"auto":"manual").equals(pub.acceptanceMode()),409,"TOOL_ACCEPTANCE_TERMS_CHANGED");
         cn.jia.agent.service.ToolResultActions.validate(pub.resultSkill(),action==null?null:action.parameters());
         require(action==null || (!draft && autoConsent && pub.priceWen()==0),409,"TOOL_ACTION_UNAVAILABLE");
-        String resultAction=action==null?null:json.writeValueAsString(new cn.jia.agent.service.ToolResultActions.Action(
+        String resultAction=action==null?null:json.writeValueAsString(cn.jia.agent.service.ToolResultActions.Action.forRuntime(
                 pub.resultSkill(),action.agent(),pub.title(),action.parameters(),action.deadline()));
         var scope=new AgentTaskCreationOperationService.Scope(actor.tenantId(),actor.clientId(),actor.ownerJiacn());
         var cmd=new AgentTaskCreationOperationService.CreateCommand(2,pub.title(),true,pub.delivery()+"\n\n"+text,false,null,false,null,attachments);
