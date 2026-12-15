@@ -1040,6 +1040,12 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
     private <T> T withConversationRoot(RuntimeScope scope,String executionId,String runId,boolean lock,
             boolean allowCommitted,boolean allowFailed,
             java.util.function.Function<PersonalWorkspaceExecutionEntity,T> action) {
+        return withVerifiedRoot(scope,executionId,runId,lock,allowCommitted,allowFailed,(execution,verified)->action.apply(execution));
+    }
+    // A verified snapshot is scoped to this locked read only, never to an HTTP request or lease.
+    private <T> T withVerifiedRoot(RuntimeScope scope,String executionId,String runId,boolean lock,
+            boolean allowCommitted,boolean allowFailed,
+            java.util.function.BiFunction<PersonalWorkspaceExecutionEntity,VerifiedSkill,T> action) {
         validateRuntimeScope(scope);id(executionId,"executionId",100);id(runId,"runId",100);
         if (conversationAccess==null) throw failure(Reason.CAPABILITY_UNAVAILABLE);
         // This read selects the immutable business root, not an execution grant.
@@ -1058,17 +1064,17 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
                             || !Objects.equals(candidate.getGrantRevision(),execution.getGrantRevision()))
                         throw failure(Reason.TASK_CONFLICT);
                     requireSkillConversationScope(access,execution);
-                    var snapshot=skillMap(skillRow(owner,executionId,false).getSnapshotJson());
-                    var frozenScope=nativeScope(snapshot);
+                    var verified=verifiedSkill(owner,executionId,false);
+                    var frozenScope=nativeScope(verified.snapshot());
                     if(!Objects.equals(frozenScope.kind(),execution.getBusinessScope())
                             ||!Objects.equals(frozenScope.taskId(),execution.getTaskId())
                             ||!same(frozenScope.conversationId(),execution.getConversationId())
-                            ||access.lifecycleGeneration()!=nativeGeneration(snapshot))
+                            ||access.lifecycleGeneration()!=Long.parseLong(frozenScope.conversationGeneration()))
                         throw failure(Reason.GRANT_REVOKED);
                     if("TASK".equals(execution.getBusinessScope()))
                         requireConversationGrant(owner,execution,"NEW_EXECUTION",scope.runtimeInstanceId());
                     else requirePrivateAgent(owner,execution.getTargetAgentId());
-                    return action.apply(execution);
+                    return action.apply(execution,verified);
                 });
         if("PRIVATE".equals(candidate.getBusinessScope()))return inConversation.get();
         if(taskMutations==null||conversationGrants==null)throw failure(Reason.CAPABILITY_UNAVAILABLE);
@@ -1386,13 +1392,18 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
         catch(tools.jackson.core.JacksonException | IllegalArgumentException invalid){throw failure(Reason.TASK_CONFLICT);}
     }
     private cn.jia.agent.entity.SkillExecutionEntity skillRow(OwnerScope scope,String executionId,boolean lock) {
+        return verifiedSkill(scope,executionId,lock).row();
+    }
+    private record VerifiedSkill(cn.jia.agent.entity.SkillExecutionEntity row,Map<String,Object> snapshot) {}
+    private VerifiedSkill verifiedSkill(OwnerScope scope,String executionId,boolean lock) {
         if(skillExecutions==null)throw failure(Reason.CAPABILITY_UNAVAILABLE);
         var row=lock?skillExecutions.lock(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),executionId)
                 :skillExecutions.find(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),executionId);
         if(row==null||!same(row.getTenantId(),scope.tenantId())||!same(row.getClientId(),scope.clientId())
-                ||!same(row.getOwnerJiacn(),scope.ownerJiacn())||!same(row.getExecutionId(),executionId)
-                ||!same(plainSha(skillJson(skillMap(row.getSnapshotJson()))),row.getSnapshotSha256()))throw failure(Reason.TASK_CONFLICT);
-        return row;
+                ||!same(row.getOwnerJiacn(),scope.ownerJiacn())||!same(row.getExecutionId(),executionId))throw failure(Reason.TASK_CONFLICT);
+        var snapshot=skillMap(row.getSnapshotJson());
+        if(!same(plainSha(skillJson(snapshot)),row.getSnapshotSha256()))throw failure(Reason.TASK_CONFLICT);
+        return new VerifiedSkill(row,snapshot);
     }
     private static OwnerScope skillOwner(RuntimeScope scope) {return new OwnerScope(scope.tenantId(),scope.clientId(),scope.ownerJiacn());}
     private void skillCas(cn.jia.agent.entity.SkillExecutionEntity row,String expectedPhase,long version) {
@@ -1510,7 +1521,7 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
                 ||!(spec.get("artifactsRequired") instanceof Boolean)||types.stream().anyMatch(t->!(t instanceof String text)||text.isBlank()))throw failure(Reason.BAD_REQUEST);
         if(Boolean.TRUE.equals(spec.get("artifactsRequired"))&&types.isEmpty())throw failure(Reason.BAD_REQUEST);
     }
-    private void verifySkillInput(OwnerScope scope,PersonalWorkspaceExecutionEntity execution,Map<String,Object> input) {
+    private PersonalWorkspaceVersionEntity verifySkillInput(OwnerScope scope,PersonalWorkspaceExecutionEntity execution,Map<String,Object> input,Map<String,Object> snapshot) {
         if(!sha(skillString(input,"sha256"))||skillLong(input.get("byteLength"))<0)throw failure(Reason.BAD_REQUEST);
         var identity=skillObject(input.get("sourceIdentity"));String kind=skillString(input,"sourceKind");
         boolean privateScope="PRIVATE".equals(execution.getBusinessScope());
@@ -1528,11 +1539,12 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
             if(file==null||!"ACTIVE".equals(file.getState())||version==null
                     ||!same(version.getContentHash(),skillString(input,"sha256"))||!Objects.equals(version.getByteLength(),skillLong(input.get("byteLength")))
                     ||!same(version.getContentMimeType(),skillString(input,"contentMimeType")))throw failure(Reason.GRANT_REVOKED);
+            return version;
         }else if(Set.of("CURRENT_CONVERSATION_ASSET","EXECUTION_RESULT","FORMAL_ARTIFACT").contains(kind)) {
             if(privateScope&&!"CURRENT_CONVERSATION_ASSET".equals(kind))throw failure(Reason.BAD_REQUEST);
             if(skillSourceAccess==null)throw failure(Reason.CAPABILITY_UNAVAILABLE);
-            var snapshot=skillMap(skillRow(scope,execution.getExecutionId(),false).getSnapshotJson());
             skillSourceAccess.requireAuthorized(scope,execution.getTaskId(),execution.getConversationId(),nativeGeneration(snapshot),input);
+            return null;
         }else throw failure(Reason.BAD_REQUEST);
     }
     @Override
@@ -1614,8 +1626,9 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
                     cn.jia.agent.service.usage.NativeCaptureEvidence.captureIdentity(executionId,runId));
             if (workDiscovery!=null) workDiscovery.afterCommit(new cn.jia.agent.entity.NativeConversationWorkAvailable(
                     scope.tenantId(),scope.clientId(),command.targetAgentId()),executionId);
-            for(var input:inputs)verifySkillInput(scope,row,input);
-            return skillCreation(row,skillRow(scope,executionId,false));
+            var stored=verifiedSkill(scope,executionId,false);
+            for(var input:inputs)verifySkillInput(scope,row,input,stored.snapshot());
+            return skillCreation(row,stored.row());
         };
         java.util.function.Function<AgentTaskMetaEntity,cn.jia.agent.service.SkillExecutionService.Creation> conversationAdmission=lockedTask->
                 conversationAccess.withLockedAccessible(new WorkspaceConversationAccessService.Scope(scope.tenantId(),scope.clientId(),scope.ownerJiacn()),
@@ -1746,11 +1759,11 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
     public cn.jia.agent.service.SkillExecutionService.Inputs inputs(RuntimeScope authenticatedScope,String executionId,String runId,ConversationFence fence) {
         final RuntimeScope scope=executionScope(authenticatedScope,executionId,runId);
         requireSkillEnabled();nativeAuthentication(scope);
-        return nativeMutation(scope,()->withConversationRoot(scope,executionId,runId,true,execution->{
+        return nativeMutation(scope,()->withVerifiedRoot(scope,executionId,runId,true,false,false,(execution,verified)->{
             if(!Objects.equals(6,execution.getExecutionProtocolVersion()))throw failure(Reason.NOT_FOUND);
             requireConversationFence(scope,execution,fence,false);
-            var skill=skillRow(skillOwner(scope),execution.getExecutionId(),false);var snapshot=skillMap(skill.getSnapshotJson());
-            var inputs=skillInputs(snapshot);for(var input:inputs)verifySkillInput(skillOwner(scope),execution,input);
+            var skill=verified.row();var snapshot=verified.snapshot();
+            var inputs=skillInputs(snapshot);for(var input:inputs)verifySkillInput(skillOwner(scope),execution,input,snapshot);
             return new cn.jia.agent.service.SkillExecutionService.Inputs(6,execution.getExecutionId(),fence.version(),skill.getSnapshotSha256(),inputs.isEmpty(),inputs);
         }));
     }
@@ -1761,18 +1774,14 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
         requireSkillEnabled();nativeAuthentication(scope);id(inputRef,"inputRef",100);
         // Parallel readers must take the same identity -> task locks before and after IO.
         // Never hold either transaction across the stream open or transfer.
-        var prepared=nativeMutation(scope,()->withConversationRoot(scope,executionId,runId,true,execution->{
+        var prepared=nativeMutation(scope,()->withVerifiedRoot(scope,executionId,runId,true,false,false,(execution,verified)->{
             if(!Objects.equals(6,execution.getExecutionProtocolVersion()))throw failure(Reason.NOT_FOUND);
             requireConversationFence(scope,execution,fence,false);
-            var skill=skillRow(skillOwner(scope),execution.getExecutionId(),false);var snapshot=skillMap(skill.getSnapshotJson());
+            var skill=verified.row();var snapshot=verified.snapshot();
             var input=skillInputs(snapshot).stream().filter(i->inputRef.equals(i.get("inputRef"))).findFirst().orElseThrow(()->failure(Reason.NOT_FOUND));
-            verifySkillInput(skillOwner(scope),execution,input);
-            String uri=null,filename=null;
-            if(Set.of("TASK_LINKED_WORKSPACE_VERSION","WORKSPACE_VERSION").contains(input.get("sourceKind"))) {
-                var identity=skillObject(input.get("sourceIdentity"));
-                var version=workspace.findVersion(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),skillString(identity,"fileId"),(int)skillLong(identity.get("version")));
-                uri=version.getStorageUri();filename=version.getOriginalFilename();
-            }
+            var version=verifySkillInput(skillOwner(scope),execution,input,snapshot);
+            String uri=version==null?null:version.getStorageUri();
+            String filename=version==null?null:version.getOriginalFilename();
             return new SkillInputPreparation(execution.getExecutionId(),execution.getTaskId(),execution.getConversationId(),skill.getSnapshotSha256(),input,nativeGeneration(snapshot),uri,filename);
         }));
         RuntimeDownload content;
@@ -1783,9 +1792,9 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
         try {
             if(content.byteLength()!=skillLong(prepared.input().get("byteLength"))||!same(content.sha256(),skillString(prepared.input(),"sha256"))
                     ||!same(content.contentMimeType(),skillString(prepared.input(),"contentMimeType")))throw failure(Reason.STORAGE_UNAVAILABLE);
-            return nativeMutation(scope,()->withConversationRoot(scope,executionId,runId,true,execution->{
-                requireConversationFence(scope,execution,fence,false);var skill=skillRow(skillOwner(scope),execution.getExecutionId(),false);
-                requireSkillSnapshot(skill,prepared.executionId(),prepared.snapshotDigest());verifySkillInput(skillOwner(scope),execution,prepared.input());return content;
+            return nativeMutation(scope,()->withVerifiedRoot(scope,executionId,runId,true,false,false,(execution,verified)->{
+                requireConversationFence(scope,execution,fence,false);var skill=verified.row();
+                requireSkillSnapshot(skill,prepared.executionId(),prepared.snapshotDigest());verifySkillInput(skillOwner(scope),execution,prepared.input(),verified.snapshot());return content;
             }));
         } catch(RuntimeException | Error rejected) {
             try {content.close();} catch(java.io.IOException closeFailure) {rejected.addSuppressed(closeFailure);}
@@ -1814,7 +1823,7 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
             if(!Set.of("RUNNING","WAITING_PROVIDER","RESULT_UNKNOWN").contains(skill.getPhase()))throw failure(Reason.TASK_CONFLICT);
             if(effects.values().stream().map(PersonalWorkspaceExecutionServiceImpl::skillObject).anyMatch(e->!Set.of("SUCCEEDED","FAILED").contains(e.get("status"))))throw failure(Reason.TASK_CONFLICT);
             verifiedNativeSkills(skillOwner(scope),scope.agentId(),snapshot,false);
-            for(var input:skillInputs(snapshot))verifySkillInput(skillOwner(scope),execution,input);
+            for(var input:skillInputs(snapshot))verifySkillInput(skillOwner(scope),execution,input,snapshot);
             var effect=new LinkedHashMap<String,Object>();effect.put("effectDigest",command.effectDigest());effect.put("bindingRevision",command.providerBindingRevision());
             effect.put("status","START_RECORDED");effect.put("providerRequestId",null);effect.put("providerIdempotencyKey",null);effect.put("resultDigest",null);
             var proof=AgentRuntimeAuthenticationService.requireProof(nativeAuthentication(scope));

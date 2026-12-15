@@ -351,6 +351,24 @@ public class SkillExecutionServiceTest {
         assertEquals("RECORDED",service.startEffect(runtime,"exec","run","generate",start()).disposition());
         assertTrue(observed.isEmpty());
     }
+    @Test void inputsShareOneVerifiedSnapshotButReauthorizeEverySourceAndRefreshAfterIo() throws Exception {
+        var sources=mock(SkillSourceAccessService.class);service.setSkillSourceAccess(sources);
+        var input=Map.<String,Object>of("inputRef","source","sourceKind","CURRENT_CONVERSATION_ASSET",
+                "sha256",HASH,"byteLength",3,"contentMimeType","image/png","sourceIdentity",Map.of("kind","CURRENT_CONVERSATION_ASSET"));
+        var other=new LinkedHashMap<>(input);other.put("inputRef","second");
+        var snap=snapshot();snap.put("inputs",List.of(input,other));replaceSnapshot(snap);
+        clearInvocations(attachments);
+        service.inputs(runtime,"exec","run",fence);
+        verify(attachments).find("0","client","owner","exec");
+        verify(sources,times(2)).requireAuthorized(any(),eq("task"),eq("42"),eq(1L),any());
+        when(sources.open(any(),eq("task"),eq("42"),eq(1L),any())).thenReturn(
+                new RuntimeDownload("image","image/png",HASH,3,new java.io.ByteArrayInputStream(new byte[]{1,2,3})));
+        try(var content=service.inputContent(runtime,"exec","run","source",fence)) {assertEquals(3,content.byteLength());}
+        verify(attachments,times(3)).find("0","client","owner","exec");
+        verify(sources,times(4)).requireAuthorized(any(),eq("task"),eq("42"),eq(1L),any());
+        skill.setSnapshotSha256("0".repeat(64));
+        assertThrows(Failure.class,()->service.inputs(runtime,"exec","run",fence));
+    }
     @Test void inputDescriptorClosesWhenLeaseChangesDuringStorageIo() {
         var sources=mock(SkillSourceAccessService.class);service.setSkillSourceAccess(sources);
         var input=Map.<String,Object>of("inputRef","source","sourceKind","CURRENT_CONVERSATION_ASSET",
