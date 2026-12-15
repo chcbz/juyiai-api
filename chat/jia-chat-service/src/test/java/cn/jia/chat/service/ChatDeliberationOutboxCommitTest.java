@@ -29,7 +29,7 @@ class ChatDeliberationOutboxCommitTest {
             context.registerBean(ChatDeliberationDao.class, () -> mock(ChatDeliberationDao.class));
             context.registerBean(cn.jia.core.security.FixedTenantAdmissionPolicy.class,
                     () -> new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null));
-            context.registerBean(ChatDispatchAuthorityService.class, () -> mock(ChatDispatchAuthorityService.class));
+            context.getBeanFactory().registerSingleton("chatDispatchAuthorityService", mock(ChatDispatchAuthorityService.class));
             context.registerBean(ChatDeliberationOutboxService.class);
             // Production deliberation -> final/submission -> outbox graph must not
             // cause outbox's preparation callback to instantiate deliberation early.
@@ -41,6 +41,29 @@ class ChatDeliberationOutboxCommitTest {
             assertNull(context.getBean(ChatDeliberationOutboxService.class).claim(candidate, "worker", 10, 100));
             verify(preparation).prepareContextForClaim(candidate, 10);
         }
+    }
+
+    @Test void offlineFinalRequiresMatchingJournalAndNeverMarksSent() {
+        var dao = mock(ChatDeliberationDao.class);
+        var service = new ChatDeliberationOutboxService(dao, new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null));
+        var row = new ChatDispatchOutboxEntity().setTenantId("0").setOwnerJiacn("owner").setClientId("client")
+                .setEventId("event").setStatus("CLAIMED").setLeaseOwner("worker").setFencingToken(1L).setVersion(2L)
+                .setEventType("FINAL_PERSISTED").setTurnId("turn").setDispatchId("dispatch");
+        var claim = new ChatDeliberationOutboxService.Claim(row, false);
+        var event = new cn.jia.chat.deliberation.ChatConversationEventEntity().setEventType("agent_message")
+                .setEventId("event").setTurnId("turn").setDispatchId("dispatch");
+        when(dao.lockOutboxById("0","owner","client","event")).thenReturn(row);
+        when(dao.replayEvents("0","owner","client","1001",2,6,7,1)).thenReturn(java.util.List.of(event));
+        when(dao.settleOutbox(row,"REPLAY_ONLY",null,null,null,10)).thenReturn(1);
+        assertThrows(IllegalStateException.class, () -> service.replayOnly(claim,"1001",1,7,10));
+        event.setDispatchId("other");
+        assertThrows(IllegalStateException.class, () -> service.replayOnly(claim,"1001",2,7,10));
+        event.setDispatchId("dispatch");
+        assertTrue(service.replayOnly(claim,"1001",2,7,10));
+        assertEquals("REPLAY_ONLY",row.getStatus());
+        assertNull(row.getSentAt());
+        assertNull(row.getAvailableAt());
+        assertFalse(claim.active());
     }
 
     @Test void rollbackKeepsClaimReusableAndCommitAloneMakesItTerminal() {

@@ -612,10 +612,17 @@ public class ChatDeliberationOutboxRelay implements SmartLifecycle, AutoCloseabl
         ChatDispatchOutboxEntity row=claim.row(); String conversationId=text(p,"conversationId"); long generation=decimal(p,"conversationGeneration");
         Map<String,Object> event=new LinkedHashMap<>(p); event.put("type","agent_message");
         event.put("eventId",row.getEventId()); event.put("occurredAt",Long.toString(row.getCreatedAt()));
-        boolean delivered=broker.publishIfSubscribed(conversationId,generation,
+        var delivery=broker.notifyJournaled(conversationId,generation,
                 () -> conversations.isLiveGeneration(row.getTenantId(), row.getOwnerJiacn(),
                         row.getClientId(), conversationId, generation), event);
-        if (!delivered) { outbox.retry(claim,"NO_ACTIVE_SSE_SUBSCRIBER",System.currentTimeMillis()); return; }
+        if (delivery == ChatConversationEventBroker.Delivery.STALE) {
+            outbox.dead(claim,"CONVERSATION_DELETED_OR_GENERATION_STALE",System.currentTimeMillis());
+            return;
+        }
+        if (delivery == ChatConversationEventBroker.Delivery.OFFLINE) {
+            outbox.replayOnly(claim,conversationId,generation,decimal(p,"eventSequence"),System.currentTimeMillis());
+            return;
+        }
         deliberation.markPublished(row.getTenantId(),row.getOwnerJiacn(),row.getClientId(),row.getTurnId());
         outbox.sent(claim,System.currentTimeMillis());
     }

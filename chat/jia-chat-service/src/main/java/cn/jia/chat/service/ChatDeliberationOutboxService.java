@@ -99,6 +99,23 @@ public class ChatDeliberationOutboxService {
         return settle(claim, "RETRY", now + delay, bounded(error), null, now);
     }
 
+    /** No live recipient: retire only the notification, not the turn or its replayable message.
+     * Never interpret an absent journal entry as success. */
+    @Transactional(rollbackFor = Exception.class)
+    public boolean replayOnly(Claim claim, String conversationId, long generation, long sequence, long now) {
+        var row = claim.row();
+        if (!"FINAL_PERSISTED".equals(row.getEventType()) || sequence < 1)
+            throw new IllegalStateException("Invalid final notification");
+        var events = dao.replayEvents(row.getTenantId(), row.getOwnerJiacn(), row.getClientId(),
+                conversationId, generation, sequence - 1, sequence, 1);
+        if (events.size() != 1 || !"agent_message".equals(events.getFirst().getEventType())
+                || !row.getEventId().equals(events.getFirst().getEventId())
+                || !row.getTurnId().equals(events.getFirst().getTurnId())
+                || !row.getDispatchId().equals(events.getFirst().getDispatchId()))
+            throw new IllegalStateException("Final event is not replayable");
+        return settle(claim, "REPLAY_ONLY", null, null, null, now);
+    }
+
     @Transactional(rollbackFor = Exception.class)
     public boolean dead(Claim claim, String error, long now) {
         return settle(claim, "DEAD", null, bounded(error), null, now);

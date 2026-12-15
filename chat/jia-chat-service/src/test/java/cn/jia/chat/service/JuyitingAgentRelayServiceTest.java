@@ -574,6 +574,30 @@ class JuyitingAgentRelayServiceTest extends BaseMockTest {
     }
 
     @Test
+    void offlineFinalDistinguishesAbsenceFromDeletionAndStorageFailure() {
+        var outbox = org.mockito.Mockito.mock(ChatDeliberationOutboxService.class);
+        var client = org.mockito.Mockito.mock(org.springframework.ai.chat.client.ChatClient.class);
+        var row = new cn.jia.chat.deliberation.ChatDispatchOutboxEntity().setEventId("evt").setTenantId("0")
+                .setOwnerJiacn("tester").setClientId("web-client").setTurnId("turn").setCreatedAt(1L)
+                .setEventType("FINAL_PERSISTED").setPayloadJson(cn.jia.core.util.JsonUtil.toJson(Map.of(
+                        "eventSequence","7","conversationId","1001","conversationGeneration","1")));
+        var claim = new ChatDeliberationOutboxService.Claim(row, false);
+        when(chatConversationService.isLiveGeneration("0","tester","web-client","1001",1))
+                .thenThrow(new IllegalStateException("storage unavailable")).thenReturn(false,true);
+        try (var worker = new ChatDeliberationOutboxRelay(outbox, deliberationService,
+                agentWebSocketHandler, builtinHallAgentSupport, broker, chatConversationService, client)) {
+            assertThrows(ChatConversationEventBroker.PersistentLiveCheckUnavailable.class, () -> worker.deliverClaim(claim));
+            org.mockito.Mockito.verifyNoInteractions(outbox);
+            worker.deliverClaim(claim);
+            verify(outbox).dead(eq(claim),eq("CONVERSATION_DELETED_OR_GENERATION_STALE"),anyLong());
+            worker.deliverClaim(claim);
+            verify(outbox).replayOnly(eq(claim),eq("1001"),eq(1L),eq(7L),anyLong());
+            verify(outbox,never()).sent(any(),anyLong());
+            verify(deliberationService,never()).markPublished(anyString(),anyString(),anyString(),anyString());
+        }
+    }
+
+    @Test
     void realFinalOutboxPublicationCompletesBeforeMarkPublishedTransaction() throws Exception {
         Flux<String> stream = preparedStream(List.of("agent-wuyong"));
         CompletableFuture<List<String>> result = stream.collectList().toFuture();

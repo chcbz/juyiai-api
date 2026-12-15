@@ -735,6 +735,8 @@ def runtimeCapabilityRegressionSourceSet = sourceSets.create('runtimeCapabilityR
     java.include 'cn/jia/chat/job/MemoryScheduledJobMySqlTest.java'
     java.include 'cn/jia/chat/service/LongTermMemoryTaskThreadIsolationTest.java'
     java.include 'cn/jia/chat/service/ChatDeliberationOutboxCommitTest.java'
+    java.include 'cn/jia/chat/service/ChatConversationEventBrokerTest.java'
+    java.include 'cn/jia/chat/service/JuyitingAgentRelayServiceTest.java'
     java.include 'cn/jia/chat/service/ChatDeliberationSchedulingTransactionTest.java'
     java.srcDir 'src/skillManagementContractTest/java'
     java.srcDir '../../agent/jia-agent-service/src/skillManagementContract/java'

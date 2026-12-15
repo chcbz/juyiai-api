@@ -85,16 +85,33 @@ public class ChatConversationEventBroker {
 
     public boolean publishIfSubscribed(String conversationId, long generation,
             BooleanSupplier persistentLiveCheck, Map<String, ?> event) {
+        try {
+            return notifyJournaled(conversationId, generation, persistentLiveCheck, event) == Delivery.EMITTED;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    enum Delivery { EMITTED, OFFLINE, STALE }
+
+    /** Same stripe as subscribeBuffered: a later subscriber reads the committed journal watermark.
+     * Storage and emission failures must escape to the relay's fenced retry path. */
+    Delivery notifyJournaled(String conversationId, long generation,
+            BooleanSupplier persistentLiveCheck, Map<String, ?> event) {
         AtomicBoolean delivered = new AtomicBoolean();
-        boolean live = runIfLive(conversationId, generation, persistentLiveCheck, () -> {
-            EventSink eventSink = sinks.get(conversationId);
-            if (eventSink == null || eventSink.generation != generation || eventSink.invalidated) return;
+        boolean live = runIfLiveOrThrow(conversationId, generation, persistentLiveCheck, () -> {
+            EventSink sink = sinks.get(conversationId);
+            if (sink == null || sink.subscribers.isEmpty()) return;
+            if (sink.generation != generation || sink.invalidated)
+                throw new IllegalStateException("Live conversation subscription changed");
             String json = JsonUtil.toSafeJson(event);
-            for (Sinks.Many<String> subscriber : eventSink.subscribers.values()) {
-                delivered.compareAndSet(false, subscriber.tryEmitNext(json).isSuccess());
+            for (Sinks.Many<String> subscriber : sink.subscribers.values()) {
+                if (subscriber.tryEmitNext(json).isSuccess()) delivered.set(true);
             }
+            if (!delivered.get()) throw new IllegalStateException("Conversation subscribers rejected event");
         });
-        return live && delivered.get();
+        if (!live) return Delivery.STALE;
+        return delivered.get() ? Delivery.EMITTED : Delivery.OFFLINE;
     }
 
     /** Presentation only. No replay, persistent liveness check or database callback. */
