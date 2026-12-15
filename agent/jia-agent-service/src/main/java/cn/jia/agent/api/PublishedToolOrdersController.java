@@ -20,7 +20,7 @@ import static cn.jia.agent.position.PositionSkillException.require;
 @RequestMapping("/agent/tool-orders/{code}")
 public final class PublishedToolOrdersController {
     private final PublishedToolOrders orders;
-    private final ToolSubmissionWindow window=new ToolSubmissionWindow(PublishedToolOrders.SLOTS,250);
+    private final ToolSubmissionWindow window=new ToolSubmissionWindow(PublishedToolOrders.SLOTS,PublishedToolOrders.PAGE-PublishedToolOrders.SLOTS,250);
     PublishedToolOrdersController(PublishedToolOrders orders){this.orders=orders;}
     @PostMapping public ResponseEntity<?> confirm(Authentication auth,@PathVariable String code,
             @RequestHeader("Idempotency-Key") String key,@RequestBody JsonRequest<Map<String,Object>> request){
@@ -38,10 +38,22 @@ public final class PublishedToolOrdersController {
         String sha=(String)data.get(shaField),text=(String)data.get("text");
         var inputs=attachments(data);boolean auto=Boolean.TRUE.equals(data.get("autoConsent"));
         var operation=PublishedToolOrders.operation(actor,code,key,sha,text,draft);
-        var result=window.submit(actor,operation,
-            ()->orders.place(actor,code,key,sha,text,draft,inputs,auto),
-            ()->orders.replayOnly(actor,code,key,sha,text,draft,inputs,auto));
-        return RunningExecutionEndpoint.ok(result);
+        var timing=new ToolSubmissionTiming();
+        String outcome="error";
+        try{
+            var result=window.submit(actor,operation,()->{
+                timing.next(ToolSubmissionTiming.Phase.BEGIN);
+                return orders.submitOrder(actor,code,key,sha,text,draft,inputs,auto,null,timing);
+            },()->{
+                timing.next(ToolSubmissionTiming.Phase.REPLAY_LOOKUP);
+                var receipt=orders.replayOnly(actor,code,key,sha,text,draft,inputs,auto);
+                timing.replay();return receipt;
+            });
+            outcome="ok";
+            return RunningExecutionEndpoint.ok(result);
+        }catch(PositionSkillException e){
+            outcome="rejected_"+e.status();throw e;
+        }finally{timing.log(outcome);}
     }
     private static boolean fields(Map<String,Object> d,String sha){
         return d.containsKey(sha) && d.containsKey("text") && Set.of(sha,"text","attachments","autoConsent").containsAll(d.keySet()) && (!d.containsKey("autoConsent") || Boolean.TRUE.equals(d.get("autoConsent")));

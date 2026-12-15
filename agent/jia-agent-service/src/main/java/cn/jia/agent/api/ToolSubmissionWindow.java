@@ -14,10 +14,11 @@ final class ToolSubmissionWindow {
     private record Owner(String tenant,String client,String user) {}
     private final Map<String,Owner> running=new HashMap<>();
     private final Map<String,Owner> waiting=new LinkedHashMap<>();
-    private final int slots,perOwner;
+    private final int slots,perOwner,maxWaiting;
     private final long budget;
 
-    ToolSubmissionWindow(int slots,long millis){
+    ToolSubmissionWindow(int slots,int maxWaiting,long millis){
+        this.maxWaiting=maxWaiting;
         this.slots=slots;perOwner=Math.max(1,slots/2);budget=TimeUnit.MILLISECONDS.toNanos(millis);
     }
     <T> T submit(Actor actor,String operation,Supplier<T> place,Supplier<T> replayOnly){
@@ -34,7 +35,7 @@ final class ToolSubmissionWindow {
         if(running.containsKey(operation)||waiting.containsKey(operation))
             throw new PositionSkillException(409,"TOOL_SUBMISSION_PENDING");
         if(waiting.isEmpty() && eligible(owner)){running.put(operation,owner);return true;}
-        if(waiting.size()>=slots || waiting.containsValue(owner) || TransactionSynchronizationManager.isActualTransactionActive())return false;
+        if(waiting.size()>=maxWaiting || waiting.containsValue(owner) || TransactionSynchronizationManager.isActualTransactionActive())return false;
         long deadline=System.nanoTime()+budget;
         waiting.put(operation,owner);
         try{

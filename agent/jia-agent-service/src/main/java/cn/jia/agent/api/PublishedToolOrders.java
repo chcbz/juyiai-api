@@ -11,6 +11,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
+import static cn.jia.agent.api.ToolSubmissionTiming.Phase;
 import static cn.jia.agent.position.PositionSkillException.require;
 
 /** Receipt and ordinary task/quote/assignment commit together. Reading a receipt never dispatches. */
@@ -19,8 +20,8 @@ public class PublishedToolOrders {
     private final cn.jia.agent.mapper.QuickToolMapper tools;
     private final QuickToolLifecycle lifecycle;
     private final JdbcTemplate db;
-    static final int SLOTS=5;
-    private final ToolOrderCapacity capacity=new ToolOrderCapacity(SLOTS,16); // shared runtime slots, command page
+    static final int SLOTS=5, PAGE=16;
+    private final ToolOrderCapacity capacity=new ToolOrderCapacity(SLOTS,PAGE);
     private final AgentTaskCreationOperationService creation;
     private final PublishedToolAssignment assignment;
     private final JsonMapper json=JsonMapper.builder().build();
@@ -57,12 +58,23 @@ public class PublishedToolOrders {
     }
     @Transactional(rollbackFor=Exception.class)
     public Receipt place(Actor actor,String code,String key,String expected,String text,boolean draft,List<AgentTaskCreationOperationService.InputReference> attachments,boolean autoConsent,ActionInput action){
+        return submitOrder(actor,code,key,expected,text,draft,attachments,autoConsent,action,new ToolSubmissionTiming());
+    }
+    @Transactional(rollbackFor=Exception.class)
+    public Receipt submitOrder(Actor actor,String code,String key,String expected,String text,boolean draft,List<AgentTaskCreationOperationService.InputReference> attachments,boolean autoConsent,ActionInput action,ToolSubmissionTiming timing){
+        timing.transaction();
+        try{return createOrReplay(actor,code,key,expected,text,draft,attachments,autoConsent,action,timing);}
+        catch(RuntimeException e){timing.failed();throw e;}
+        finally{timing.next(Phase.FINISH);}
+    }
+    private Receipt createOrReplay(Actor actor,String code,String key,String expected,String text,boolean draft,List<AgentTaskCreationOperationService.InputReference> attachments,boolean autoConsent,ActionInput action,ToolSubmissionTiming timing){
         var operation=operation(actor,code,key,expected,text,draft);
         var request=requestHash(expected,text,attachments,autoConsent,action);
         db.update("INSERT INTO agent_quick_tool_order(operation_sha,request_sha,tenant_id,client_id,owner_jiacn,payer,code,publication_sha) VALUES(?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE operation_sha=operation_sha",operation,request,actor.tenantId(),actor.clientId(),actor.ownerJiacn(),actor.actorId(),code,expected);
         var row=db.queryForMap("SELECT request_sha,task_id,price_wen,acceptance_mode,acceptance_status,accepted_output_id FROM agent_quick_tool_order WHERE operation_sha=? FOR UPDATE",operation);
         var prior=receipt(row,request,code,expected);
-        if(prior!=null)return prior;
+        if(prior!=null){timing.replay();return prior;}
+        timing.next(Phase.TERMS);
         Publication pub;
         if(draft){
             var owner=new cn.jia.agent.mapper.QuickToolMapper.Owner(actor.tenantId(),actor.clientId(),actor.ownerJiacn());
@@ -84,7 +96,9 @@ public class PublishedToolOrders {
                 pub.resultSkill(),action.agent(),pub.title(),action.parameters(),action.deadline()));
         var scope=new AgentTaskCreationOperationService.Scope(actor.tenantId(),actor.clientId(),actor.ownerJiacn());
         var cmd=new AgentTaskCreationOperationService.CreateCommand(2,pub.title(),true,pub.delivery()+"\n\n"+text,false,null,false,null,attachments);
+        timing.next(Phase.CAPACITY);
         var reservation=capacity.admit(actor,pub.agentId(),db);
+        timing.next(Phase.CREATE);
         var task=creation.create(scope,"tool-"+operation,cmd);require(!task.replay(),409,"MISSING_ORIGINAL_TOOL_RECEIPT");
         Map<String,String> program=null;
         if(pub.program()!=null){
@@ -94,8 +108,10 @@ public class PublishedToolOrders {
         }
         String taskId=task.receipt().taskId();
         reservation.bind(taskId);
+        timing.next(Phase.ASSIGN);
         assignment.assign(actor,taskId,cn.jia.agent.service.FixedOrderInitialAction.KEY_PREFIX+operation,new PublishedToolAssignment.Terms(expected,pub.agentId(),pub.instruction(),pub.mime(),pub.priceWen(),program,
                 program!=null && attachments.size()>1 ? cmd.inputRefs() : null));
+        timing.next(Phase.RECEIPT);
         require(db.update("UPDATE agent_quick_tool_order SET task_id=?,price_wen=?,acceptance_mode=?,acceptance_status=?,result_action=? WHERE operation_sha=? AND task_id IS NULL",taskId,pub.priceWen(),pub.acceptanceMode(),autoConsent?"pending":null,resultAction,operation)==1,409,"TOOL_ORDER_CHANGED");
         return new Receipt(code,taskId,expected,pub.priceWen(),pub.acceptanceMode(),autoConsent?"pending":null,null);
     }

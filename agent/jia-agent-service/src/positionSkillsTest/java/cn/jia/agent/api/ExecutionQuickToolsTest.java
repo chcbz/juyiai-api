@@ -392,7 +392,7 @@ class ExecutionQuickToolsTest {
         live.set(new SkillExecutionService.RunningSkills(new RuntimeScope("tenant","client","other","agent","instance","owner"),"install","host",rows,true));mvc.perform(req).andExpect(status().isForbidden());verifyNoMoreInteractions(tools);
     }
     @Test void burstWaitsOutsideTransactionsAndRejectsDuplicateWithoutClaimingNoOrder() throws Exception {
-        var window=new ToolSubmissionWindow(1,3000);
+        var window=new ToolSubmissionWindow(1,2,3000);
         var a=new cn.jia.agent.hosting.HostingRentHttp.Actor("payer","t","c","u");
         var held=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
         var thread=new AtomicReference<Thread>();
@@ -407,11 +407,38 @@ class ExecutionQuickToolsTest {
                 while((thread.get()==null||thread.get().getState()!=Thread.State.TIMED_WAITING)&&System.nanoTime()<stop)Thread.sleep(1);
                 assertEquals(409,assertThrows(PositionSkillException.class,()->window.submit(a,"b",()->3,()->-1)).status());
                 assertEquals(-1,(int)window.submit(a,"c",()->3,()->-1));
+                // A second wait position is available, but not to the same owner or an active transaction.
+                var b=new cn.jia.agent.hosting.HostingRentHttp.Actor("payer2","t","c","v");
+                TransactionSynchronizationManager.setActualTransactionActive(true);
+                try{assertEquals(-1,(int)window.submit(b,"d",()->4,()->-1));}
+                finally{TransactionSynchronizationManager.setActualTransactionActive(false);}
                 release.countDown();assertEquals(1,first.get().intValue());assertEquals(2,next.get().intValue());
             }finally{release.countDown();}
         }
         assertThrows(IllegalStateException.class,()->window.submit(a,"d",()->{throw new IllegalStateException();},()->-1));
         assertEquals(1,(int)window.submit(a,"d",()->1,()->-1));
+    }
+    @Test void submissionTimingSeparatesWaitCommitAndRollbackWithoutPayload(){
+        for(boolean ok:new boolean[]{true,false}){
+            var clock=new java.util.concurrent.atomic.AtomicLong();
+            var timing=new ToolSubmissionTiming(()->clock.getAndAdd(1000));
+            TransactionSynchronizationManager.initSynchronization();
+            try{
+                timing.next(ToolSubmissionTiming.Phase.BEGIN);timing.transaction();
+                assertTrue(TransactionSynchronizationManager.getSynchronizations().contains(timing));
+                timing.next(ToolSubmissionTiming.Phase.CAPACITY);
+                if(!ok)timing.failed();
+                timing.next(ToolSubmissionTiming.Phase.FINISH);timing.beforeCompletion();
+                clock.addAndGet(4000);
+                if(ok)timing.afterCommit();
+                timing.afterCompletion(ok?0:1);
+                var line=timing.summary(ok?"ok":"rejected_429");
+                assertTrue(line.contains("WINDOW=1, BEGIN=1, IDEMPOTENCY=1, CAPACITY=1, FINISH=1"));
+                assertTrue(line.contains(ok?"COMMIT=5, AFTER_COMMIT=1":"ROLLBACK=5"));
+                assertTrue(line.contains(ok?"last=RELEASE":"last=CAPACITY"));
+                assertEquals(ok,line.contains("COMMIT="));
+            }finally{TransactionSynchronizationManager.clearSynchronization();}
+        }
     }
     @Test void saturatedReadOnlyReplayChecksRequestAndNeverCreates(){
         var jdbc=mock(org.springframework.jdbc.core.JdbcTemplate.class);
