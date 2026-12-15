@@ -29,6 +29,8 @@ public class PublishedToolOrders {
         this.tools=tools;this.lifecycle=lifecycle;
         this.db=db;this.creation=creation;this.assignment=assignment;
     }
+    // The persisted program member is the original signed fixed-execution slot. Its mode
+    // discriminates offline source and direct operation; old publication hashes stay stable.
     public record Publication(String title,String delivery,String agentId,String mime,long priceWen,NativeTaskPreparation.Instruction instruction,long revision,String acceptanceMode,@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String resultSkill,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Map<String,String> program) {
         public Publication {if(acceptanceMode==null)acceptanceMode="manual";}
@@ -90,6 +92,10 @@ public class PublishedToolOrders {
             pub=json.readValue(snapshot,Publication.class);
         }
         require((autoConsent?"auto":"manual").equals(pub.acceptanceMode()),409,"TOOL_ACCEPTANCE_TERMS_CHANGED");
+        if(pub.program()!=null && "capability".equals(pub.program().get("mode"))){
+            require(action==null && attachments.isEmpty() && text!=null && !text.isBlank(),400,"INVALID_DIRECT_TOOL_INPUT");
+            lifecycle.requireDirect(pub.program(),pub.instruction().packageSha256(),pub.mime());
+        }
         cn.jia.agent.service.ToolResultActions.validate(pub.resultSkill(),action==null?null:action.parameters());
         require(action==null || (!draft && autoConsent && pub.priceWen()==0),409,"TOOL_ACTION_UNAVAILABLE");
         String resultAction=action==null?null:json.writeValueAsString(cn.jia.agent.service.ToolResultActions.Action.forRuntime(

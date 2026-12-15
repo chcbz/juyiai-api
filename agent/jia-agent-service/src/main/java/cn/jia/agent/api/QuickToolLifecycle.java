@@ -72,11 +72,33 @@ class QuickToolLifecycle {
             return tools.publish(owner,code,rev,listed,now);
         }
     }
+    // Operator grants are independent of tool documents. An empty list disables publication and new orders.
+    private Map<String,DirectGrant> direct=Map.of();
+    private record DirectGrant(String sha,String mime){}
+    @org.springframework.beans.factory.annotation.Autowired
+    void setDirectGrants(@Value("${jia.agent.quick-tools.direct-grants:}") String config){
+        var grants=new HashMap<String,DirectGrant>();
+        if(!config.isBlank())for(var item:config.split(",",-1)){
+            var parts=item.strip().split(":",-1);
+            if(parts.length!=3 || !parts[0].matches("[a-z][a-z0-9_.-]{0,99}") || !parts[1].matches("[a-f0-9]{64}")
+                || !parts[2].matches("[a-z0-9.+-]+/[a-z0-9.+-]+") || grants.putIfAbsent(parts[0],new DirectGrant(parts[1],parts[2]))!=null)
+                throw new IllegalArgumentException("Invalid direct capability grant");
+        }
+        direct=Map.copyOf(grants);
+    }
+    Map<String,String> directOperations(){
+        return direct.entrySet().stream().collect(java.util.stream.Collectors.toUnmodifiableMap(Map.Entry::getKey,e->e.getValue().mime()));
+    }
+    void requireDirect(Map<String,String> spec,String sha,String mime){
+        require(new DirectGrant(sha,mime).equals(direct.get(spec.get("operation"))),409,"TOOL_CAPABILITY_UNAVAILABLE");
+    }
     PublishedToolOrders.Publication taskTerms(QuickToolMapper.Owner owner, Map<?,?> doc, long revision){
         require("task".equals(doc.get("operation")),409,"TASK_TOOL_REQUIRED");
         require(taskOrders,409,"TASK_PUBLICATION_NOT_READY");
         var mime=QuickToolContract.outputMimeType(doc);var pin=publication.requireCandidate(owner,doc);
-        return new PublishedToolOrders.Publication((String)doc.get("title"),(String)doc.get("delivery"),(String)doc.get("agentId"),mime,((Number)doc.get("priceWen")).longValue(),pin,revision,QuickToolContract.acceptanceMode(doc),(String)doc.get("resultSkill"),QuickToolContract.program(doc));
+        var spec=QuickToolContract.fixedExecution(doc);
+        if(spec!=null && "capability".equals(spec.get("mode")))requireDirect(spec,pin.packageSha256(),mime);
+        return new PublishedToolOrders.Publication((String)doc.get("title"),(String)doc.get("delivery"),(String)doc.get("agentId"),mime,((Number)doc.get("priceWen")).longValue(),pin,revision,QuickToolContract.acceptanceMode(doc),(String)doc.get("resultSkill"),spec);
     }
     @Transactional public int withdraw(QuickToolMapper.Owner owner,String code,long rev){
         var row=tools.owned(owner,code);require(row!=null,404,"TOOL_NOT_FOUND");require(row.published() && row.revision()==rev,409,"TOOL_CHANGED_OR_UNAVAILABLE");

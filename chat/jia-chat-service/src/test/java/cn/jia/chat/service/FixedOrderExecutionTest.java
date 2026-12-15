@@ -77,6 +77,17 @@ class FixedOrderExecutionTest {
         when(executions.create(any(),any())).thenAnswer(call->{SkillExecutionService.Create cmd=call.getArgument(1);var s=cmd.snapshot();assertFalse(s.containsKey("fixedProgram"));assertEquals("not a routing keyword",s.get("instruction"));assertEquals("action",cmd.actionEventId());assertEquals("example",((Map<?,?>)((Map<?,?>)((List<?>)s.get("skills")).getFirst()).get("skill")).get("key"));return new SkillExecutionService.Creation("exec","task","run","42","agent","QUEUED",ChatSkillSnapshotJson.sha(s));});
         assertEquals("exec",service.start(owner,claim,conversation,sha,"not a routing keyword","action").executionId());
     }
+    @Test void directActionUsesOnlyCommittedOperationAndRawText(){
+        prepare();var base=orders.requirePending(owner,"task","agent",key);
+        var direct=Map.of("mode","capability","operation","images.generate","text","a bird");
+        var output=new NativeTaskPreparation.Output(NativeTaskPreparation.Mode.ARTIFACTS,List.of("image/png"));
+        when(orders.requirePending(owner,"task","agent",key)).thenReturn(new NativeTaskPreparation.Intent(base.schema(),base.binding(),output,base.instruction(),direct));
+        when(grants.resolveAndAdmit(owner,"task",2,"agent","EXECUTE_SKILL",false)).thenReturn(new AgentTaskExecutionGrantService.Admission("grant",1,2,"agent","EXECUTE_SKILL",false,List.of(),null,null));
+        when(executions.create(any(),any())).thenAnswer(call->{SkillExecutionService.Create cmd=call.getArgument(1);
+            assertEquals(direct,cmd.snapshot().get("fixedCapability"));assertFalse(cmd.snapshot().containsKey("fixedProgram"));
+            return new SkillExecutionService.Creation("exec","task","run","42","agent","QUEUED",ChatSkillSnapshotJson.sha(cmd.snapshot()));});
+        assertEquals("exec",service.start(owner,claim,conversation,sha,"untrusted text","action").executionId());
+    }
     @Test void programOnlyComesFromFrozenOrder(){
         prepare();var base=orders.requirePending(owner,"task","agent",key);
         var program=Map.of("mode","program","language","node","entry","main.mjs","source","process.stdout.write('x')","text","input");

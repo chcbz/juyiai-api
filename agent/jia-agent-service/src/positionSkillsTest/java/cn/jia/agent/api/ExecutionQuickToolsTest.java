@@ -91,6 +91,23 @@ class ExecutionQuickToolsTest {
             assertEquals(List.of(),bundle.get("capabilities"));
         }
     }
+    @Test void directOrderRequiresExactGrantAndOnlyAcceptsRawText(){
+        var doc=new HashMap<String,Object>(Map.of("operation","task","title","例","description","说明","agentId","a","skillKey","s","delivery","结果","inputLabel","输入","priceWen",1,"output","image","files",Map.of("index.html","<p>test</p>","main.js","","style.css","")));
+        var config=new HashMap<String,Object>(Map.of("mode","capability","operation","images.generate","arguments",Map.of("prompt","$input.text")));
+        doc.put("execution",config);
+        assertTrue(QuickToolContract.document(doc).contains("images.generate"));
+        var spec=QuickToolContract.fixedExecution(doc);
+        assertEquals(Map.of("mode","capability","operation","images.generate"),spec);
+        var life=new QuickToolLifecycle(null,null,true);var hash="a".repeat(64);
+        assertThrows(PositionSkillException.class,()->life.requireDirect(spec,hash,"image/png"));
+        life.setDirectGrants("images.generate:"+hash+":image/png");
+        life.requireDirect(spec,hash,"image/png");
+        assertEquals(Map.of("images.generate","image/png"),life.directOperations());
+        assertThrows(PositionSkillException.class,()->life.requireDirect(spec,"b".repeat(64),"image/png"));
+        assertThrows(PositionSkillException.class,()->life.requireDirect(spec,hash,"application/pdf"));
+        config.put("url","https://example.org");assertThrows(PositionSkillException.class,()->QuickToolContract.document(doc));config.remove("url");
+        config.put("arguments",Map.of("prompt","$input.secret"));assertThrows(PositionSkillException.class,()->QuickToolContract.document(doc));
+    }
     @Test void programIsClosedAndIndependentOfBrowserFiles(){
         var doc=new HashMap<String,Object>(Map.of("operation","task","title","例","description","说明","agentId","a","skillKey","s","delivery","结果","inputLabel","输入","priceWen",1,"output","file","files",Map.of("index.html","<p>test</p>","main.js","","style.css","")));
         assertNull(QuickToolContract.program(doc));

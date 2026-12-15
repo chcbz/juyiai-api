@@ -44,8 +44,10 @@ public interface NativeTaskPreparation {
             if(inputOrder!=null)inputOrder=List.copyOf(inputOrder);
             if(program!=null){
                 program=Map.copyOf(program);
-                if(instruction==null || output.mode()!=Mode.ARTIFACTS || output.mimeTypes().size()!=1 || !"program".equals(program.get("mode")))
-                    throw new IllegalArgumentException("Invalid program contract");
+                if(instruction==null || output.mode()!=Mode.ARTIFACTS || output.mimeTypes().size()!=1 || !("program".equals(program.get("mode")) || ("capability".equals(program.get("mode"))
+                        && program.keySet().equals(Set.of("mode","operation","text")) && !program.get("text").isBlank()
+                        && program.get("operation").matches("[a-z][a-z0-9_.-]{0,99}") && inputOrder==null)))
+                    throw new IllegalArgumentException("Invalid fixed execution contract");
             }
             if (!(instruction==null?LOCAL:INSTRUCTION).equals(schema))throw new IllegalArgumentException("Unknown dispatch intent");Objects.requireNonNull(binding);Objects.requireNonNull(output);}
         /** A comparison policy identifies the measured configuration, not permission or proof of full cost. */

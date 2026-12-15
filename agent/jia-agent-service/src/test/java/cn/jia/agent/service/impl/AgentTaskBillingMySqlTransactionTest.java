@@ -2283,10 +2283,14 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
     @Test void fixedProgramBindsBytesToHeldOrderAndRejectsReplayOnAnotherExecution() throws Exception {
         verifyInstalledOrder(true);
     }
-    private void verifyInstalledOrder(boolean programOrder) throws Exception {
+    @Test void fixedCapabilityRejectsPromptSubstitutionAndSecondCharge() throws Exception {
+        verifyInstalledOrder(true,true);
+    }
+    private void verifyInstalledOrder(boolean programOrder) throws Exception {verifyInstalledOrder(programOrder,false);}
+    private void verifyInstalledOrder(boolean programOrder,boolean direct) throws Exception {
         var workspace=quoteWorkspace();var authority=quoteAndRecommendationAuthority();
         ReflectionTestUtils.setField(assignment,"taskLinks",workspace.links());ReflectionTestUtils.setField(assignment,"workspace",workspace.files());
-        attachQuoteFile(0);
+        if(!direct)attachQuoteFile(0);
         String agent="agt_00000000000000000000000000000001";
         jdbc.update("INSERT INTO agent_persona_binding(jiacn,persona_code,agent_id,bound_at,status,tenant_id,client_id) VALUES(?,?,?,1,1,?,?)",OWNER,"quote-fixture",agent,TENANT,CLIENT);
         long binding=jdbc.queryForObject("SELECT id FROM agent_persona_binding WHERE agent_id=?",Long.class,agent);
@@ -2308,8 +2312,8 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         when(catalog.citableSkillPurposes(TENANT,CLIENT,agent)).thenReturn(List.of(fact));
         if(programOrder){
             var pin=new NativeTaskPreparation.Instruction("install-draw","drawing","2.0",descriptor.packageSha256(),SkillExecutionService.NATIVE_SKILL_SCRIPT_POLICY);
-            var output=new NativeTaskPreparation.Output(NativeTaskPreparation.Mode.ARTIFACTS,List.of("text/plain"));
-            var program=Map.of("mode","program","language","python","entry","main.py","source","print('你好')","text","input");
+            var output=new NativeTaskPreparation.Output(NativeTaskPreparation.Mode.ARTIFACTS,List.of(direct?"image/png":"text/plain"));
+            var program=direct?Map.of("mode","capability","operation","images.generate","text","a bird"):Map.of("mode","program","language","python","entry","main.py","source","print('你好')","text","input");
             var frozen=service.freeze(new NativeTaskPreparation.Intent(NativeTaskPreparation.INSTRUCTION,bindingKey,output,pin,program));
             assertEquals(frozen,service.find(bindingKey));
             var key=new TaskBillingService.Binding(req.requirementRevision(),req.sha256(),input,agent,"fixed-tool-"+"a".repeat(64));
@@ -2318,7 +2322,7 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
             assertEquals(hold,locked(()->billing.reserve(BILLING_TASK,offer.quoteId(),key,PAYER)));
             var admit=new QuotedInitialActionAdmission(billing,service);
             var granted=new TaskAssigneeAuthorityService.Target(TENANT,CLIENT,target.provider(),agent,binding,null);
-            var changed=new java.util.HashMap<String,Object>(program);changed.put("source","print('changed')");
+            var changed=new java.util.HashMap<String,Object>(program);changed.put(direct?"text":"source","print('changed')");
             assertThrows(PersonalWorkspaceExecutionService.Failure.class,()->locked(()->admit.admit(SCOPE,TASK,granted,"first",pin.policy(),List.of(pin.selection()),output.commandOutputs(),changed)));
             assertThrows(PersonalWorkspaceExecutionService.Failure.class,()->locked(()->admit.admit(SCOPE,TASK,granted,"first",pin.policy(),List.of(pin.selection()),output.commandOutputs())));
             assertNull(jdbc.queryForObject("SELECT initial_execution_id FROM agent_task_native_preparation",String.class));
