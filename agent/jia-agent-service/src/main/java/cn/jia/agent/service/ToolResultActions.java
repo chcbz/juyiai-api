@@ -1,6 +1,7 @@
 package cn.jia.agent.service;
 
 import cn.jia.agent.messaging.MessageSendSkill;
+import cn.jia.agent.messaging.VideoResultSkill;
 import cn.jia.agent.position.PositionSkillException;
 import cn.jia.agent.service.PersonalWorkspaceExecutionService.OwnerScope;
 import java.io.IOException;
@@ -22,7 +23,13 @@ public class ToolResultActions implements TaskResultActionService {
     private final PersonalWorkspaceExecutionService executions;
     private final MessageSendSkill messages;
 
+    private final VideoResultSkill videos;
     public ToolResultActions(PersonalWorkspaceExecutionService executions,MessageSendSkill messages) {
+        this(executions,messages,null);
+    }
+    @org.springframework.beans.factory.annotation.Autowired
+    public ToolResultActions(PersonalWorkspaceExecutionService executions,MessageSendSkill messages,VideoResultSkill videos) {
+        this.videos=videos;
         this.executions=executions;
         this.messages=messages;
     }
@@ -38,8 +45,10 @@ public class ToolResultActions implements TaskResultActionService {
             require(parameters==null,400,"UNEXPECTED_TOOL_PARAMETERS");
             return;
         }
-        require(MessageSendSkill.KEY.equals(skill),400,"INVALID_RESULT_SKILL");
-        require(parameters!=null && parameters.keySet().equals(Set.of("channel","account"))
+        boolean video=VideoResultSkill.KEY.equals(skill);
+        require(video || MessageSendSkill.KEY.equals(skill),400,"INVALID_RESULT_SKILL");
+        require(parameters!=null && parameters.keySet().equals(video?Set.of("channel","account","mid","publish"):Set.of("channel","account"))
+                && (!video || ("PUBLIC".equals(parameters.get("publish")) && VideoResultSkill.mid(parameters.get("mid"))))
                 && parameters.get("channel")!=null && MessageSendSkill.valid(parameters.get("channel"),parameters.get("account")),400,"INVALID_ACCOUNT");
     }
     @Override public boolean execute(OwnerScope owner,String order,String snapshot,Artifact artifact) {
@@ -50,6 +59,14 @@ public class ToolResultActions implements TaskResultActionService {
             String content=read(owner,artifact);
             if(content==null)return false;
             var scope=new SkillCapabilityLookup.Scope(owner.tenantId(),owner.clientId(),owner.ownerJiacn(),action.agent());
+            if(VideoResultSkill.KEY.equals(action.skill())) {
+                if(videos==null)return false;
+                messages.requireRecipient(scope,args.get("channel"),args.get("account"));
+                var result=videos.progress(scope,order,args.get("mid"),content,action.deadline());
+                if(Set.of("QUEUED","RENDER","CHECK").contains(result.phase()))throw new TaskResultActionService.Pending();
+                if(!"PUBLIC".equals(result.phase()) || result.link()==null)return false;
+                content=result.link();
+            }
             var msg=new MessageSendSkill.Message(args.get("channel"),args.get("account"),action.title(),content);
             var ticket=messages.taskResult(scope,order,msg,action.deadline());
             var status=ticket.status();

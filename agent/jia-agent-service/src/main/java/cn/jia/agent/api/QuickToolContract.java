@@ -27,7 +27,7 @@ final class QuickToolContract {
             "task", Map.of("mode", taskOrders?"fixedTask":"draftOnly", "inputs", List.of("text"), "outputs", OUTPUT,
                 "outputMimeType", Map.of("optional", true, "appliesTo", "file", "default", GENERIC_FILE, "values", FILE_MIME_TYPES),
                 "acceptanceMode", Map.of("default","manual","values",List.of("manual","auto"),"auto","Server accepts the ordered result; preview when ready and enable download only for state.downloadableOutputIds."),
-                "schedule", "Optional schedulePersona (persona code for private chat), 0 wen, auto, text/plain or text/markdown. The host renders one form from title, description and inputLabel, including timing, preview and explicit consent. Do not implement schedule controls, collect credentials or call browser SDK methods. Only declare resultSkill=message-send when the task needs delivery; the host then collects channel (EMAIL/WECHAT) and account for that task step before acceptance. Keep the required files for compatibility (nonblank static index.html, empty style.css and main.js); they do not execute for scheduled tools. Delivery receives input,period,from,until only.",
+                "schedule", "Optional schedulePersona (persona code for private chat), 0 wen, auto, text/plain or text/markdown. The host renders one form from title, description and inputLabel, including timing, preview and explicit consent. Do not implement schedule controls, collect credentials or call browser SDK methods. Declare resultSkill=message-send for text delivery or resultSkill=bilibili-publish for owner-authorized video creation, public submission and verified link delivery (requires separate MID and publication consent); the host then collects channel (EMAIL/WECHAT) and account for that task step before acceptance. Keep the required files for compatibility (nonblank static index.html, empty style.css and main.js); they do not execute for scheduled tools. Delivery receives input,period,from,until only.",
                 "newRound", "On a real click after ready or failed, await juyi.tasks.newRound() to edit again. Does not place or cancel an order. Only a later explicit submit starts a fresh order. Retains confirmed materials from this page session.",
                 "required", List.of("agentId", "skillKey", "inputLabel", "delivery", "output", "priceWen", "files")),
             "wechat", Map.of("fileDownload", "hostBridgeOnly", "downloadMaxBytes", 8*1024*1024,
@@ -88,7 +88,7 @@ final class QuickToolContract {
         var actual=new java.util.HashSet<>(doc.keySet());actual.remove("acceptanceMode");actual.remove("outputMimeType");
         if(actual.remove("execution"))program(doc);
         if(actual.remove("schedulePersona")) {
-            if(actual.remove("resultSkill"))require("message-send".equals(doc.get("resultSkill")),400,"INVALID_RESULT_SKILL");
+            if(actual.remove("resultSkill"))require("message-send".equals(doc.get("resultSkill")) || "bilibili-publish".equals(doc.get("resultSkill")),400,"INVALID_RESULT_SKILL");
             require(doc.get("schedulePersona") instanceof String persona && !persona.isBlank() && persona.length()<=64
                     && persona.equals(persona.strip()) && "auto".equals(acceptanceMode(doc))
                     && "0".equals(String.valueOf(doc.get("priceWen")))

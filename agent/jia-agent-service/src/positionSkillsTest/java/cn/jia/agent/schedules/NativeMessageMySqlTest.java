@@ -7,6 +7,7 @@ import cn.jia.agent.service.HallRequestDraftService;
 import java.util.Map;
 import cn.jia.agent.mapper.skill.SkillManagementMapper;
 import cn.jia.agent.messaging.MessageSendSkill;
+import cn.jia.agent.messaging.VideoResultSkill;
 import cn.jia.agent.position.PositionSkillException;
 import cn.jia.agent.security.AgentRuntimeAuthentication;
 import cn.jia.agent.security.AgentRuntimeAuthenticationService.Proof;
@@ -102,6 +103,47 @@ class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
         skill.expire();
         assertFalse(actions.execute(owner,"late",snapshot,artifact));
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_message_receipt WHERE outcome='EXPIRED' AND delivery_content IS NULL AND delivery_title IS NULL",Integer.class));
+        // Same committed report, different occurrence. No worker-selected URL or recipient.
+        new ResourceDatabasePopulator(new ClassPathResource("db/agent-video-result-v1.sql")).execute(ds);
+        db.execute("CREATE TABLE agent_quick_tool_order(operation_sha CHAR(64),publication_sha CHAR(64),tenant_id TEXT,client_id TEXT,owner_jiacn TEXT)");
+        var order=hash("video");
+        db.update("INSERT INTO agent_quick_tool_order VALUES(?,?,'t','c','me')",order,sha);
+        db.update("UPDATE agent_message_grant SET next_allowed_at=0");
+        var all=new java.util.ArrayList<>(List.of(descriptor));
+        for(String key:List.of("video-create","bilibili-publish")){
+            all.add(new InstalledSkillDescriptorLookup.Descriptor(key,"1.0.0",key,sha,null,null,"rt","host",null,true));
+            when(managed.lockState("t","c","a",key)).thenReturn(new SkillManagedStateEntity().setDesiredEnabled(true).setActiveInstallationId(key));
+        }
+        when(installed.readCurrent(scope)).thenReturn(new InstalledSkillDescriptorLookup.Snapshot(all));
+        var video=new VideoResultSkill(db,installed,managed,true);
+        var pipeline=new ToolResultActions(exec,skill,video);
+        var select=new VideoResultSkill.Selection("123",sha,new VideoResultSkill.Pin("video-create",sha),new VideoResultSkill.Pin("bilibili-publish",sha));
+        String intent="""
+                {"skill":"bilibili-publish","agent":"a","title":"报告","parameters":{"channel":"EMAIL","account":"test@example.org","mid":"123","publish":"PUBLIC"},"deadline":9999999999999}
+                """;
+        assertFalse(pipeline.execute(owner,order,intent.replace("PUBLIC","DRAFT"),artifact));
+        assertThrows(TaskResultActionService.Pending.class,()->pipeline.execute(owner,order,intent,artifact));
+        assertTrue(video.take(proof,new VideoResultSkill.Selection("321",sha,select.creator(),select.publisher())).isEmpty());
+        var job=tx.execute(t->video.take(proof,select).getFirst());
+        assertEquals(content,job.content());assertTrue(video.take(proof,select).isEmpty());
+        var seal=new VideoResultSkill.Update(select,order,job.claim(),sha,null);
+        assertEquals("CHECK",video.update(proof,"seal",seal));
+        assertThrows(PositionSkillException.class,()->video.update(proof,"seal",seal));
+        assertThrows(TaskResultActionService.Pending.class,()->pipeline.execute(owner,order,intent,artifact));
+        assertTrue(skill.take(proof,"install",sha,null).isEmpty());
+        db.update("UPDATE agent_video_result SET next_at=0");
+        var check=tx.execute(t->video.take(proof,select).getFirst());
+        assertEquals("CHECK",check.phase());assertNull(check.content());
+        String bv="BV1234567890";
+        assertThrows(PositionSkillException.class,()->video.update(proof,"public",new VideoResultSkill.Update(select,order,check.claim(),hash("other"),bv)));
+        assertEquals("PUBLIC",video.update(proof,"public",new VideoResultSkill.Update(select,order,check.claim(),sha,bv)));
+        assertThrows(TaskResultActionService.Pending.class,()->pipeline.execute(owner,order,intent,artifact));
+        var link=tx.execute(t->skill.take(proof,"install",sha,null).getFirst());
+        assertEquals("https://www.bilibili.com/video/BV1234567890/",link.content());
+        skill.finish(proof,link.operation(),link.claim(),"ACCEPTED");
+        assertTrue(pipeline.execute(owner,order,intent,artifact));
+        assertTrue(pipeline.execute(owner,order,intent,artifact));
+        assertTrue(video.take(proof,select).isEmpty());assertTrue(skill.take(proof,"install",sha,null).isEmpty());
     }
 
     @Test void legacyMigrationAndRuleCursorAreAtomicAndOwnerScoped() throws Exception {

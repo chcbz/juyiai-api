@@ -44,6 +44,11 @@ public class MessageSendSkill {
         };
     }
     @Transactional(propagation=Propagation.REQUIRES_NEW)
+    public void requireRecipient(Scope s,String channel,String account) {
+        var skill=current(s,null);
+        require(enabled && "2.0.0".equals(skill.skillVersion()) && rows.grant(s,skill.installationId(),skill.packageSha256(),channel,account,true,System.currentTimeMillis())!=null,403,"RECIPIENT_REQUIRED");
+    }
+    @Transactional(propagation=Propagation.REQUIRES_NEW)
     public Result taskResult(Scope scope,String occurrence,Message message,long expires) {
         return claim(scope,occurrence,null,message,expires,false);
     }

@@ -31,6 +31,11 @@ public class ToolSchedules {
     private final TaskService plans;
     private final FixedTenantAdmissionPolicy scope;
     private final ScheduledOrders matters;
+    @org.springframework.beans.factory.annotation.Value("${jia.agent.native-video.enabled:false}")
+    private boolean videoEnabled;
+    private void available(String skill){
+        require(videoEnabled || !cn.jia.agent.messaging.VideoResultSkill.KEY.equals(skill),409,"VIDEO_UNAVAILABLE");
+    }
 
     public ToolSchedules(ToolScheduleMapper rows, ScheduleService scheduler, TaskService plans,
                          FixedTenantAdmissionPolicy scope, ScheduledOrders matters) {
@@ -143,6 +148,7 @@ public class ToolSchedules {
         }
         long now=System.currentTimeMillis(), due=validate(f,now);
         var pin=matters.pin(s,payer,persona,code,publicationSha);
+        available(pin.resultSkill());
         cn.jia.agent.service.ToolResultActions.validate(pin.resultSkill(),f.parameters());
         require(rows.insert(s,id,agent,digest,storage(f),due,now,pin)==1,409,"SUBSCRIPTION_CONFLICT");
         scheduler.reschedule(key(s,id),due);
@@ -154,6 +160,7 @@ public class ToolSchedules {
         Item row=rows.lock(s,id);
         require(row!=null && row.revision()==revision,409,"SUBSCRIPTION_CONFLICT");
         if (action.equals("edit") || action.equals("resume")) {
+            available(row.resultSkill());
             var pin=rows.pin(s,id);
             require(pin!=null && pin.payer().equals(payer),403,"AGENT_REQUIRED");
             require(pin.equals(matters.pin(s,payer,persona(s,row.agentId()),pin.code(),pin.sha())),409,"TOOL_UNAVAILABLE");

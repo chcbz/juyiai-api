@@ -231,3 +231,7 @@ Runtime 通过标准 v1 POST `/internal/agent/executions/messages/take`（instal
 
 ### 2026-12-15 TaskPlan 明细
 任务接口以认证上下文绑定用户、应用、租户，避免代查或改变他人计划；仅新增或改期时拒绝无剩余执行点的启用计划，不重放历史。日历单次扩展超过4096条整笔回滚，避免远期高频请求放大写入，后台每批128条续算。回归：TaskControllerTenantTest、TaskPlanTenantPersistenceTest。
+
+### 视频成果链（2026-12-15，默认关闭）
+
+仅定时零文自动事项的显式 `resultSkill=bilibili-publish` 允许 `{channel,account,mid,publish:"PUBLIC"}`。原 `message-send` 不接受额外发布参数。无授权不得以文本替代，原简报是验收标的。主体、发布版本、MID、两项安装和摘要共同限定领取范围。使用 v1 POST `/internal/agent/executions/videos/take`，data 为 `{mid,publicationSha,creator,publisher}`，两项安装均为 `{installationId,packageSha256}`。返回 [] 或一条 `{operation,phase,sourceSha,content,deadline,materialSha,claim}`。QUEUED 只领取一次并清除正文，CHECK 不带正文。`seal|public|reject` 各使用 `{selection,operation,claim,materialSha,bvid}`，返回 `{phase}`。seal 将本期素材摘要绑定成只读 CHECK，回执丢失不得重投。只有经原账号、稿件及匿名公开页核验的宿主提供合法 BV 号后才进入 PUBLIC，禁止使用成果中的链接。未公开、跨会话、过期、重复 BV 不发信。消息受理沿原验收流程。验证入口 NativeMessageMySqlTest、native-video.test.mjs。上线前须执行 agent-video-result-v1.sql，独立部署宿主适配器和授权；不可自动升级已有工具。
