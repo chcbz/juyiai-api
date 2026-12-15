@@ -6,6 +6,7 @@ dependencies {
     implementation libs.mybatis.plus.jsqlparser
     implementation libs.spring.boot.starter.redisson
     testRuntimeOnly libs.mysql
+    testRuntimeOnly libs.h2
     testImplementation project(':common:jia-common-test')
     testAnnotationProcessor libs.lombok
     testImplementation libs.lombok

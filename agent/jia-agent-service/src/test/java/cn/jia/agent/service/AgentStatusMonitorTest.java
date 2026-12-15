@@ -193,7 +193,7 @@ class AgentStatusMonitorTest extends BaseMockTest {
         monitor.markHeartbeatTimedOutAgentsOffline();
 
         assertEquals(futureLastSeenAt, current.getLastSeenAt());
-        verify(agentRuntimeDao).updateById(current);
+        verify(agentRuntimeDao,never()).updateById(current);
     }
 
     @Test

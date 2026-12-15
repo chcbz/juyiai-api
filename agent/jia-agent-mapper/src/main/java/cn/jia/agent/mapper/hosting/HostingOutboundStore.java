@@ -34,6 +34,21 @@ public final class HostingOutboundStore {
     public boolean hasSubject(String tenant, String client, String owner, String agent) {
         return !jdbc.queryForList("SELECT authorization_id FROM agent_hosting_authorization WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND canonical_agent_id=? AND purpose='CONTROL' LIMIT 1",String.class,tenant,client,owner,agent).isEmpty();
     }
+    /** A single consistent statement may prove an authenticated empty poll. Never return a
+     * command or acknowledge a result from this non-locking snapshot. */
+    public Grant idleGrant(String tenant, String client, byte[] tokenHash, String host, String authorization) {
+        return one(jdbc.query("""
+                SELECT a.tenant_id,a.client_id,a.authorization_id,a.host_id,a.owner_jiacn,
+                       a.canonical_agent_id,a.purpose,a.status
+                FROM agent_hosting_host h JOIN agent_hosting_authorization a
+                  ON a.tenant_id=h.tenant_id AND a.client_id=h.client_id AND a.host_id=h.host_id
+                WHERE h.tenant_id=? AND (? IS NULL OR h.client_id=?) AND h.token_hash=?
+                  AND h.host_id=? AND h.status='ACTIVE' AND a.authorization_id=? AND a.status='ACTIVE'
+                  AND NOT EXISTS (SELECT 1 FROM agent_hosting_exchange e
+                      WHERE e.tenant_id=a.tenant_id AND e.client_id=a.client_id
+                        AND e.authorization_id=a.authorization_id AND e.completed_at IS NULL)
+                """, GRANT, tenant, client, client, tokenHash, host, authorization));
+    }
     public Grant lock(String tenant, String client, String id) {
         return one(jdbc.query("SELECT * FROM agent_hosting_authorization WHERE tenant_id=? AND client_id=? AND authorization_id=? FOR UPDATE",
                 GRANT, tenant, client, id));

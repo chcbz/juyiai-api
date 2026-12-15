@@ -18,6 +18,11 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 class SkillAgentVersionsTest {
+    private static org.springframework.beans.factory.ObjectProvider<AgentService> provider(AgentService service) {
+        var factory = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+        factory.registerSingleton("agentService",service);
+        return factory.getBeanProvider(AgentService.class);
+    }
     @Test void heartbeatDoesNotChangeTokenButRegistrationOwnershipAndStatusDo() {
         var r=runtime();var original=SkillAgentVersions.sourceHash(r);
         r.setLastSeenAt(999L);assertArrayEquals(original,SkillAgentVersions.sourceHash(r));
@@ -36,14 +41,15 @@ class SkillAgentVersionsTest {
         when(mapper.advanceVersion(eq("tenant-blue"),eq("client"),eq("agt_1"),any(),anyLong())).thenAnswer(i->{
             assertEquals(state.getVersion(),i.getArgument(4));state.setVersion(state.getVersion()+1);state.setSourceHash(i.getArgument(3));return 1;
         });
-        var versions=new SkillAgentVersions(mapper,runtimes,SkillMarketplaceRealTransactionTest.provider(mock(cn.jia.agent.service.AgentService.class)),mock(HostingRentOwnerResolver.class),manager);
+        var versions=new SkillAgentVersions(mapper,runtimes,provider(mock(cn.jia.agent.service.AgentService.class)),mock(HostingRentOwnerResolver.class),manager);
         row.setStatus("offline");versions.observe(row);row.setStatus("online");versions.observe(row);
         assertEquals(19L,state.getVersion());row.setLastSeenAt(1000L);versions.observe(row);assertEquals(19L,state.getVersion());
+        verify(mapper,never()).ensureVersion(anyString(),anyString(),anyString(),any());
         verify(mapper,times(2)).advanceVersion(anyString(),anyString(),anyString(),any(),anyLong());
     }
     @Test void unboundRuntimeDoesNotTouchSkillState() {
         var mapper=mock(SkillInstallationMapper.class);var runtimes=mock(AgentRuntimeDao.class);
-        var versions=new SkillAgentVersions(mapper,runtimes,SkillMarketplaceRealTransactionTest.provider(mock(cn.jia.agent.service.AgentService.class)),mock(HostingRentOwnerResolver.class),
+        var versions=new SkillAgentVersions(mapper,runtimes,provider(mock(cn.jia.agent.service.AgentService.class)),mock(HostingRentOwnerResolver.class),
                 mock(org.springframework.transaction.PlatformTransactionManager.class));
         versions.observe(new AgentRuntimeEntity().setAgentId("unbound"));versions.observe(null);verifyNoInteractions(mapper,runtimes);
     }
@@ -60,7 +66,7 @@ class SkillAgentVersionsTest {
         when(mapper.findVersion("tenant-blue","client","agt_1")).thenReturn(state);
         when(mapper.lockVersion("tenant-blue","client","agt_1")).thenReturn(state);
         when(mapper.advanceVersion("tenant-blue","client","agt_1",state.getSourceHash(),7L)).thenReturn(1);
-        var versions=new SkillAgentVersions(mapper,runtimes,SkillMarketplaceRealTransactionTest.provider(agents),owners,
+        var versions=new SkillAgentVersions(mapper,runtimes,provider(agents),owners,
                 mock(org.springframework.transaction.PlatformTransactionManager.class));
         assertEquals(7L,versions.readOwned(actor,"agt_1"));
         verify(agents).requireOwnedAgentCapabilities("tenant-blue","client","owner","agt_1");
@@ -85,7 +91,7 @@ class SkillAgentVersionsTest {
             var factory=new SqlSessionFactoryBean();factory.setDataSource(ds);factory.setConfiguration(config);
             var mapper=new SqlSessionTemplate(java.util.Objects.requireNonNull(factory.getObject())).getMapper(SkillInstallationMapper.class);
             var runtimes=mock(AgentRuntimeDao.class);var manager=new DataSourceTransactionManager(ds);
-            var versions=new SkillAgentVersions(mapper,runtimes,SkillMarketplaceRealTransactionTest.provider(mock(AgentService.class)),
+            var versions=new SkillAgentVersions(mapper,runtimes,provider(mock(AgentService.class)),
                     mock(HostingRentOwnerResolver.class),manager);
             var blue=runtime();var green=runtime();green.setTenantId("tenant-green");
             when(runtimes.findByAgentIdForUpdate("agt_1")).thenReturn(blue);versions.observe(blue);

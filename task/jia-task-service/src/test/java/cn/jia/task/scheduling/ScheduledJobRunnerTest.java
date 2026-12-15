@@ -48,19 +48,28 @@ class ScheduledJobRunnerTest {
     }
     @Test void eachLaneUsesItsOwnDeadlineWithoutClaimingFutureWork() {
         var store = mock(ScheduledWorkStore.class); var controls = java.util.Set.of("control");
-        when(store.nextDelay("", controls, true)).thenReturn(1000L);
-        when(store.nextDelay("", controls, false)).thenReturn(9000L);
+        when(store.laneDelays("", controls)).thenReturn(new cn.jia.task.mapper.ScheduledWorkMapper.LaneDelays(1000L,9000L));
         try (var runner = new ScheduledJobRunner(store, controlRegistry(), new FixedTenantAdmissionPolicy("tenant", null),
                 "", 1, 1, 1, 60000, 1000, () -> { })) {
             assertEquals(1000, runner.tick());
-            verify(store).nextDelay("", controls, true); verify(store).nextDelay("", controls, false);
+            verify(store).laneDelays("", controls);
+            verifyNoMoreInteractions(store);
+        }
+    }
+    @Test void generalDueDoesNotClaimControl() {
+        var store = mock(ScheduledWorkStore.class); var controls = java.util.Set.of("control");
+        when(store.laneDelays("", controls)).thenReturn(new cn.jia.task.mapper.ScheduledWorkMapper.LaneDelays(null,0L));
+        try (var runner = new ScheduledJobRunner(store, controlRegistry(), new FixedTenantAdmissionPolicy("tenant", null),
+                "", 1, 1, 1, 60000, 1000, () -> { })) {
+            assertEquals(1000,runner.tick());
+            verify(store).laneDelays("",controls);
+            verify(store).claimDue("",1,60000,controls,false);
             verifyNoMoreInteractions(store);
         }
     }
     @Test void failedControlClaimReleasesReservedCapacityForRecovery() {
         var store = mock(ScheduledWorkStore.class); var controls = java.util.Set.of("control");
-        when(store.nextDelay("", controls, true)).thenReturn(0L);
-        when(store.nextDelay("", controls, false)).thenReturn(null);
+        when(store.laneDelays("", controls)).thenReturn(new cn.jia.task.mapper.ScheduledWorkMapper.LaneDelays(0L,null));
         when(store.claimDue("", 1, 60000, controls, true))
                 .thenThrow(new IllegalStateException("database unavailable")).thenReturn(java.util.List.of());
         try (var runner = new ScheduledJobRunner(store, controlRegistry(), new FixedTenantAdmissionPolicy("tenant", null),

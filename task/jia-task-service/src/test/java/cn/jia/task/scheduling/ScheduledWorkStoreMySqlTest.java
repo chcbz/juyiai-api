@@ -152,6 +152,7 @@ class ScheduledWorkStoreMySqlTest {
         assertEquals(List.of(KEY), control.stream().map(ScheduledWorkStore.LeasedWork::key).toList());
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM task_scheduled_work WHERE handler='slow' AND claim_token IS NOT NULL", Integer.class));
         assertTrue(scoped.succeed(control.getFirst()));
+        assertEquals(new ScheduledWorkMapper.LaneDelays(null,0L), scoped.laneDelays("", controls));
         assertNull(scoped.nextDelay("", controls, true));
         assertEquals(0L, scoped.nextDelay("", controls, false));
         var general = scoped.claimDue("", 1, 60000, controls, false);

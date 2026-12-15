@@ -817,6 +817,7 @@ public class AgentServiceImpl implements AgentService, cn.jia.agent.service.reco
         String clientId = resolveCurrentClientId();
         String jiacn = resolveCurrentJiacn();
         AgentRuntimeEntity entity = requireOwnedAgentForUpdate(tenantId, clientId, jiacn, agentId);
+        String previousStatus = entity.getStatus();
         if (!StringUtil.isBlank(request.getStatus())) {
             validateAgentStatus(request.getStatus());
             entity.setStatus(request.getStatus());
@@ -839,7 +840,7 @@ public class AgentServiceImpl implements AgentService, cn.jia.agent.service.reco
         }
         entity.setLastSeenAt(System.currentTimeMillis());
         require(agentRuntimeDao.updateById(entity) == 1, "Agent runtime update failed");
-        observeSkillLifecycle(entity);
+        if (!Objects.equals(previousStatus, entity.getStatus())) observeSkillLifecycle(entity);
         AgentRuntimeDTO dto = toRuntimeDTO(entity);
         publishAgentSnapshotAfterCommit("agent-presence", tenantId, clientId, jiacn,
                 entity.getAgentId(), requireBindingId(entity));
@@ -863,6 +864,8 @@ public class AgentServiceImpl implements AgentService, cn.jia.agent.service.reco
         if (agentRuntimeDao.updateById(entity) != 1) {
             throw new AgentBizException(AgentErrorConstants.AGENT_ERROR, "Agent abilities update failed");
         }
+        // Persist the skill epoch at the mutation, not on a later unrelated heartbeat.
+        observeSkillLifecycle(entity);
         capabilityChanged(entity);
         publishAgentSnapshotAfterCommit("agent-abilities", tenantId, clientId, jiacn,
                 entity.getAgentId(), requireBindingId(entity));

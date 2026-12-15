@@ -59,8 +59,12 @@ public final class SkillAgentVersions {
     private long observeLocked(AgentRuntimeEntity row) {
         require(row!=null && row.getBindingId()!=null,403,"AGENT_FORBIDDEN");
         byte[] hash=sourceHash(row);
-        mapper.ensureVersion(row.getTenantId(),row.getClientId(),row.getAgentId(),hash);
+        // The runtime row is already locked. Do not issue a duplicate-key write on every heartbeat.
         var state=mapper.lockVersion(row.getTenantId(),row.getClientId(),row.getAgentId());
+        if(state==null) {
+            mapper.ensureVersion(row.getTenantId(),row.getClientId(),row.getAgentId(),hash);
+            state=mapper.lockVersion(row.getTenantId(),row.getClientId(),row.getAgentId());
+        }
         require(state!=null && state.getVersion()!=null && state.getVersion()>0,503,"SKILL_STATE_UNAVAILABLE");
         if(!Arrays.equals(hash,state.getSourceHash())) {
             require(mapper.advanceVersion(row.getTenantId(),row.getClientId(),row.getAgentId(),hash,state.getVersion())==1,409,"AGENT_VERSION_CONFLICT");

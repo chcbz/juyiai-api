@@ -105,6 +105,17 @@ public final class HostingOutboundExchangeService {
         if (request == null) throw denied();
         exact(request.authorizationId(), 100); exact(request.hostId(), 100); exact(request.runtimeInstanceId(), 100);
         byte[] hash = tokenHash(token);
+        if (request.result() == null && !TransactionSynchronizationManager.isActualTransactionActive()) {
+            var idle = store.idleGrant(scope.businessTenantId(),scope.clientId(),hash,request.hostId(),request.authorizationId());
+            if (idle != null) {
+                scope.requireAdmitted(idle.tenantId(), idle.clientId());
+                requireActive(idle);
+                if (!request.hostId().equals(idle.hostId()) || !request.authorizationId().equals(idle.authorizationId()))
+                    throw denied();
+                return new Reply(idle.authorizationId(),idle.hostId(),null,null);
+            }
+        }
+        // Pending work, results and authentication errors retain the locked protocol.
         return transactions.execute(status -> {
             var host = authenticate(hash);
             if (!host.hostId().equals(request.hostId())) throw denied();

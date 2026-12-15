@@ -89,6 +89,12 @@ public final class ScheduledWorkStore implements ScheduleService {
     }
 
     /** Delay uses the same DB clock as acquisition, avoiding application clock skew. */
+    ScheduledWorkMapper.LaneDelays laneDelays(String node, Set<String> controls) {
+        var delays = mapper.laneDelays(scope.businessTenantId(), scope.clientId(), node, controls);
+        // MyBatis returns null for an all-NULL aggregate row.
+        return delays == null ? new ScheduledWorkMapper.LaneDelays(null, null) : delays;
+    }
+
     public Long nextDelay(String node) {
         return nextDelay(node, Set.of(), false);
     }

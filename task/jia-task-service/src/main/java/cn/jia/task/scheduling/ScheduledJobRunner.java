@@ -48,13 +48,19 @@ public final class ScheduledJobRunner implements AutoCloseable {
                 .filter(entry -> entry.getValue() instanceof ScheduledJobHandler handler
                         && handler.executionClass() == ScheduledJobHandler.ExecutionClass.CONTROL)
                 .map(java.util.Map.Entry::getKey).collect(java.util.stream.Collectors.toUnmodifiableSet());
-        long controlDelay = controls.isEmpty() ? Long.MAX_VALUE : tickLane(targetNode, control, controls, true);
-        return Math.min(controlDelay, tickLane(targetNode, general, controls, false));
+        boolean runControl = !controls.isEmpty() && control.capacity.availablePermits() > 0;
+        boolean runGeneral = general.capacity.availablePermits() > 0;
+        if (runControl && runGeneral) {
+            var delays = store.laneDelays(targetNode, controls);
+            return Math.min(tickLane(targetNode, control, controls, true, delays.control()),
+                    tickLane(targetNode, general, controls, false, delays.general()));
+        }
+        if (runControl) return tickLane(targetNode, control, controls, true, store.nextDelay(targetNode, controls, true));
+        if (runGeneral) return tickLane(targetNode, general, controls, false, store.nextDelay(targetNode, controls, false));
+        return Long.MAX_VALUE;
     }
 
-    private long tickLane(String targetNode, Lane lane, java.util.Set<String> controls, boolean included) {
-        if (lane.capacity.availablePermits() == 0) return Long.MAX_VALUE;
-        Long delay = store.nextDelay(targetNode, controls, included);
+    private long tickLane(String targetNode, Lane lane, java.util.Set<String> controls, boolean included, Long delay) {
         if (delay == null) return Long.MAX_VALUE;
         if (delay > 0) return delay;
         int slots = Math.min(batch, lane.capacity.availablePermits());

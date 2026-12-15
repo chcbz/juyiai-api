@@ -59,6 +59,16 @@
         SELECT MIN(next_wake_at) FROM task_scheduled_work WHERE <include refid="partition"/>
           AND next_wake_at IS NOT NULL
     </select>
+    <!-- Both lanes use the same statement clock. Keep the due index range outside CASE. -->
+    <select id="laneDelays" resultType="cn.jia.task.mapper.ScheduledWorkMapper$LaneDelays">
+        SELECT GREATEST(0, MIN(CASE WHEN handler IN
+            <foreach collection="handlers" item="h" open="(" separator="," close=")">#{h}</foreach>
+            THEN next_wake_at END) - CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) AS DECIMAL(20,3)) * 1000) AS control,
+            GREATEST(0, MIN(CASE WHEN handler NOT IN
+            <foreach collection="handlers" item="h" open="(" separator="," close=")">#{h}</foreach>
+            THEN next_wake_at END) - CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) AS DECIMAL(20,3)) * 1000) AS general
+        FROM task_scheduled_work WHERE <include refid="partition"/> AND next_wake_at IS NOT NULL
+    </select>
     <select id="nextDelay" resultType="java.lang.Long">
         SELECT GREATEST(0, MIN(next_wake_at) - CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000 AS SIGNED))
         FROM task_scheduled_work WHERE <include refid="partition"/> <include refid="handlerSelection"/> AND next_wake_at IS NOT NULL

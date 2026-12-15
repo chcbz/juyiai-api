@@ -870,6 +870,8 @@ class AgentServiceImplTest extends BaseMockTest {
 
     @Test
     void presencePreservesUserAbilities() {
+        var versions=mock(cn.jia.agent.skill.SkillAgentVersions.class);
+        agentService.setSkillAgentVersions(versions);
         AgentRuntimeEntity existing = ownedAgent(
                 "agent-001", "吴用", AgentConstants.STATUS_ONLINE, "[\"old-skill\"]");
         when(agentRuntimeDao.findByAgentId("agent-001")).thenReturn(existing);
@@ -882,6 +884,7 @@ class AgentServiceImplTest extends BaseMockTest {
         assertEquals("[\"old-skill\"]", existing.getAbilities());
         assertEquals(List.of("old-skill"), result.getAbilities());
         verify(agentRuntimeDao).updateById(existing);
+        verifyNoInteractions(versions);
     }
 
     @Test
@@ -1097,6 +1100,8 @@ class AgentServiceImplTest extends BaseMockTest {
 
     @Test
     void userAbilitiesSavePreservesRuntimeStatusAndRejectsStaleSnapshot() {
+        var versions=mock(cn.jia.agent.skill.SkillAgentVersions.class);
+        agentService.setSkillAgentVersions(versions);
         AgentRuntimeEntity existing = ownedAgent("agent-001", "吴用", AgentConstants.STATUS_ONLINE, "[\"old\"]");
         existing.setId(99L);
         existing.setCurrentTaskId("task-1");
@@ -1111,6 +1116,7 @@ class AgentServiceImplTest extends BaseMockTest {
         assertThrows(AgentServiceImpl.AgentBizException.class,
                 () -> agentService.updateAbilities("agent-001", request));
         assertEquals("[\"research\"]", existing.getAbilities());
+        verify(versions).observe(existing);
     }
 
     @Test

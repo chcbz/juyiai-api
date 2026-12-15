@@ -44,11 +44,14 @@ public class AgentStatusTransitionWorker {
                 ? AgentConstants.STATUS_BUSY : AgentConstants.STATUS_ONLINE;
         boolean statusChanged = !nextStatus.equals(current.getStatus());
         Long currentLastSeenAt = current.getLastSeenAt();
+        if (!statusChanged && currentLastSeenAt != null && currentLastSeenAt >= observedAt)
+            return Transition.from(current, false);
         current.setLastSeenAt(currentLastSeenAt == null
                 ? observedAt : Math.max(currentLastSeenAt, observedAt));
         current.setStatus(nextStatus);
         requireUpdated(runtimeDao.updateById(current), current.getAgentId());
-        if (skillAgentVersions != null) skillAgentVersions.observe(current);
+        // Only status contributes to the skill version here; heartbeat timestamps do not.
+        if (statusChanged && skillAgentVersions != null) skillAgentVersions.observe(current);
         return Transition.from(current, statusChanged);
     }
 
