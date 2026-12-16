@@ -191,6 +191,7 @@ public class ChatConversationServiceImpl implements ChatConversationService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public ChatConversationEntity create(ChatConversationEntity entity) {
+        if (entity != null && cn.jia.chat.service.WorkspaceConversationAccessService.reserved(entity.getConversationScopeKey())) throw unavailable();
         if (entity == null) {
             throw unavailable();
         }
@@ -630,6 +631,7 @@ public class ChatConversationServiceImpl implements ChatConversationService {
     }
 
     private boolean isTaskThreadEvidence(ChatConversationEntity conversation) {
+        if (conversation != null && cn.jia.chat.service.WorkspaceConversationAccessService.reserved(conversation.getConversationScopeKey())) return true;
         if (AgentTaskThreadConstants.hasTaskThreadMarkerEvidence(conversation)) {
             return true;
         }

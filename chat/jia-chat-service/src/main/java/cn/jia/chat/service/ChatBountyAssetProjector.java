@@ -226,7 +226,7 @@ public class ChatBountyAssetProjector {
                     .setMessageType("ASSISTANT").setContent(messageText)
                     .setMetadata(JsonUtil.toJson(Map.of("requestId", candidate.requestId(),
                             "stepId", candidate.stepId(), "agentId", step.targetAgentId())))
-                    .setJiacn(candidate.ownerJiacn()).setSyncStatus("PENDING")
+                    .setJiacn(candidate.ownerJiacn()).setSyncStatus(WorkspaceConversationAccessService.reserved(live.getConversationScopeKey()) ? "EXCLUDED" : "PENDING")
                     .setConversationType("juyiting").setSenderType("agent")
                     .setSenderName("好汉");
             message.init4Creation();
@@ -342,7 +342,7 @@ public class ChatBountyAssetProjector {
         var metadata=new java.util.LinkedHashMap<String,Object>();metadata.put("requestId",c.requestId());metadata.put("stepId",c.stepId());
         metadata.put("agentId",step.targetAgentId());metadata.put("executionId",c.executionId());metadata.put("resultDigest",manifest.get("resultDigest"));metadata.put("data",manifest.get("data"));
         var message=new ChatMessageEntity().setConversationId(request.conversationId()).setMessageType("ASSISTANT").setContent(text)
-                .setMetadata(JsonUtil.toJson(metadata)).setJiacn(c.ownerJiacn()).setSyncStatus("PENDING").setConversationType("juyiting").setSenderType("agent").setSenderName("好汉");
+                .setMetadata(JsonUtil.toJson(metadata)).setJiacn(c.ownerJiacn()).setSyncStatus(WorkspaceConversationAccessService.reserved(live.getConversationScopeKey()) ? "EXCLUDED" : "PENDING").setConversationType("juyiting").setSenderType("agent").setSenderName("好汉");
         message.init4Creation();if(messages.insertScoped(c.tenantId(),c.clientId(),message)!=1||message.getId()==null)throw new IllegalStateException("Result message persistence failed");
         finishPrivateTurn(c,request,step,"FINAL_PERSISTED",message.getId(),(String)manifest.get("resultDigest"));
         indexReply(c,request,step,message.getId());
@@ -377,7 +377,8 @@ public class ChatBountyAssetProjector {
         if(step.taskId()!=null)return "bounty".equals(live.getConversationScopeType())
                 &&("task:"+step.taskId()).equals(live.getConversationScopeKey());
         if(!"private".equals(live.getConversationScopeType())||!step.targetAgentId().equals(live.getTargetAgentId())
-                ||!("agent:"+step.targetAgentId()).equals(live.getConversationScopeKey()))return false;
+                ||!(("agent:"+step.targetAgentId()).equals(live.getConversationScopeKey())
+                    || WorkspaceConversationAccessService.draftKeyValid(live.getConversationScopeKey())))return false;
         try {return List.of(step.targetAgentId()).equals(JsonUtil.getMapper().readValue(live.getTargetAgentIds(),List.class));}
         catch(RuntimeException malformed){return false;}
     }

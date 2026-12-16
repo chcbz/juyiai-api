@@ -197,4 +197,95 @@ class ChatPrivateNativeAdmissionTest {
         assertEquals(content,current.get("content"));assertFalse(current.containsKey("contentSource"));
         assertTrue(((String)command.snapshot().get("instruction")).length()<8000);
     }
+    final String code="t_"+"a".repeat(22);
+    final Map<String,Object> draft=Map.of("code",code,"revision","7","draftSha","f".repeat(64),"intent","DISCUSS");
+    final cn.jia.agent.service.PrivateDraftAuthority authority=mock(cn.jia.agent.service.PrivateDraftAuthority.class);
+    final Map<String,Object> maker=Map.of("skill",Map.of("key","tool-maker","installationId","maker-1"));
+    void enableDraft(List<Map<String,Object>> skills) {
+        var actor=new cn.jia.agent.entity.AgentRuntimeDTO();actor.setAgentId("agent");actor.setBoundToMe(true);actor.setCanOperate(true);actor.setSystemAgent(false);
+        when(agents.requireRosterOwnedAgent("tenant","client","owner","agent")).thenReturn(actor);
+        service.setDraftAuthority(authority);
+        when(authority.check(any(),any(),anyBoolean())).thenReturn(cn.jia.agent.service.PrivateDraftAuthority.Result.CURRENT);
+        when(sessions.requireSingleReady(any(),eq("agent"))).thenReturn(new TypedDeliberationSessionRegistry.Ready(
+                "session","agent",List.of(),Map.of("nativeExecution",Map.of("executionProtocolVersion",6,
+                "supportedToolPolicyRefs",List.of(SkillExecutionService.NATIVE_DOMAIN_API_POLICY),
+                "toolPolicyRef",SkillExecutionService.NATIVE_LOCAL_FILES_POLICY,"outputMimeTypes",List.of("text/plain")))));
+        service.setPrivateCapabilities(new cn.jia.agent.service.PrivateNativeCapabilities() {
+            public <T>T prepared(cn.jia.agent.service.SkillCapabilityLookup.Scope scope,String socket,boolean supported,
+                    java.util.function.Function<java.util.function.Supplier<Selection>,T> apply) {
+                assertTrue(supported);
+                return apply.apply(()->new Selection(skills,SkillExecutionService.NATIVE_DOMAIN_API_POLICY));
+            }
+        });
+    }
+    @Test void draftDiscussionFreezesOnlyMakerAndNeverUpgradesOrdinaryIntent() {
+        enableDraft(List.of(maker,Map.of("skill",Map.of("key","another"))));
+        service.admitDraft("tenant",sender,input(),draft);
+        assertEquals("subject:TOOL_DRAFT:"+code,conversation.getConversationScopeKey());
+        assertEquals(List.of(maker),command.snapshot().get("skills"));
+        assertEquals(draft,command.snapshot().get("privateDraftLimit"));
+        assertTrue(snapshot.getFactsManifestJson().contains(code));
+        assertTrue(service.admitDraft("tenant",sender,input(),draft).admission().replay());
+        verify(authority).check(any(),any(),eq(true));
+        assertThrows(ChatDeliberationException.class,()->service.admitPrivate("tenant",sender,input()));
+        var changed=new java.util.HashMap<>(draft);changed.put("revision","8");
+        assertThrows(ChatDeliberationException.class,()->service.admitDraft("tenant",sender,input(),changed));
+        verify(executions,times(1)).create(any(),any());
+    }
+    @Test void cannotContinueThroughOrdinaryRouteOrSwapDraft() {
+        enableDraft(List.of(maker));service.admitDraft("tenant",sender,input(),draft);
+        var follow=input();follow.setRequestId("follow");follow.setConversationId("42");
+        assertThrows(ChatDeliberationException.class,()->service.admitPrivate("tenant",sender,follow));
+        var other=new java.util.HashMap<>(draft);other.put("code","t_"+"b".repeat(22));
+        assertThrows(ChatDeliberationException.class,()->service.admitDraft("tenant",sender,follow,other));
+        verify(executions,times(1)).create(any(),any());
+    }
+    @Test void explicitEditFreezesExactDescriptionAndReplayRequiresLiveAuthority() {
+        enableDraft(List.of(maker));var edit=new java.util.HashMap<>(draft);
+        edit.put("intent","EDIT_DESCRIPTION");edit.put("description","原文\n周末出发");
+        service.admitDraft("tenant",sender,input(),edit);
+        assertEquals("原文\n周末出发",SkillExecutionService.DraftLimit.fromSnapshot(command.snapshot()).description());
+        when(authority.check(any(),any(),eq(true))).thenReturn(cn.jia.agent.service.PrivateDraftAuthority.Result.UNAVAILABLE);
+        assertThrows(ChatDeliberationException.class,()->service.admitDraft("tenant",sender,input(),edit));
+        verify(executions,times(1)).create(any(),any());
+    }
+    @Test void staleDraftAndUntrustedMakerRollbackAllRows() {
+        enableDraft(List.of(Map.of("skill",maker.get("skill"),"domainApi",false)));
+        assertThrows(ChatDeliberationException.class,()->service.admitDraft("tenant",sender,input(),draft));
+        enableDraft(List.of(maker));
+        when(authority.check(any(),any(),eq(false))).thenReturn(cn.jia.agent.service.PrivateDraftAuthority.Result.CHANGED);
+        assertEquals(ChatDeliberationException.Reason.CONFLICT,assertThrows(ChatDeliberationException.class,
+                ()->service.admitDraft("tenant",sender,input(),draft)).reason());
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM writes",Integer.class));
+        verifyNoInteractions(executions);
+    }
+    @Test void boundReadNeedsExactAgentCodeAndCurrentOwnershipAndRejectsGenericRead() {
+        enableDraft(List.of(maker));service.admitDraft("tenant",sender,input(),draft);
+        when(conversations.findScopedById("tenant","owner","client","42")).thenReturn(conversation);
+        when(authority.owned(any(),eq(code))).thenReturn(true);
+        assertThrows(ChatDeliberationException.class,()->service.requireUnbound("tenant","owner","client","42"));
+        var view=service.draftReply("tenant",sender,"agent",code,"request");
+        assertEquals("42",view.conversationId());assertNull(view.content());
+        assertThrows(ChatDeliberationException.class,()->service.draftReply("tenant",sender,"agent","t_"+"b".repeat(22),"request"));
+        assertThrows(ChatDeliberationException.class,()->service.draftReply("tenant",sender,"other",code,"request"));
+        when(authority.owned(any(),eq(code))).thenReturn(false);
+        assertThrows(ChatDeliberationException.class,()->service.draftReply("tenant",sender,"agent",code,"request"));
+    }
+    @Test void contextEndpointCannotInferEditsOrDowngradeDisabledWrites() {
+        var tenants=mock(TenantScopeResolver.class);var identity=mock(HumanSenderIdentityResolver.class);
+        var endpoint=new cn.jia.chat.api.ChatPrivateDraftController(service,identity,tenants,true);
+        var off=new cn.jia.chat.api.ChatPrivateDraftController(service,identity,tenants,false);
+        String id="req_1234567890123456";
+        var data=new java.util.HashMap<String,Object>();data.put("agentId","agent");data.put("conversationId",null);
+        data.put("content","直接发布");data.put("requestId",id);data.put("intent",Map.of("kind","EDIT_DESCRIPTION","description","你好"));
+        data.put("contextRef",Map.of("kind","TOOL_DRAFT","objectId",code,"version","7","draftSha","f".repeat(64)));
+        var envelope=new cn.jia.core.entity.JsonRequest<Map<String,Object>>(1,id,data);
+        assertThrows(ChatDeliberationException.class,()->endpoint.submit(envelope,id,null));
+        data.put("intent",Map.of("kind","DISCUSS"));
+        assertThrows(ChatDeliberationException.class,()->off.submit(envelope,id,null));
+        assertThrows(ChatDeliberationException.class,()->endpoint.submit(envelope,id+"x",null));
+        data.put("targetAgentIds",List.of("other"));
+        assertThrows(ChatDeliberationException.class,()->endpoint.submit(envelope,id,null));
+        verifyNoInteractions(tenants,identity,executions);
+    }
 }

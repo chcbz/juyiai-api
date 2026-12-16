@@ -156,7 +156,7 @@ public class WorkspaceConversationAccessServiceImpl implements WorkspaceConversa
             String expectedScopeKey = taskId == null
                     ? "agent:" + targetAgentId
                     : "task:" + taskId + ":agent:" + targetAgentId;
-            if (!expectedScopeKey.equals(scopeKey)) {
+            if (!expectedScopeKey.equals(scopeKey) && !(taskId == null && WorkspaceConversationAccessService.draftKeyValid(scopeKey))) {
                 throw denied();
             }
             return;

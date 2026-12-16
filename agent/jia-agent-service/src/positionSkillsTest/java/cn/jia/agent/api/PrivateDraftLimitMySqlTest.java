@@ -107,4 +107,19 @@ class PrivateDraftLimitMySqlTest extends SkillManagementMySqlFixture {
         assertEquals("1", invoke("receipt", same));
         verifyState(1, "原文", 1);
     }
+    @Test void admissionChecksCurrentOwnerAndDigestButReplayCanObserveOwnNewVersion() {
+        var authority = new PrivateDraftAuthorityImpl(tools);
+        var scope = new cn.jia.agent.service.PersonalWorkspaceExecutionService.OwnerScope("tenant", "client", "owner");
+        var foreign = new cn.jia.agent.service.PersonalWorkspaceExecutionService.OwnerScope("tenant", "other", "owner");
+        tx.executeWithoutResult(status -> {
+            assertTrue(authority.owned(scope, code));
+            assertFalse(authority.owned(foreign, code));
+            assertEquals("UNAVAILABLE", authority.check(foreign, limit, true).name());
+            assertEquals("CURRENT", authority.check(scope, limit, false).name());
+            assertEquals("CHANGED", authority.check(scope, new DraftLimit(code, 1, "0".repeat(64), text), false).name());
+            assertEquals(1, tools.editBasics(owner, code, 1, "清单", text, 11));
+            assertEquals("CHANGED", authority.check(scope, limit, false).name());
+            assertEquals("CURRENT", authority.check(scope, limit, true).name());
+        });
+    }
 }

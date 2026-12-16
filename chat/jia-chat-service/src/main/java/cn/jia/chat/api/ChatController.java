@@ -90,6 +90,8 @@ import java.util.concurrent.atomic.AtomicLong;
 public class ChatController {
     @org.springframework.beans.factory.annotation.Value("${chat.private-inbox.enabled:false}")
     private boolean privateInboxEnabled;
+    @org.springframework.beans.factory.annotation.Value("${chat.private-draft.enabled:false}")
+    private boolean privateDraftEnabled;
     public static final String CONVERSATION_TYPE_NORMAL = "normal";
     public static final String CONVERSATION_TYPE_JUYITING = "juyiting";
     private static final String JUYITING_DEFAULT_CONVERSATION_TITLE = "聚义厅议事";
@@ -553,6 +555,7 @@ public class ChatController {
         return JsonResult.success(Map.ofEntries(
                 Map.entry("schemaVersion", "2"),
                 Map.entry("privateInbox", privateInboxEnabled),
+                Map.entry("privateDraft", privateDraftEnabled),
                 Map.entry("interactionHints", List.of("chat", "inspect")),
                 Map.entry("routeVocabulary", List.of("CHAT", "CHAT_STATUS", "INSPECT")),
                 Map.entry("targetCapabilityScope", "authenticated-agent-connection"),
@@ -571,17 +574,23 @@ public class ChatController {
     @RequestMapping(value = "/requests/{requestId}", method = RequestMethod.GET)
     public Object getChatRequest(@org.springframework.web.bind.annotation.PathVariable String requestId,
             Authentication authentication) {
-        return JsonResult.success(requireDeliberationService().getRequest(
+        var view=requireDeliberationService().getRequest(
                 requireAuthenticatedTenant(authentication), requireIdentityPart(EsContextHolder.getContext().getJiacn()),
-                requireIdentityPart(EsContextHolder.getContext().getClientId()), requestId));
+                requireIdentityPart(EsContextHolder.getContext().getClientId()), requestId);
+        requireDeliberationService().requireUnbound(requireAuthenticatedTenant(authentication),
+                requireIdentityPart(EsContextHolder.getContext().getJiacn()),requireIdentityPart(EsContextHolder.getContext().getClientId()),view.conversationId());
+        return JsonResult.success(view);
     }
 
     @RequestMapping(value = "/turns/{turnId}", method = RequestMethod.GET)
     public Object getChatTurn(@org.springframework.web.bind.annotation.PathVariable String turnId,
             Authentication authentication) {
-        return JsonResult.success(requireDeliberationService().getTurn(
+        var view=requireDeliberationService().getTurn(
                 requireAuthenticatedTenant(authentication), requireIdentityPart(EsContextHolder.getContext().getJiacn()),
-                requireIdentityPart(EsContextHolder.getContext().getClientId()), turnId));
+                requireIdentityPart(EsContextHolder.getContext().getClientId()), turnId);
+        requireDeliberationService().requireUnbound(requireAuthenticatedTenant(authentication),
+                requireIdentityPart(EsContextHolder.getContext().getJiacn()),requireIdentityPart(EsContextHolder.getContext().getClientId()),view.conversationId());
+        return JsonResult.success(view);
     }
 
     @RequestMapping(value = "/turns/{turnId}/cancel", method = RequestMethod.POST)

@@ -103,6 +103,8 @@ public class ChatConversationDaoImpl extends BaseDaoImpl<ChatConversationMapper,
                 .apply("CAST(tenant_id AS BINARY) = CAST({0} AS BINARY)", example.getTenantId())
                 .apply("OCTET_LENGTH(tenant_id) = OCTET_LENGTH({0})", example.getTenantId())
                 .isNull("deleted_at");
+        // Exclude reserved object threads before pagination, including old clients without scope filters.
+        wrapper.and(w -> w.isNull("conversation_scope_key").or().notLikeRight("conversation_scope_key", "subject:"));
         addAllowedFilters(example, wrapper);
         wrapper.and(nested -> nested.isNull("conversation_scope_type")
                         .or().ne("conversation_scope_type",

@@ -2,6 +2,10 @@ package cn.jia.chat.service;
 
 import cn.jia.agent.entity.AgentTaskDTO;
 import cn.jia.agent.service.AgentService;
+import cn.jia.agent.service.PrivateDraftAuthority;
+import cn.jia.agent.service.PrivateNativeCapabilities;
+import cn.jia.agent.service.SkillExecutionService;
+import cn.jia.agent.service.PersonalWorkspaceExecutionService.OwnerScope;
 import cn.jia.chat.dao.ChatConversationDao;
 import cn.jia.chat.dao.ChatMessageDao;
 import cn.jia.chat.deliberation.ChatContextSnapshotEntity;
@@ -170,13 +174,44 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
 
     public record PrivateAccepted(Admission admission,ChatConversationEntity conversation) { }
     private record PrivateIntent(String conversationId,String requestId,String target,String content,
-            List<Map<String,Object>> materialRefs,String sha256) { }
+            List<Map<String,Object>> materialRefs,String sha256,Map<String,Object> draft) {
+        String scopeKey() { return draft==null ? "agent:"+target : WorkspaceConversationAccessService.draftKey((String)draft.get("code")); }
+    }
+    private PrivateDraftAuthority draftAuthority;
+    @Autowired public void setDraftAuthority(PrivateDraftAuthority authority) { draftAuthority=authority; }
+
+    private void checkDraft(String tenant,ServerResolvedSender sender,PrivateIntent intent,boolean replay) {
+        if(intent.draft()==null)return;
+        var actor=agentService.requireRosterOwnedAgent(tenant,sender.clientId(),sender.jiacn(),intent.target());
+        if(actor==null || !intent.target().equals(actor.getAgentId()) || Boolean.TRUE.equals(actor.getSystemAgent())
+                || !Boolean.TRUE.equals(actor.getBoundToMe()) || !Boolean.TRUE.equals(actor.getCanOperate()) || draftAuthority==null)throw unavailable();
+        var limit=SkillExecutionService.DraftLimit.fromSnapshot(Map.of("privateDraftLimit",intent.draft()));
+        var result=draftAuthority.check(new OwnerScope(tenant,sender.clientId(),sender.jiacn()),limit,replay);
+        if(result==PrivateDraftAuthority.Result.CHANGED)throw conflict("Draft version changed");
+        if(result!=PrivateDraftAuthority.Result.CURRENT)throw unavailable();
+    }
+    private PrivateNativeCapabilities.Selection onlyMaker(PrivateNativeCapabilities.Selection all) {
+        if(!SkillExecutionService.NATIVE_DOMAIN_API_POLICY.equals(all.policy()))throw unavailable();
+        var makers=all.skills().stream().filter(row -> row.get("skill") instanceof Map<?,?> skill
+                && "tool-maker".equals(skill.get("key")) && (!row.containsKey("domainApi") || Boolean.TRUE.equals(row.get("domainApi")))).toList();
+        if(makers.size()!=1)throw unavailable();
+        return new PrivateNativeCapabilities.Selection(makers,all.policy());
+    }
 
     /** One transaction owns the first conversation, request, turn, native execution and link.
      * There is no CHAT dispatch/outbox and no provider/model invocation on this admission path. */
     public PrivateAccepted admitPrivate(String tenantId,ServerResolvedSender sender,ChatMessageDTO input) {
+        return admitPrivateInternal(tenantId,sender,input,null);
+    }
+    public PrivateAccepted admitDraft(String tenantId,ServerResolvedSender sender,ChatMessageDTO input,Map<String,Object> draft) {
+        if(draft==null || input==null || input.getMaterialRefs()==null || !input.getMaterialRefs().isEmpty())throw invalid("Expected a text-only draft request");
+        try { SkillExecutionService.DraftLimit.fromSnapshot(Map.of("privateDraftLimit",draft)); }
+        catch(IllegalArgumentException malformed){throw invalid("Invalid draft intent");}
+        return admitPrivateInternal(tenantId,sender,input,Map.copyOf(draft));
+    }
+    private PrivateAccepted admitPrivateInternal(String tenantId,ServerResolvedSender sender,ChatMessageDTO input,Map<String,Object> draft) {
         requireIdentity(tenantId,50);var trusted=requireHumanSender(sender);
-        var intent=privateIntent(input);
+        var intent=privateIntent(input,draft);
         if(privateAdmissionTransaction==null||nativeExecutions==null||nativeSources==null||nativeSessions==null||interactionSteps==null)
             throw persistence("Private native admission is unavailable");
         if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
@@ -192,7 +227,7 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
                 ChatConversationEntity conversation;
                 if(intent.conversationId()==null) {
                     conversation=new ChatConversationEntity().setJiacn(trusted.jiacn()).setConversationType("juyiting")
-                            .setConversationScopeType("private").setConversationScopeKey("agent:"+intent.target())
+                            .setConversationScopeType("private").setConversationScopeKey(intent.scopeKey())
                             .setTargetAgentId(intent.target()).setTargetAgentIds(CanonicalContextJson.write(List.of(intent.target())))
                             .setTaskId(null).setLifecycleGeneration(1L).setStatus(0);
                     String title=intent.content().isBlank()?"密议":intent.content();
@@ -203,17 +238,18 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
                 } else {
                     conversation=conversationDao.lockScopedById(tenantId,trusted.jiacn(),trusted.clientId(),intent.conversationId());
                 }
-                requirePrivateConversation(conversation,tenantId,trusted,intent.target());
+                requirePrivateConversation(conversation,tenantId,trusted,intent.target(),intent.scopeKey());
+                checkDraft(tenantId,trusted,intent,false);
                 String id=Long.toString(conversation.getId());long generation=conversation.getLifecycleGeneration();
-                var scope=new JuyitingConversationScope("private","agent:"+intent.target(),null,intent.target(),List.of(intent.target()),List.of(intent.target()));
+                var scope=new JuyitingConversationScope("private",intent.scopeKey(),null,intent.target(),List.of(intent.target()),List.of(intent.target()));
                 var current=privateRuntime(tenantId,trusted,intent.target());
                 if(!observed.equals(current))throw conflict("Native session changed before admission");
                 agentService.requireHostingNewWork(tenantId,trusted.clientId(),intent.target());
                 var owner=new cn.jia.agent.service.PersonalWorkspaceExecutionService.OwnerScope(tenantId,trusted.clientId(),trusted.jiacn());
-                var inputs=nativeSources.resolvePrivateMaterials(owner,id,generation,intent.materialRefs());
+                List<Map<String,Object>> inputs=draft==null ? nativeSources.resolvePrivateMaterials(owner,id,generation,intent.materialRefs()) : List.of();
                 long now=System.currentTimeMillis();
                 var message=new ChatMessageEntity().setConversationId(id).setMessageType("USER").setContent(intent.content())
-                        .setJiacn(trusted.jiacn()).setSyncStatus("PENDING").setConversationType("juyiting")
+                        .setJiacn(trusted.jiacn()).setSyncStatus(draft==null ? "PENDING" : "EXCLUDED").setConversationType("juyiting")
                         .setSenderType(trusted.type()).setSenderName(trusted.displayName())
                         .setMetadata(CanonicalContextJson.write(Map.of("requestId",intent.requestId(),"requestRevision","1",
                                 "route","EXECUTE","materialRefs",intent.materialRefs())));
@@ -228,6 +264,12 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
                 context.put("currentUserMessage",messageView(message,"USER"));
                 var vector=sourceVector(generation,message.getId(),null,context);
                 var selected=freeze.get();
+                if(draft!=null) {
+                    if(!(ChatSkillSourceAccessService.object(current.frozenDeclaration().get("nativeExecution")).get("supportedToolPolicyRefs") instanceof List<?> policies)
+                            || !policies.contains(SkillExecutionService.NATIVE_DOMAIN_API_POLICY))throw unavailable();
+                    selected=onlyMaker(selected);
+                    context.put("draftIntent",draft);
+                }
                 var facts=factsManifest(conversation,scope,intent.target(),null,null,context,
                         selected.policy());
                 String contextHash=contextDigest(vector,facts);
@@ -241,6 +283,12 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
                 // The complete user text is frozen in authorizedContext.currentUserMessage. Do not
                 // duplicate it into the bounded tool instruction or truncate long chat messages.
                 snapshot.put("instruction","请按 parameters.authorizedContext.currentUserMessage 中的用户请求，结合已授权会话上下文和明确选择的资料回复。意图不明确时先询问；不得声称已读取未提供的文件。");
+                if(draft!=null) {
+                    snapshot.put("privateDraftLimit",draft);
+                    snapshot.put("instruction", "仅围绕 parameters.authorizedContext.draftIntent 指定的工具草稿，按 currentUserMessage 本轮要求回复。只可按 code 读取，不可列举、发布、新建或调用其他业务。"
+                            + (draft.containsKey("description") ? "本次已授权只将简介改为 draftIntent.description 原文；先按 code 读取，再以原 revision 和仅替换 description 的完整 document 提交一次 edit。未获回执不声称成功。"
+                            : "只讨论并提供建议，不得修改草稿。"));
+                }
                 snapshot.put("inputs",inputs);snapshot.put("sourceSnapshotDigest",ChatSkillSnapshotJson.sha(inputs));
                 var declaration=ChatSkillSourceAccessService.object(current.frozenDeclaration().get("nativeExecution"));
                 snapshot.put("outputs",Map.of("mimeTypes",declaration.get("outputMimeTypes"),"multiple",true,"artifactsRequired",false,
@@ -301,7 +349,8 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
         if(request==null||!Objects.equals(1L,request.getRequestRevision())||!intent.sha256().equals(request.getClientIntentSha256()))
             throw conflict("Private request key conflicts with its original intent");
         var conversation=requireLockedConversation(tenant,sender.jiacn(),sender.clientId(),request.getConversationId(),request.getConversationGeneration());
-        requirePrivateConversation(conversation,tenant,sender,intent.target());
+        requirePrivateConversation(conversation,tenant,sender,intent.target(),intent.scopeKey());
+        checkDraft(tenant,sender,intent,true);
         var admission=loadAdmission(tenant,request,true);
         if(admission.route()!=InteractionRoute.EXECUTE||admission.dispatches().size()!=1
                 ||!intent.target().equals(admission.dispatches().getFirst().targetAgentId()))throw persistence("Invalid private admission receipt");
@@ -310,16 +359,16 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
                 ||interactionSteps.findLink(tenant,sender.jiacn(),sender.clientId(),step.stepId())==null)throw persistence("Private execution link is missing");
         return new PrivateAccepted(admission,conversation);
     }
-    private void requirePrivateConversation(ChatConversationEntity c,String tenant,ServerResolvedSender sender,String target) {
+    private void requirePrivateConversation(ChatConversationEntity c,String tenant,ServerResolvedSender sender,String target,String key) {
         if(c==null||c.getId()==null||!tenant.equals(c.getTenantId())||!sender.jiacn().equals(c.getJiacn())||!sender.clientId().equals(c.getClientId())
                 ||c.getDeletedAt()!=null||c.getLifecycleGeneration()==null||c.getLifecycleGeneration()<1||c.getTaskId()!=null
                 ||!"juyiting".equals(c.getConversationType())||!"private".equals(c.getConversationScopeType())
-                ||!("agent:"+target).equals(c.getConversationScopeKey())||!target.equals(c.getTargetAgentId()))throw unavailable();
+                ||!key.equals(c.getConversationScopeKey())||!target.equals(c.getTargetAgentId()))throw unavailable();
         try {
             if(!List.of(target).equals(JsonUtil.getMapper().readValue(c.getTargetAgentIds(),List.class)))throw unavailable();
         } catch (Exception malformed) { throw unavailable(); }
     }
-    private PrivateIntent privateIntent(ChatMessageDTO input) {
+    private PrivateIntent privateIntent(ChatMessageDTO input,Map<String,Object> draft) {
         if(input==null||!"juyiting".equals(input.getConversationType())||!"private".equals(input.getConversationScopeType())
                 ||input.getTaskId()!=null||input.getInputRefs()!=null&&!input.getInputRefs().isEmpty()
                 ||input.getMaterialRefs()==null||input.getMaterialRefs().size()>32
@@ -347,7 +396,8 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
         String content=requireContent(input.getContent());
         var original=new LinkedHashMap<String,Object>();original.put("conversationId",conversation);original.put("requestId",request);
         original.put("requestRevision","1");original.put("targetAgentId",target);original.put("content",content);original.put("materialRefs",refs);
-        return new PrivateIntent(conversation,request,target,content,List.copyOf(refs),ChatSkillSnapshotJson.sha(original));
+        if(draft!=null)original.put("privateDraftLimit",draft);
+        return new PrivateIntent(conversation,request,target,content,List.copyOf(refs),ChatSkillSnapshotJson.sha(original),draft);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -1175,6 +1225,35 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
         refreshAggregate(tenantId, ownerJiacn, clientId, turn.getRequestId(), now);
         return new FinalResult(FinalStatus.PERSISTED, message.getId(),
                 Long.toString(request.getUserMessageId()), finalEventId, turn, finalEvent);
+    }
+
+    public record DraftReply(String requestId,String conversationId,String generation,String agentId,String objectId,
+                             String state,String messageId,String content) {}
+    @Transactional
+    public DraftReply draftReply(String tenant,ServerResolvedSender sender,String agent,String code,String requestId) {
+        var trusted=requireHumanSender(sender);
+        if(code==null || !code.matches("t_[A-Za-z0-9_-]{22}"))throw invalid("Invalid draft code");
+        var request=getRequest(tenant,trusted.jiacn(),trusted.clientId(),requestId);
+        var c=requireLockedConversation(tenant,trusted.jiacn(),trusted.clientId(),request.conversationId(),Long.parseLong(request.conversationGeneration()));
+        requirePrivateConversation(c,tenant,trusted,requireIdentity(agent,MAX_ID),WorkspaceConversationAccessService.draftKey(code));
+        if(request.turns().size()!=1 || !agent.equals(request.turns().getFirst().targetAgentId()))throw unavailable();
+        var turn=request.turns().getFirst();
+        var actor=agentService.requireRosterOwnedAgent(tenant,trusted.clientId(),trusted.jiacn(),agent);
+        if(actor==null || !agent.equals(actor.getAgentId()) || Boolean.TRUE.equals(actor.getSystemAgent())
+                || !Boolean.TRUE.equals(actor.getBoundToMe()) || !Boolean.TRUE.equals(actor.getCanOperate())
+                || !draftAuthority.owned(new OwnerScope(tenant,trusted.clientId(),trusted.jiacn()),code))throw unavailable();
+        String content=null;
+        if(turn.finalMessageId()!=null) {
+            var row=messageDao.findOwnedByConversationIdWithLimit(tenant,trusted.jiacn(),trusted.clientId(),request.conversationId(),HISTORY_QUERY_LIMIT)
+                    .stream().filter(m->turn.finalMessageId().equals(String.valueOf(m.getId())) && "ASSISTANT".equals(m.getMessageType())
+                            && "agent".equals(m.getSenderType()) && request.conversationId().equals(m.getConversationId())).findFirst().orElseThrow(this::unavailable);
+            content=row.getContent();
+        }
+        return new DraftReply(requestId,request.conversationId(),request.conversationGeneration(),agent,code,request.state(),turn.finalMessageId(),content);
+    }
+    public void requireUnbound(String tenant,String owner,String client,String id) {
+        var row=conversationDao.findScopedById(tenant,owner,client,id);
+        if(row==null || WorkspaceConversationAccessService.reserved(row.getConversationScopeKey()))throw unavailable();
     }
 
     @Transactional(readOnly = true)

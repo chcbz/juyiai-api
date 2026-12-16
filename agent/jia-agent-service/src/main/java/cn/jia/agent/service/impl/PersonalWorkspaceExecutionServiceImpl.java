@@ -1593,6 +1593,9 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
         String digest=plainSha(skillJson(snapshot));String seed=skillJson(List.of(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),command.actionEventId()));
         String executionId="pwe_"+plainSha(seed+"\\nexecution").substring(0,60);String runId="pwe_run_"+plainSha(seed+"\\nrun");String key="skill_"+plainSha(seed);
         java.util.function.BiFunction<AgentTaskMetaEntity,WorkspaceConversationAccessService.ConversationView,cn.jia.agent.service.SkillExecutionService.Creation> admit=(lockedTask,access)->{
+            var limit=DraftLimit.fromSnapshot(snapshot);
+            if(task==null && (access==null || !same(access.scopeKey(),limit==null ? "agent:"+command.targetAgentId()
+                    : WorkspaceConversationAccessService.draftKey(limit.code()))))throw failure(Reason.NOT_FOUND);
             var prior=executions.findByIdempotency(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),key);
             if(prior!=null) {
                 if(!Objects.equals(6,prior.getExecutionProtocolVersion())||!same(prior.getRequestHash(),digest)||!same(prior.getExecutionId(),executionId))throw failure(Reason.IDEMPOTENCY_CONFLICT);
@@ -1679,7 +1682,7 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
                 ||access.targetAgentIds()==null||!access.targetAgentIds().contains(execution.getTargetAgentId()))throw failure(Reason.NOT_FOUND);
         if(Objects.equals(6,execution.getExecutionProtocolVersion())&&"PRIVATE".equals(execution.getBusinessScope())) {
             if(!"private".equals(access.scopeType())||access.taskId()!=null||execution.getTaskId()!=null
-                    ||!same(access.scopeKey(),"agent:"+execution.getTargetAgentId()))throw failure(Reason.NOT_FOUND);
+                    ||!(same(access.scopeKey(),"agent:"+execution.getTargetAgentId()) || WorkspaceConversationAccessService.draftKeyValid(access.scopeKey())))throw failure(Reason.NOT_FOUND);
         } else if(!same(access.taskId(),execution.getTaskId())||!"bounty".equals(access.scopeType())
                 ||!same(access.scopeKey(),"task:"+execution.getTaskId()))throw failure(Reason.NOT_FOUND);
         return access;
