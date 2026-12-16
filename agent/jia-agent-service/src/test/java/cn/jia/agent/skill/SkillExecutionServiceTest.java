@@ -292,6 +292,19 @@ public class SkillExecutionServiceTest {
         principal.setDetails(new AgentRuntimeAuthenticationService.Proof(principal.getPrincipal(),"rti_"+"1".repeat(32),"host",2,"b".repeat(64),8,2));
         SecurityContextHolder.getContext().setAuthentication(principal);return scope;
     }
+    @Test void cancelledResumeRequiresOriginalExecutorAndSnapshotAndNeverReopensWork() {
+        execution.setExecutionState("CANCELLED").setConversationLeaseToken(null);
+        skill.setPhase("CANCELLED");
+        when(pwe.findForNativeUsageCost("0","client","owner","agent","exec","run")).thenReturn(execution);
+        var cmd=new SkillExecutionService.Resume("exec",skill.getSnapshotSha256());
+        var receipt=service.resume(runtime,"exec","run",cmd);
+        assertEquals("CANCELLED",receipt.phase());assertNull(receipt.lease());assertNull(receipt.resultManifest());
+        assertTrue(receipt.effects().isEmpty());assertTrue(receipt.allowedWork().isEmpty());
+        assertThrows(Failure.class,()->service.resume(runtime,"exec","run",new SkillExecutionService.Resume("exec","b".repeat(64))));
+        assertThrows(Failure.class,()->service.resume(runtime,"exec","foreign",cmd));
+        skill.setPhase("RUNNING");assertThrows(Failure.class,()->service.resume(runtime,"exec","run",cmd));
+        verify(pwe,never()).update(any());verify(attachments,never()).compareAndSet(any(),anyLong(),anyString());
+    }
     @Test void lostFailureResponseIsReadableByRestartWithoutNewLeaseOrScriptCapability() throws Exception {
         var snapshot=snapshot();snapshot.put("toolPolicyRef",SkillExecutionService.NATIVE_SKILL_SCRIPT_POLICY);replaceSnapshot(snapshot);
         service.failConversation(runtime,"exec","run",fence,"NATIVE_EXECUTION_TURN_FAILED");

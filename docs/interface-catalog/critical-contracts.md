@@ -636,7 +636,7 @@ API继续使用现有独立绑定持久化列`task_skill_binding_json`（历史�
 | POST | `/inputs`、`/inputs/{inputRef}/content` | 同一固定快照/字节流，body原fence |
 | POST | `/outputs/{outputId}/content` | 原multipart及元数据/完整性合同 |
 | POST | `/result-commits/{manifestId}` | 原不可变结果及幂等提交，不创建正式交付 |
-| POST | `/resume`、`/failure` | 同执行恢复/错误事实，未知副作用不重跑 |
+| POST | `/resume`、`/failure` | 同执行恢复/错误事实，未知副作用不重跑；取消后仅向原执行绑定、原 run 和一致快照返回 CANCELLED，空工作/效果、无租约和结果，不能凭 404 推定取消 |
 | POST | `/effects/{effectId}/start`、`/effects/{effectId}/result` | 原获准外部效果合同；不因迁址增加付费授权 |
 | POST | `/usage`、`/provider-usage` | 迁移原用量合同及回执，不能遗漏task定位依赖 |
 

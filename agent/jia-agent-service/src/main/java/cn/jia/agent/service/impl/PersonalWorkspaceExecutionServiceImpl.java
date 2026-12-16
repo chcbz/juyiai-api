@@ -1877,8 +1877,27 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
     }
     @Override @Transactional(rollbackFor=Exception.class)
     public cn.jia.agent.service.SkillExecutionService.ResumeReceipt resume(RuntimeScope authenticatedScope,String executionId,String runId,cn.jia.agent.service.SkillExecutionService.Resume command) {
+        // A cancelled run cannot use the live grant (its version may have advanced).
+        // Only its original authenticated executor may read this terminal fact. No lease,
+        // effects, task data or work authority are returned via the evidence binding.
+        validateRuntimeScope(authenticatedScope);nativeAuthentication(authenticatedScope);requireSkillEnabled();
+        id(executionId,"executionId",100);id(runId,"runId",100);
+        if(command==null)throw failure(Reason.BAD_REQUEST);
+        var prior=executions.findForNativeUsageCost(authenticatedScope.tenantId(),authenticatedScope.clientId(),
+                authenticatedScope.executorOwnerJiacn(),authenticatedScope.agentId(),executionId,runId);
+        if(prior!=null && "CANCELLED".equals(prior.getExecutionState())) {
+            requireNativeExecutionScope(prior);
+            if(!same(prior.getExecutionId(),executionId)||!same(prior.getRunId(),runId)
+                    ||!same(prior.getTenantId(),authenticatedScope.tenantId())||!same(prior.getClientId(),authenticatedScope.clientId())
+                    ||!same(prior.getTargetAgentId(),authenticatedScope.agentId())||prior.getConversationLeaseToken()!=null
+                    ||("PRIVATE".equals(prior.getBusinessScope())&&!same(prior.getOwnerJiacn(),authenticatedScope.executorOwnerJiacn())))
+                throw failure(Reason.NOT_FOUND);
+            var skill=skillRow(new OwnerScope(prior.getTenantId(),prior.getClientId(),prior.getOwnerJiacn()),executionId,false);
+            requireSkillSnapshot(skill,command.executionId(),command.snapshotDigest());
+            if(!"CANCELLED".equals(skill.getPhase())||skill.getResultManifestJson()!=null)throw failure(Reason.TASK_CONFLICT);
+            return new cn.jia.agent.service.SkillExecutionService.ResumeReceipt(null,"CANCELLED",List.of(),null,Map.of(),null);
+        }
         final RuntimeScope scope=executionScope(authenticatedScope,executionId,runId);
-        requireSkillEnabled();nativeAuthentication(scope);if(command==null)throw failure(Reason.BAD_REQUEST);
         return nativeMutation(scope,()->withConversationRoot(scope,executionId,runId,true,true,true,execution->{
             if(!Objects.equals(6,execution.getExecutionProtocolVersion()))throw failure(Reason.NOT_FOUND);
             var skill=skillRow(skillOwner(scope),execution.getExecutionId(),true);requireSkillSnapshot(skill,command.executionId(),command.snapshotDigest());
