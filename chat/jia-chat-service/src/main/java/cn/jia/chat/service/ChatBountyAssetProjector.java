@@ -63,6 +63,9 @@ public class ChatBountyAssetProjector {
         this.skills=Objects.requireNonNull(skills);this.taskMutations=Objects.requireNonNull(tasks);
     }
 
+    private ChatPrivateInbox inbox;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    void setPrivateInbox(ChatPrivateInbox inbox){this.inbox=inbox;}
     private org.springframework.context.ApplicationEventPublisher activity;
     @org.springframework.beans.factory.annotation.Autowired
     void setActivityPublisher(org.springframework.context.ApplicationEventPublisher activity){this.activity=activity;}
@@ -190,6 +193,7 @@ public class ChatBountyAssetProjector {
         if(outputs==null)throw new IllegalStateException("Committed output catalogue unavailable");
         ChatSkillResultFacts.verifyArtifacts(manifest,outputs);
         int count = 0;
+        Long lastAssetMessage = null;
         for (var output : outputs) {
             if (output == null || !candidate.executionId().equals(output.executionId())
                     || !safe(output.outputId()) || !safeMime(output.contentMimeType())
@@ -228,6 +232,7 @@ public class ChatBountyAssetProjector {
             message.init4Creation();
             if (messages.insertScoped(candidate.tenantId(), candidate.clientId(), message) != 1
                     || message.getId() == null) throw new IllegalStateException("Unable to persist result message");
+            lastAssetMessage = message.getId();
             String kind = IMAGES.contains(output.contentMimeType()) ? "image"
                     : AUDIO.contains(output.contentMimeType()) ? "audio" : "file";
             String partId = "part_" + suffix;
@@ -276,6 +281,11 @@ public class ChatBountyAssetProjector {
                 });
             }
             count++;
+        }
+        // File-only results have no separate final text: count the whole request once at its last new asset.
+        if (!repairLink && inbox!=null && step.taskId()==null && lastAssetMessage!=null && manifest.get("data")==null) {
+            finishPrivateTurn(candidate,request,step,"FINAL_PERSISTED",lastAssetMessage,(String)manifest.get("resultDigest"));
+            indexReply(candidate,request,step,lastAssetMessage);
         }
         count+=projectData(candidate,request,step,live,manifest,repairLink);
         if (repairLink) {
@@ -335,6 +345,7 @@ public class ChatBountyAssetProjector {
                 .setMetadata(JsonUtil.toJson(metadata)).setJiacn(c.ownerJiacn()).setSyncStatus("PENDING").setConversationType("juyiting").setSenderType("agent").setSenderName("好汉");
         message.init4Creation();if(messages.insertScoped(c.tenantId(),c.clientId(),message)!=1||message.getId()==null)throw new IllegalStateException("Result message persistence failed");
         finishPrivateTurn(c,request,step,"FINAL_PERSISTED",message.getId(),(String)manifest.get("resultDigest"));
+        indexReply(c,request,step,message.getId());
         var frame=new java.util.LinkedHashMap<String,Object>(metadata);frame.put("type","agent_message");frame.put("conversationId",request.conversationId());
         frame.put("messageId",Long.toString(message.getId()));frame.put("senderType","agent");frame.put("senderName","好汉");frame.put("content",text);frame.put("parts",List.of());
         var event=new ChatConversationEventEntity().setEventId(id).setTenantId(c.tenantId()).setOwnerJiacn(c.ownerJiacn()).setClientId(c.clientId())
@@ -350,6 +361,12 @@ public class ChatBountyAssetProjector {
             });
         }
         return 1;
+    }
+
+    private void indexReply(Candidate c,ChatDeliberationService.RequestView request,
+            ChatDeliberationService.StepView step,long message) {
+        if(inbox!=null && step.taskId()==null)inbox.append(new ChatPrivateInbox.Scope(c.tenantId(),c.ownerJiacn(),c.clientId()),
+                Long.parseLong(request.conversationId()),Long.parseLong(request.conversationGeneration()),step.targetAgentId(),c.requestId(),message);
     }
 
     private boolean liveScope(ChatDeliberationService.RequestView request,

@@ -88,6 +88,8 @@ import java.util.concurrent.atomic.AtomicLong;
 @RestController
 @RequestMapping("/chat")
 public class ChatController {
+    @org.springframework.beans.factory.annotation.Value("${chat.private-inbox.enabled:false}")
+    private boolean privateInboxEnabled;
     public static final String CONVERSATION_TYPE_NORMAL = "normal";
     public static final String CONVERSATION_TYPE_JUYITING = "juyiting";
     private static final String JUYITING_DEFAULT_CONVERSATION_TITLE = "聚义厅议事";
@@ -550,6 +552,7 @@ public class ChatController {
     public Object chatCapabilities() {
         return JsonResult.success(Map.ofEntries(
                 Map.entry("schemaVersion", "2"),
+                Map.entry("privateInbox", privateInboxEnabled),
                 Map.entry("interactionHints", List.of("chat", "inspect")),
                 Map.entry("routeVocabulary", List.of("CHAT", "CHAT_STATUS", "INSPECT")),
                 Map.entry("targetCapabilityScope", "authenticated-agent-connection"),

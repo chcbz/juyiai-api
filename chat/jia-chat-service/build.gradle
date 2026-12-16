@@ -486,6 +486,7 @@ def nativeSkillResultSourceSet = sourceSets.create('nativeSkillResultRegression'
     java.include 'cn/jia/agent/service/impl/AgentTaskArtifactOutcomeRealTransactionTest.java'
     java.include 'cn/jia/agent/service/impl/AgentTaskFormalDeliveryDecisionServiceImplTest.java'
     java.include 'cn/jia/chat/service/ChatPrivateNativeProjectionTest.java'
+    java.include 'cn/jia/chat/service/ChatPrivateInbox*Test.java'
     java.include 'cn/jia/chat/service/NativeSkillScriptSessionLookupImplTest.java'
     java.include 'cn/jia/agent/skill/SkillMarketplaceRealTransactionTest.java'
     java.include 'cn/jia/agent/skill/SkillNativeAckMySqlTest.java'
@@ -556,6 +557,7 @@ tasks.register('nativeSkillResultRegression', Test) {
         includeTestsMatching 'cn.jia.agent.service.impl.AgentTaskArtifactOutcomeRealTransactionTest'
         includeTestsMatching 'cn.jia.agent.service.impl.AgentTaskFormalDeliveryDecisionServiceImplTest'
         includeTestsMatching 'cn.jia.chat.service.ChatPrivateNativeProjectionTest'
+        includeTestsMatching 'cn.jia.chat.service.ChatPrivateInbox*Test'
         includeTestsMatching 'cn.jia.chat.service.NativeSkillScriptSessionLookupImplTest'
     }
 }

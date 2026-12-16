@@ -34,7 +34,9 @@ class ChatPrivateNativeProjectionTest {
     final ChatTurnEntity turn=new ChatTurnEntity();
     final Map<String,Object> root=new LinkedHashMap<>(),manifest=new LinkedHashMap<>();
     ChatMessageEntity reply;
+    final ChatPrivateInbox inbox=mock(ChatPrivateInbox.class);
     @BeforeEach void setup() {
+        projector.setPrivateInbox(inbox);
         projector.setSkillProjectionServices(skills,tasks);
         root.put("task_id",null);root.put("business_scope","PRIVATE");root.put("conversation_id","42");
         root.put("target_agent_id","agent");root.put("task_grant_id",null);root.put("task_grant_version",null);root.put("assignment_revision",null);
@@ -79,6 +81,7 @@ class ChatPrivateNativeProjectionTest {
     }
     @Test void privateAnswerBecomesOnePlainMessageAndFinalTurnWithoutTaskOrArchive() {
         assertEquals(1,projector.project(candidate));assertEquals("这是处理结果。",reply.getContent());
+        verify(inbox).append(new ChatPrivateInbox.Scope("0","owner","client"),42L,1L,"agent","request",90L);
         verifyNoInteractions(tasks);verify(files).listConversationOutputs(owner,"exec","run");
         verify(events).persistFinal(eq(turn),eq((String)manifest.get("resultDigest")),eq(90L),anyLong());
         verify(events).updateRequestState(eq(requestRow),eq("RESULT_COMMITTED"),anyLong());
@@ -90,6 +93,24 @@ class ChatPrivateNativeProjectionTest {
         order.verify(jdbc).queryForList(contains("FOR UPDATE"),eq("0"),eq("client"),eq("owner"),eq("exec"));
         order.verify(files).get(owner,"exec");
     }
+    @Test void fileOnlyHasOneFinalPosition() { verifyFiles(false); }
+    @Test void textWithFilesHasOneFinalPosition() { verifyFiles(true); }
+    void verifyFiles(boolean text) {
+        var outputs=List.of("one","two").stream().map(id->new PersonalWorkspaceExecutionService.ConversationOutputInfo(
+                "exec",id,"text/plain","a".repeat(64),3L,null)).toList();
+        when(files.listConversationOutputs(owner,"exec","run")).thenReturn(outputs);
+        manifest.remove("resultDigest");manifest.remove("manifestId");
+        if(!text)manifest.put("data",null);
+        manifest.put("artifacts",outputs.stream().map(o->Map.of("outputId",o.outputId(),"sha256",o.sha256(),"byteLength",o.byteLength())).toList());
+        manifest.put("resultDigest",ChatSkillSnapshotJson.sha(manifest));manifest.put("manifestId","manifest");
+        var sequence=new java.util.concurrent.atomic.AtomicLong(90);
+        when(events.persistFinal(eq(turn),anyString(),eq(text?93L:92L),anyLong())).thenReturn(1);
+        when(messages.insertScoped(eq("0"),eq("client"),any())).thenAnswer(call->{reply=call.getArgument(2);reply.setId(sequence.incrementAndGet());return 1;});
+        assertEquals(text?3:2,projector.project(candidate));
+        verify(inbox).append(new ChatPrivateInbox.Scope("0","owner","client"),42L,1L,"agent","request",text?93L:92L);
+        verifyNoMoreInteractions(inbox);
+        verify(events).persistFinal(eq(turn),eq((String)manifest.get("resultDigest")),eq(text?93L:92L),anyLong());
+    }
     @Test void taskAnswerProjectsBodyWithoutFilesOrTaskCompletion() {
         root.put("business_scope","TASK");root.put("task_id","task");
         conversation.setTaskId("task").setConversationScopeType("bounty").setConversationScopeKey("task:task");
@@ -97,6 +118,7 @@ class ChatPrivateNativeProjectionTest {
         when(tasks.executeWithLockedTaskRootInOwnerScope(eq("0"),eq("client"),eq("owner"),eq("task"),any()))
                 .thenAnswer(call->((AgentTaskMutationTransaction.LockedTaskMutation<Integer>)call.getArgument(4)).apply(null));
         assertEquals(1,projector.project(candidate));assertEquals("这是处理结果。",reply.getContent());
+        verifyNoInteractions(inbox);
         verify(messages,times(1)).insertScoped(eq("0"),eq("client"),any());
         verify(events,times(1)).insertEvent(any());
         verify(events,never()).persistFinal(any(),anyString(),anyLong(),anyLong());
@@ -108,12 +130,14 @@ class ChatPrivateNativeProjectionTest {
     @Test void cancellationClosesTurnAndRequestWithoutCreatingResponseFileOrProviderCall() {
         when(execution.state()).thenReturn("CANCELLED");
         assertEquals(1,projector.project(candidate));
+        verifyNoInteractions(inbox);
         verify(events).updateTurnState(eq(turn),eq("CANCELLED"),eq("NATIVE_EXECUTION_CANCELLED"),anyLong());
         verify(events).updateRequestState(eq(requestRow),eq("CANCELLED"),anyLong());
         verifyNoInteractions(messages,skills,tasks);verify(files,never()).listConversationOutputs(any(),anyString(),anyString());
     }
     @Test void revokedInputsProjectCancelledTurnButRetainExecutionReasonOnLink() {
         when(execution.state()).thenReturn("INPUTS_REVOKED");assertEquals(1,projector.project(candidate));
+        verifyNoInteractions(inbox);
         verify(events).updateTurnState(eq(turn),eq("CANCELLED"),anyString(),anyLong());
         verify(jdbc).update(contains("UPDATE chat_step_execution_link"),eq("INPUTS_REVOKED"),anyLong(),eq("step"),eq("0"),eq("owner"),eq("client"),eq("exec"));
     }
