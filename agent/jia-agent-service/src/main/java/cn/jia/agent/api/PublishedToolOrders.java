@@ -93,7 +93,7 @@ public class PublishedToolOrders {
         }
         require((autoConsent?"auto":"manual").equals(pub.acceptanceMode()),409,"TOOL_ACCEPTANCE_TERMS_CHANGED");
         if(pub.program()!=null && "capability".equals(pub.program().get("mode"))){
-            require(action==null && attachments.isEmpty() && text!=null && !text.isBlank(),400,"INVALID_DIRECT_TOOL_INPUT");
+            require(action==null && attachments.size()==("file".equals(pub.program().get("input"))?1:0) && text!=null && !text.isBlank(),400,"INVALID_DIRECT_TOOL_INPUT");
             lifecycle.requireDirect(pub.program(),pub.instruction().packageSha256(),pub.mime());
         }
         cn.jia.agent.service.ToolResultActions.validate(pub.resultSkill(),action==null?null:action.parameters());

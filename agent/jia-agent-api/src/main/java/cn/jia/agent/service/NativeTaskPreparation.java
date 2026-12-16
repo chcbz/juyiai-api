@@ -45,7 +45,8 @@ public interface NativeTaskPreparation {
             if(program!=null){
                 program=Map.copyOf(program);
                 if(instruction==null || output.mode()!=Mode.ARTIFACTS || output.mimeTypes().size()!=1 || !("program".equals(program.get("mode")) || ("capability".equals(program.get("mode"))
-                        && program.keySet().equals(Set.of("mode","operation","text")) && !program.get("text").isBlank()
+                        && (program.keySet().equals(Set.of("mode","operation","text"))
+                            || ("file".equals(program.get("input")) && program.keySet().equals(Set.of("mode","operation","text","input")))) && !program.get("text").isBlank()
                         && program.get("operation").matches("[a-z][a-z0-9_.-]{0,99}") && inputOrder==null)))
                     throw new IllegalArgumentException("Invalid fixed execution contract");
             }

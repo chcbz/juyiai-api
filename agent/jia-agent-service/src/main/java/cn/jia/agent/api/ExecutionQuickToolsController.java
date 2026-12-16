@@ -34,7 +34,7 @@ public final class ExecutionQuickToolsController extends RunningExecutionEndpoin
             var owner=new QuickToolMapper.Owner(a.tenantId(),a.clientId(),a.ownerJiacn());
             if(verb.equals("lookup")){
                 if(qr){var row=tools.owned(owner,code(p));require(row!=null && row.published(),404,"PUBLISHED_TOOL_REQUIRED");return row.code();}
-                if(p.equals(Map.of("format","capabilities")))return QuickToolContract.describe(taskOrders,lifecycle.directOperations());
+                if(p.equals(Map.of("format","capabilities")))return QuickToolContract.describe(taskOrders,lifecycle.directOperations(),lifecycle.directFileOperations());
                 if(p.isEmpty())return tools.mine(owner);
                 require(p.keySet().equals(Set.of("code")),400,"INVALID_TOOL_INPUT");var row=tools.owned(owner,code(p));require(row!=null,404,"TOOL_NOT_FOUND");return row;
             }

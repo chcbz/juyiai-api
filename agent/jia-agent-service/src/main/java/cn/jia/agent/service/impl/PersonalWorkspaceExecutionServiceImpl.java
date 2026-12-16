@@ -1574,7 +1574,7 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
         if((direct && offline) || ((direct || offline) && task==null))throw failure(Reason.BAD_REQUEST);
         var fixed=direct || offline ? skillObject(snapshot.get(direct?"fixedCapability":"fixedProgram")):null;
         if(fixed!=null && !(direct?"capability":"program").equals(fixed.get("mode")))throw failure(Reason.BAD_REQUEST);
-        if(direct && !skillInputs(snapshot).isEmpty())throw failure(Reason.BAD_REQUEST);
+        if(direct && skillInputs(snapshot).size()!=("file".equals(fixed.get("input"))?1:0))throw failure(Reason.BAD_REQUEST);
         // No audited Provider policy resolver exists for this bounded native lane yet.
         if(selections.stream().anyMatch(i->i.get("providerBinding")!=null))throw failure(Reason.CAPABILITY_UNAVAILABLE);
         String instruction=skillString(snapshot,"instruction");instructionText(instruction,8000);

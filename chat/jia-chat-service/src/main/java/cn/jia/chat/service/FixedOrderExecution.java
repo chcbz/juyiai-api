@@ -44,7 +44,7 @@ final class FixedOrderExecution {
         // Server-side order commitment only. Never take a routing instruction from user parameters.
         if(intent.program()!=null){
             boolean direct="capability".equals(intent.program().get("mode"));
-            if(direct && !inputs.isEmpty())throw new IllegalStateException("Direct order has unexpected inputs");
+            if(direct && inputs.size()!=("file".equals(intent.program().get("input"))?1:0))throw new IllegalStateException("Direct order has unexpected inputs");
             snapshot.put(direct?"fixedCapability":"fixedProgram",intent.program());
         }
         var result=executions.create(new PersonalWorkspaceExecutionService.OwnerScope(owner.tenantId(),owner.clientId(),owner.ownerJiacn()),new SkillExecutionService.Create(action,scope,c.targetAgentId(),snapshot));

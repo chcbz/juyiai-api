@@ -74,14 +74,15 @@ class QuickToolLifecycle {
     }
     // Operator grants are independent of tool documents. An empty list disables publication and new orders.
     private Map<String,DirectGrant> direct=Map.of();
-    private record DirectGrant(String sha,String mime){}
+    private record DirectGrant(String sha,String mime,boolean file){}
     @org.springframework.beans.factory.annotation.Autowired
     void setDirectGrants(@Value("${jia.agent.quick-tools.direct-grants:}") String config){
         var grants=new HashMap<String,DirectGrant>();
         if(!config.isBlank())for(var item:config.split(",",-1)){
             var parts=item.strip().split(":",-1);
-            if(parts.length!=3 || !parts[0].matches("[a-z][a-z0-9_.-]{0,99}") || !parts[1].matches("[a-f0-9]{64}")
-                || !parts[2].matches("[a-z0-9.+-]+/[a-z0-9.+-]+") || grants.putIfAbsent(parts[0],new DirectGrant(parts[1],parts[2]))!=null)
+            boolean file=parts.length==4 && "file".equals(parts[3]);
+            if((parts.length!=3 && !file) || !parts[0].matches("[a-z][a-z0-9_.-]{0,99}") || !parts[1].matches("[a-f0-9]{64}")
+                || !parts[2].matches("[a-z0-9.+-]+/[a-z0-9.+-]+") || grants.putIfAbsent(parts[0],new DirectGrant(parts[1],parts[2],file))!=null)
                 throw new IllegalArgumentException("Invalid direct capability grant");
         }
         direct=Map.copyOf(grants);
@@ -89,8 +90,11 @@ class QuickToolLifecycle {
     Map<String,String> directOperations(){
         return direct.entrySet().stream().collect(java.util.stream.Collectors.toUnmodifiableMap(Map.Entry::getKey,e->e.getValue().mime()));
     }
+    List<String> directFileOperations(){
+        return direct.keySet().stream().filter(key->direct.get(key).file()).sorted().toList();
+    }
     void requireDirect(Map<String,String> spec,String sha,String mime){
-        require(new DirectGrant(sha,mime).equals(direct.get(spec.get("operation"))),409,"TOOL_CAPABILITY_UNAVAILABLE");
+        require(new DirectGrant(sha,mime,"file".equals(spec.get("input"))).equals(direct.get(spec.get("operation"))),409,"TOOL_CAPABILITY_UNAVAILABLE");
     }
     PublishedToolOrders.Publication taskTerms(QuickToolMapper.Owner owner, Map<?,?> doc, long revision){
         require("task".equals(doc.get("operation")),409,"TASK_TOOL_REQUIRED");

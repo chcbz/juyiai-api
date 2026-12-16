@@ -19,13 +19,14 @@ final class QuickToolContract {
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             "application/vnd.openxmlformats-officedocument.presentationml.presentation");
     static Map<String,Object> describe() {return describe(false);}
-    static Map<String,Object> describe(boolean taskOrders) {return describe(taskOrders,Map.of());}
-    static Map<String,Object> describe(boolean taskOrders, Map<String,String> operations) {
+    static Map<String,Object> describe(boolean taskOrders) {return describe(taskOrders,Map.of(),List.of());}
+    static Map<String,Object> describe(boolean taskOrders, Map<String,String> operations,List<String> fileOperations) {
         var modes=operations.isEmpty()?List.of("agent","program"):List.of("agent","program","capability");
         return Map.of("version", 1, "localPublishable", LOCAL,
             "execution",Map.of("code","frontend", "task",taskOrders?modes:List.of(),
                 "directOperations",taskOrders?operations:Map.of(),
-                "capability","Only listed operations: {mode:capability,operation:<id>,arguments:{prompt:'$input.text'}}. One raw user text, no attachments, schedule, rewriting or review. One file with the listed MIME. Requires the approved installed skill.",
+                "directFileOperations",taskOrders?fileOperations:List.of(),
+                "capability","Only listed operations: {mode:capability,operation:<id>,arguments:{prompt:'$input.text'}}. One raw text. For directFileOperations add file:'$input.file' to arguments and submit exactly one authorized original. Otherwise no files. No schedule, rewriting or review. One file with the listed MIME. Requires the approved installed skill.",
                 "program","execution:{mode:program,language:python|node,entry:main.py|main.mjs,source:string}. Offline, UTF-8 JSON stdin {text,files:[{path,contentMimeType}]}, one raw file on stdout, 8 MiB max. No shell, network or package installation. No schedules."),
             "codeBundle", Map.of("version",1,"files",List.of("index.html","style.css","main.js"),"capabilities",List.of(),"taskCapabilities",taskOrders?List.of("tasks.submit","tasks.watch","tasks.newRound","outputs.readPreview","outputs.download","materials.pick","materials.watch","materials.readThumbnail"):List.of()),
             "task", Map.of("mode", taskOrders?"fixedTask":"draftOnly", "inputs", List.of("text"), "outputs", OUTPUT,
@@ -68,13 +69,16 @@ final class QuickToolContract {
                 400, "INVALID_TOOL_OUTPUT_MIME_TYPE");
         return (String)value;
     }
-    // Flatten only the one supported mapping into sealed order terms, never evaluate expressions.
+    // Flatten only the supported mappings into sealed order terms, never evaluate expressions.
     static Map<String,String> fixedExecution(Map<?,?> doc){
         if(doc.get("execution") instanceof Map<?,?> c && "capability".equals(c.get("mode"))){
             require(!doc.containsKey("schedulePersona") && !doc.containsKey("resultSkill")
                 && c.keySet().equals(Set.of("mode","operation","arguments"))
                 && c.get("operation") instanceof String id && id.matches("[a-z][a-z0-9_.-]{0,99}")
-                && Map.of("prompt","$input.text").equals(c.get("arguments")),400,"INVALID_TOOL_EXECUTION");
+                && (Map.of("prompt","$input.text").equals(c.get("arguments"))
+                    || Map.of("prompt","$input.text","file","$input.file").equals(c.get("arguments"))),400,"INVALID_TOOL_EXECUTION");
+            if(((Map<?,?>)c.get("arguments")).containsKey("file"))
+                return Map.of("mode","capability","operation",(String)c.get("operation"),"input","file");
             return Map.of("mode","capability","operation",(String)c.get("operation"));
         }
         return program(doc);

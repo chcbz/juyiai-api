@@ -105,6 +105,17 @@ class ExecutionQuickToolsTest {
         assertEquals(Map.of("images.generate","image/png"),life.directOperations());
         assertThrows(PositionSkillException.class,()->life.requireDirect(spec,"b".repeat(64),"image/png"));
         assertThrows(PositionSkillException.class,()->life.requireDirect(spec,hash,"application/pdf"));
+        config.put("arguments",Map.of("prompt","$input.text","file","$input.file"));
+        var fileSpec=QuickToolContract.fixedExecution(doc);
+        assertEquals("file",fileSpec.get("input"));
+        assertThrows(PositionSkillException.class,()->life.requireDirect(fileSpec,hash,"image/png"));
+        life.setDirectGrants("images.generate:"+hash+":image/png:file");
+        assertEquals(List.of("images.generate"),life.directFileOperations());
+        life.requireDirect(fileSpec,hash,"image/png");
+        assertThrows(PositionSkillException.class,()->life.requireDirect(spec,hash,"image/png"));
+        config.put("arguments",Map.of("prompt","$input.text","file","https://example.org"));
+        assertThrows(PositionSkillException.class,()->QuickToolContract.document(doc));
+        config.put("arguments",Map.of("prompt","$input.text"));
         config.put("url","https://example.org");assertThrows(PositionSkillException.class,()->QuickToolContract.document(doc));config.remove("url");
         config.put("arguments",Map.of("prompt","$input.secret"));assertThrows(PositionSkillException.class,()->QuickToolContract.document(doc));
     }
