@@ -248,4 +248,4 @@ v1 POST `/internal/agent/executions/messages/take`（installationId、packageSha
 
 - 只有经服务端既有主体、会话代次、执行、run、租约及摘要验证的执行快照根 `privateDraftLimit` 有效。普通存量快照缺该字段沿用原合同；存在但为空、非法、未知操作、附加权限、非本人非私聊、非单个 tool-maker 域技能或其他领域回调均拒绝。请求 payload、附件、参数或自然语言不能赋权。限定回调必须经本人的有效安装与当前技能授权校验，不增加对外路由。
 - 限定字段 `code`、正十进制串 `revision`、`draftSha`、`intent`。`DISCUSS` 只读同码同版草稿，不允许全量查找、二维码和提交；`EDIT_DESCRIPTION` 额外冻结非空 `description`（不超过1200字符），只允许同码同版 `edit`。完整文档除简介外与原文相同，非想法还要通过完整文档验证。更新只经原版本 CAS，不可换标题、代码、价格、权限、发布、删除或另建。回读不符抛错回滚。
-- 在原执行事务内使用稳定回执槽 `private-draft-edit-v1`，以执行快照及输入摘要防止重放异参。成功后的同参重查不重复写；无变化不升版。现有准入尚不生成此约束，不能据此承诺普通密议已受限。定向 `PrivateDraftLimitTest`、`ExecutionQuickToolsTest`，回执层模拟，不代替真实运行时验收。
+- 在原执行事务内使用稳定回执槽 `private-draft-edit-v1`，以执行快照及输入摘要防止重放异参。成功后的同参重查不重复写；无变化不升版。现有准入尚不生成此约束，不能据此承诺普通密议已受限。定向 `PrivateDraftLimitTest`、`ExecutionQuickToolsTest`；`PrivateDraftLimitMySqlTest` 使用独占 MySQL、真实草稿与回执 mapper、模拟执行根锁，验证并发重试、回执插入失败整笔回滚、作者抢先编辑、原文不升版。不能代替真实运行时验收。
