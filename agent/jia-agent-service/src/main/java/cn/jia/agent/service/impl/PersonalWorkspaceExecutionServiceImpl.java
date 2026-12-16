@@ -1440,6 +1440,14 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
             if(!ids.add(skillString(skill,"installationId")))throw failure(Reason.BAD_REQUEST);
             selected.add(item);
         }
+        if(snapshot.containsKey("privateDraftLimit")) {
+            if(!"PRIVATE".equals(nativeScope(snapshot).kind()) || !NATIVE_DOMAIN_API_POLICY.equals(policy)
+                    || selected.size()!=1 || Boolean.FALSE.equals(selected.getFirst().get("domainApi"))
+                    || !"tool-maker".equals(skillObject(selected.getFirst().get("skill")).get("key")))
+                throw failure(Reason.BAD_REQUEST);
+            try { DraftLimit.fromSnapshot(snapshot); }
+            catch(IllegalArgumentException invalid){throw failure(Reason.BAD_REQUEST);}
+        }
         return List.copyOf(selected);
     }
     private cn.jia.agent.service.AgentManagedSessionLookup.SessionFence verifiedNativeSkills(OwnerScope scope,String agent,Map<String,Object> snapshot,boolean runtimeRequired) {
@@ -1703,7 +1711,13 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
             var snapshot=skillMap(skill.getSnapshotJson());
             if(!NATIVE_DOMAIN_API_POLICY.equals(snapshot.get("toolPolicyRef")))throw failure(Reason.NOT_FOUND);
             requireCommandCapabilities(scope,execution,skill);
-            return operation.apply(new RunningSkills(scope,proof.installationId(),proof.hostId(),nativeSelections(snapshot),"PRIVATE".equals(execution.getBusinessScope()) && execution.getTaskId()==null));
+            var grant=new RunningSkills(scope,proof.installationId(),proof.hostId(),nativeSelections(snapshot),
+                    "PRIVATE".equals(execution.getBusinessScope()) && execution.getTaskId()==null);
+            var limit=DraftLimit.fromSnapshot(snapshot);
+            if(limit==null)return operation.apply(grant);
+            if(!grant.privateConversation() || !scope.ownerJiacn().equals(scope.executorOwnerJiacn())
+                    || !(operation instanceof DraftOperation<T> constrained))throw failure(Reason.NOT_FOUND);
+            return constrained.restricted(grant,limit);
         }));
     }
     private void requireCommandCapabilities(RuntimeScope scope,PersonalWorkspaceExecutionEntity execution,cn.jia.agent.entity.SkillExecutionEntity skill) {

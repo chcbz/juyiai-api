@@ -243,3 +243,9 @@ v1 POST `/internal/agent/executions/messages/take`（installationId、packageSha
 - `GET /chat/private/inbox` 无参数，返回本人可见的 `{pins,threads}` 增量摘要而非完整名册或全部历史。`pins` 每项 `{agentId,pinned,revision}`，含取消后的版本；`threads` 每项 `{agentId,conversationId,generation,title,throughSequence,messageId,unreadCount,lastActivityAt}`，只含还有未读的位置。除布尔和毫秒时间外均为字符串。按认证租户、本人、客户端、当前可操作非系统好汉、未删除普通私聊同代及真实助手消息筛选；首批只支持一次名册查询完整返回（最多100），不完整时拒绝同步，不将部分计数当作完整结果。
 - `POST /chat/private/read` 的协议 data 仅允许 `{conversationId,generation,throughSequence}` 正十进制 long 字符串，拒绝丢精度数字、跨代确认与超前位置；同代会话锁内把该位置及之前置为已读，返回 `{conversationId,generation,readSequence,unreadCount}`，重放不能回退。`POST /chat/private/pin` 仅允许 `{agentId,pinned,expectedRevision}`，目标值为布尔，期望版本为非负十进制 long 字符串；相同目标幂等，不同目标旧版本返回 409 PIN_CHANGED，成功返回对应 pin。非法输入 400 INVALID_PRIVATE_INPUT，无权和不存在统一 404 PRIVATE_UNAVAILABLE。响应不缓存。
 - 新回复仅登记同一原生私聊执行的最终已提交消息，正文与文件合计一次，附件独占时取最后一条新附件；同请求或消息冲突回滚，不使用事件重放补数。回归 `ChatPrivateNativeProjectionTest`（任务/取消/文件/正文/代际）、`ChatPrivateInboxMySqlTest`（真实隔离 MySQL 回滚、跨主体与撤权、读位置与版本冲突；名册模拟）。
+
+### 2026-12-16 密议草稿执行约束（执行端准备，尚未开放准入）
+
+- 只有经服务端既有主体、会话代次、执行、run、租约及摘要验证的执行快照根 `privateDraftLimit` 有效。普通存量快照缺该字段沿用原合同；存在但为空、非法、未知操作、附加权限、非本人非私聊、非单个 tool-maker 域技能或其他领域回调均拒绝。请求 payload、附件、参数或自然语言不能赋权。限定回调必须经本人的有效安装与当前技能授权校验，不增加对外路由。
+- 限定字段 `code`、正十进制串 `revision`、`draftSha`、`intent`。`DISCUSS` 只读同码同版草稿，不允许全量查找、二维码和提交；`EDIT_DESCRIPTION` 额外冻结非空 `description`（不超过1200字符），只允许同码同版 `edit`。完整文档除简介外与原文相同，非想法还要通过完整文档验证。更新只经原版本 CAS，不可换标题、代码、价格、权限、发布、删除或另建。回读不符抛错回滚。
+- 在原执行事务内使用稳定回执槽 `private-draft-edit-v1`，以执行快照及输入摘要防止重放异参。成功后的同参重查不重复写；无变化不升版。现有准入尚不生成此约束，不能据此承诺普通密议已受限。定向 `PrivateDraftLimitTest`、`ExecutionQuickToolsTest`，回执层模拟，不代替真实运行时验收。

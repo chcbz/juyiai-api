@@ -48,6 +48,29 @@ public interface SkillExecutionService {
     record RunningSkills(RuntimeScope subject,String installation,String host,List<Map<String,Object>> selections,boolean privateConversation) {
         public RunningSkills(RuntimeScope subject,String installation,String host,List<Map<String,Object>> selections){this(subject,installation,host,selections,false);}
     }
+    /** Only the server-created, digest-verified snapshot can restrict this execution.
+     * A caller that cannot enforce the restriction may never receive a restricted grant. */
+    record DraftLimit(String code,long revision,String draftSha,String description) {
+        public static DraftLimit fromSnapshot(Map<String,Object> snapshot) {
+            if(!snapshot.containsKey("privateDraftLimit"))return null;
+            if(!(snapshot.get("privateDraftLimit") instanceof Map<?,?> m)
+                    || !(m.get("code") instanceof String code && code.matches("t_[A-Za-z0-9_-]{22}"))
+                    || !(m.get("revision") instanceof String version && version.matches("[1-9][0-9]{0,18}"))
+                    || !(m.get("draftSha") instanceof String sha && sha.matches("[a-f0-9]{64}")))
+                throw new IllegalArgumentException("Invalid draft limit");
+            long revision=Long.parseLong(version);
+            if("DISCUSS".equals(m.get("intent")) && m.size()==4)return new DraftLimit(code,revision,sha,null);
+            if("EDIT_DESCRIPTION".equals(m.get("intent")) && m.size()==5 && m.get("description") instanceof String text
+                    && !text.isBlank() && text.equals(text.strip()) && text.length()<=1200)
+                return new DraftLimit(code,revision,sha,text);
+            throw new IllegalArgumentException("Unknown draft operation");
+        }
+    }
+    @FunctionalInterface
+    interface DraftOperation<T> extends java.util.function.Function<RunningSkills,T> {
+        T restricted(RunningSkills skills,DraftLimit limit);
+        @Override default T apply(RunningSkills skills){return restricted(skills,null);}
+    }
     <T> T withRunningSkills(RuntimeScope subject,String execution,String run,ConversationFence fence,String snapshotDigest,
             java.util.function.Function<RunningSkills,T> operation);
     record Activity(String snapshotDigest,ConversationFence fence,String sequence,Boolean waiting) {}
