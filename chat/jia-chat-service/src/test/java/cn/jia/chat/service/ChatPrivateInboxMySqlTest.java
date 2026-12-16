@@ -27,7 +27,7 @@ class ChatPrivateInboxMySqlTest extends SkillManagementMySqlFixture {
         String database="cyf_private_inbox_"+UUID.randomUUID().toString().replace("-","");
         admin.execute("CREATE DATABASE `"+database+"` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin");
         var ds=source(database);jdbc=new JdbcTemplate(ds);
-        new ResourceDatabasePopulator(new ClassPathResource("contracts/revision-chat-tables.sql"),new ClassPathResource("db/chat-private-inbox.sql")).execute(ds);
+        new ResourceDatabasePopulator(new ClassPathResource("contracts/revision-chat-tables.sql"),new ClassPathResource("db/user-stream-state.sql")).execute(ds);
         tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
         agent.setAgentId("agent");agent.setSystemAgent(false);agent.setBoundToMe(true);agent.setCanOperate(true);
         when(agents.listRoster(null,null,1,100)).thenReturn(PageInfo.of(List.of(agent)));
@@ -79,6 +79,29 @@ class ChatPrivateInboxMySqlTest extends SkillManagementMySqlFixture {
         assertTrue(inbox.snapshot(s).threads().isEmpty());add(42,90);
         assertThrows(org.springframework.dao.DuplicateKeyException.class,()->tx.executeWithoutResult(t->inbox.append(s,42,1,"agent","req90",91)));
         assertEquals("1",inbox.snapshot(s).threads().getFirst().throughSequence());
+    }
+    @Test void genericNamespacesActorsReadersAndGenerationsStayIndependent(){
+        var store=new UserStreamState(jdbc);
+        var me=new UserStreamState.Reader("0","owner","client");
+        var other=new UserStreamState.Reader("0","other","client");
+        var team=new UserStreamState.Stream(me,"TEAM","42",1);
+        var targets=new UserStreamState.TargetSet(me,"TEAM","AGENT");
+        add(42,90);
+        tx.executeWithoutResult(t->{
+            store.append(team,"AGENT","agent","req90","90");
+            store.append(team,"AGENT","second","req90","91");
+            store.append(new UserStreamState.Stream(me,"TEAM","42",2),"USER","agent","req90","90");
+            store.append(new UserStreamState.Stream(other,"TEAM","42",1),"USER","agent","req90","90");
+            store.acknowledge(team,1);
+            store.pin(targets,"agent",true,0);
+        });
+        assertThrows(IllegalArgumentException.class,()->tx.executeWithoutResult(t->store.acknowledge(team,3)));
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM user_stream_receipt WHERE seen",Integer.class));
+        assertEquals(1,store.pins(targets).size());
+        assertTrue(store.pins(new UserStreamState.TargetSet(me,"TEAM","FILE")).isEmpty());
+        assertTrue(store.pins(new UserStreamState.TargetSet(other,"TEAM","AGENT")).isEmpty());
+        assertTrue(inbox.snapshot(s).pins().isEmpty());
+        assertEquals("1",inbox.snapshot(s).threads().getFirst().unreadCount());
     }
     @Test void noClientAuthorityOrLossySequence(){
         var api=new ChatPrivateInboxController(inbox,null,null);
