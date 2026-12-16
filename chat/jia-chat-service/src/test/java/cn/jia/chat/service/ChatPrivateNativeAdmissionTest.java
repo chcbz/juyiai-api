@@ -266,6 +266,14 @@ class ChatPrivateNativeAdmissionTest {
         assertThrows(ChatDeliberationException.class,()->service.requireUnbound("tenant","owner","client","42"));
         var view=service.draftReply("tenant",sender,"agent",code,"request");
         assertEquals("42",view.conversationId());assertNull(view.content());
+        turn.setFinalMessageId(91L);request.setAggregateState("RESULT_COMMITTED");
+        var reply=new ChatMessageEntity();reply.setId(91L);reply.setConversationId("42");
+        reply.setMessageType("ASSISTANT");reply.setSenderType("agent");reply.setContent("历史答复");
+        when(messages.findOwnedMessage("tenant","owner","client","42",91L)).thenReturn(reply);
+        assertEquals("历史答复",service.draftReply("tenant",sender,"agent",code,"request").content());
+        reply.setConversationId("43");
+        assertThrows(ChatDeliberationException.class,()->service.draftReply("tenant",sender,"agent",code,"request"));
+        reply.setConversationId("42");
         assertThrows(ChatDeliberationException.class,()->service.draftReply("tenant",sender,"agent","t_"+"b".repeat(22),"request"));
         assertThrows(ChatDeliberationException.class,()->service.draftReply("tenant",sender,"other",code,"request"));
         when(authority.owned(any(),eq(code))).thenReturn(false);

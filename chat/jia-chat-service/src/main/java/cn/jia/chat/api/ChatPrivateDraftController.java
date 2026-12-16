@@ -28,6 +28,23 @@ public class ChatPrivateDraftController {
     private static ChatDeliberationException invalid() {
         return new ChatDeliberationException(ChatDeliberationException.Reason.INVALID_REQUEST,"Invalid draft request");
     }
+    @ExceptionHandler(ChatDeliberationException.class)
+    public ResponseEntity<JsonResult<Void>> failure(ChatDeliberationException error) {
+        int status = switch (error.reason()) {
+            case INVALID_REQUEST, INVALID_ROUTE -> 400;
+            case NOT_FOUND_OR_FORBIDDEN -> 404;
+            case CONFLICT -> 409;
+            default -> 503;
+        };
+        JsonResult<Void> result = JsonResult.failure(switch (status) {
+            case 400 -> "INVALID_DRAFT_INPUT";
+            case 404 -> "DRAFT_UNAVAILABLE";
+            case 409 -> "DRAFT_CONFLICT";
+            default -> "DRAFT_STATUS_UNKNOWN";
+        }, "未能核对本次草稿密议");
+        return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(result);
+    }
+
     @PostMapping
     public ResponseEntity<JsonResult<Accepted>> submit(@RequestBody JsonRequest<Map<String,Object>> request,
             @RequestHeader("Idempotency-Key") String key,Authentication auth) {

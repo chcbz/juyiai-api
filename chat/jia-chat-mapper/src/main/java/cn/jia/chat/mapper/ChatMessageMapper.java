@@ -42,6 +42,15 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessageEntity> {
               AND OCTET_LENGTH(m.tenant_id) = OCTET_LENGTH(c.tenant_id)
             """;
 
+    @Select("""
+            SELECT m.* FROM chat_message m
+            JOIN chat_conversation c ON c.id = #{numericConversationId}
+            WHERE m.id = #{messageId}
+            """ + EXACT_MESSAGE_CONVERSATION_SCOPE + LIVE_CONVERSATION_OWNER_SCOPE + EXACT_MESSAGE_OWNER_SCOPE)
+    ChatMessageEntity findExactOwnedMessage(@Param("tenantId") String tenantId, @Param("ownerJiacn") String ownerJiacn,
+            @Param("clientId") String clientId, @Param("conversationId") String conversationId,
+            @Param("numericConversationId") long numericConversationId, @Param("messageId") long messageId);
+
     String MEMORY_PROCESS_SCOPE = """
               AND c.tenant_id = #{tenantId}
               AND CAST(c.tenant_id AS BINARY) = CAST(#{tenantId} AS BINARY)

@@ -7,6 +7,10 @@ import java.util.List;
 
 /** Chat message DAO boundary. */
 public interface ChatMessageDao extends IBaseDao<ChatMessageEntity> {
+    /** Read a persisted reply by exact ID, independently of the current history window. */
+    ChatMessageEntity findOwnedMessage(String tenantId, String ownerJiacn, String clientId,
+            String conversationId, long messageId);
+
     /** Descending, keyset-bounded display rows; scope is enforced by the mapper before LIMIT. */
     List<ChatMessageEntity> findOwnedMessagePage(String tenantId, String ownerJiacn,
             String clientId, String conversationId, Long beforeTime, Long beforeId, int limit);

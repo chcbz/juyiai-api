@@ -42,6 +42,7 @@ class ChatPrivateNativeAdmissionMySqlTest extends SkillManagementMySqlFixture {
     String database;
     JdbcTemplate jdbc;
     ChatDeliberationDao dao;
+    ChatMessageDaoImpl messages;
     ChatConversationDaoImpl conversations;
     ChatInteractionStepStore steps;
     ChatDeliberationService service;
@@ -79,7 +80,7 @@ class ChatPrivateNativeAdmissionMySqlTest extends SkillManagementMySqlFixture {
         var sql=new SqlSessionTemplate(Objects.requireNonNull(factory.getObject()));
         dao=spy(new ChatDeliberationDaoImpl(sql.getMapper(ChatDeliberationMapper.class)));
         conversations=new ChatConversationDaoImpl();ReflectionTestUtils.setField(conversations,"baseMapper",sql.getMapper(ChatConversationMapper.class));
-        var messages=new ChatMessageDaoImpl();ReflectionTestUtils.setField(messages,"baseMapper",sql.getMapper(ChatMessageMapper.class));
+        messages=new ChatMessageDaoImpl();ReflectionTestUtils.setField(messages,"baseMapper",sql.getMapper(ChatMessageMapper.class));
         var rows=new PersonalWorkspaceExecutionDaoImpl(sql.getMapper(PersonalWorkspaceExecutionMapper.class),
                 sql.getMapper(PersonalWorkspaceExecutionInputMapper.class),sql.getMapper(PersonalWorkspaceExecutionOutputMapper.class));
         executions=new PersonalWorkspaceExecutionServiceImpl(rows,mock(PersonalWorkspaceDao.class),mock(PersonalWorkspaceTaskLinkDao.class),
@@ -116,6 +117,11 @@ class ChatPrivateNativeAdmissionMySqlTest extends SkillManagementMySqlFixture {
     }
     @Test void firstSendAndLostAcknowledgementPreserveOriginalNullIntentAndOneExecution() {
         var first=service.admitPrivate("0",sender,input());oneExecution();
+        var id=jdbc.queryForObject("SELECT id FROM chat_message",Long.class);
+        String conversation=first.admission().conversationId();
+        assertEquals(id,messages.findOwnedMessage("0","owner","client",conversation,id).getId());
+        assertNull(messages.findOwnedMessage("0","Owner","client",conversation,id));
+        assertNull(messages.findOwnedMessage("0","owner","client",conversation,id+1));
         clearInvocations(sessions,sources,agents);
         var replay=service.admitPrivate("0",sender,input());assertTrue(replay.admission().replay());
         assertEquals(first.admission().conversationId(),replay.admission().conversationId());oneExecution();verifyNoInteractions(sessions,sources,agents);

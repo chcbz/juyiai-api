@@ -1244,9 +1244,9 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
                 || !draftAuthority.owned(new OwnerScope(tenant,trusted.clientId(),trusted.jiacn()),code))throw unavailable();
         String content=null;
         if(turn.finalMessageId()!=null) {
-            var row=messageDao.findOwnedByConversationIdWithLimit(tenant,trusted.jiacn(),trusted.clientId(),request.conversationId(),HISTORY_QUERY_LIMIT)
-                    .stream().filter(m->turn.finalMessageId().equals(String.valueOf(m.getId())) && "ASSISTANT".equals(m.getMessageType())
-                            && "agent".equals(m.getSenderType()) && request.conversationId().equals(m.getConversationId())).findFirst().orElseThrow(this::unavailable);
+            var row=messageDao.findOwnedMessage(tenant,trusted.jiacn(),trusted.clientId(),request.conversationId(),Long.parseLong(turn.finalMessageId()));
+            if(row==null || !turn.finalMessageId().equals(String.valueOf(row.getId())) || !"ASSISTANT".equals(row.getMessageType())
+                    || !"agent".equals(row.getSenderType()) || !request.conversationId().equals(row.getConversationId()))throw unavailable();
             content=row.getContent();
         }
         return new DraftReply(requestId,request.conversationId(),request.conversationGeneration(),agent,code,request.state(),turn.finalMessageId(),content);
