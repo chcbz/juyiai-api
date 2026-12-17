@@ -24,6 +24,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** Order-owned action, executed on the original committed artifact before submission.
  * Only the owner-side skill sees private arguments, never the public worker. */
 @Service
+@lombok.extern.slf4j.Slf4j
 public class ToolResultActions implements TaskResultActionService {
     private static final JsonMapper JSON=JsonMapper.builder().build();
     private static final int MAX_BYTES=65536;
@@ -33,6 +34,13 @@ public class ToolResultActions implements TaskResultActionService {
     private final JdbcTemplate db;
     private final VideoResultSkill videos;
     public ToolResultActions(PersonalWorkspaceExecutionService executions,MessageSendSkill messages,VideoResultSkill videos,JdbcTemplate db) {
+        this(executions,messages,videos,db,event->{});
+    }
+    private final org.springframework.context.ApplicationEventPublisher events;
+    @org.springframework.beans.factory.annotation.Autowired
+    public ToolResultActions(PersonalWorkspaceExecutionService executions,MessageSendSkill messages,VideoResultSkill videos,
+                             JdbcTemplate db,org.springframework.context.ApplicationEventPublisher events) {
+        this.events=events;
         this.executions=executions;this.messages=messages;this.videos=videos;this.db=db;
     }
     // Only new, explicitly opted-in orders. Old device tickets must never be replayed as new actions.
@@ -76,12 +84,14 @@ public class ToolResultActions implements TaskResultActionService {
             if(action.artifact()==null) {
                 // Record only the identity of the one original committed output. No outbox or content copy.
                 if(read(owner,artifact)==null)return false;
-                db.update("""
+                int changed=db.update("""
                     UPDATE agent_quick_tool_order SET result_action=JSON_SET(result_action,'$.artifact',CAST(? AS JSON))
                     WHERE operation_sha=? AND tenant_id=? AND client_id=? AND owner_jiacn=? AND task_id=?
                       AND acceptance_status='pending' AND acceptance_mode='auto' AND price_wen=0
                       AND result_action=CAST(? AS JSON)
                     """,JSON.writeValueAsString(artifact),order,owner.tenantId(),owner.clientId(),owner.ownerJiacn(),artifact.task(),snapshot);
+                if(changed==1 && MessageSendSkill.KEY.equals(action.skill()))
+                    wake(new Scope(owner.tenantId(),owner.clientId(),owner.ownerJiacn(),action.agent()));
             }
             throw new Pending();
         } catch(PositionSkillException denied) {
@@ -90,6 +100,20 @@ public class ToolResultActions implements TaskResultActionService {
         } catch(IOException failure) {throw new java.io.UncheckedIOException(failure);}
     }
 
+    // Only committed, newly claimable work. An autocommit CAS is already visible here.
+    private void wake(Scope scope) {
+        Runnable hint=()->{
+            try {events.publishEvent(new cn.jia.agent.entity.MessageWorkAvailable(
+                    scope.tenantId(),scope.clientId(),scope.ownerJiacn(),scope.agentId()));}
+            catch(RuntimeException failure){log.warn("Message wake failed; runtime recovery retained",failure);}
+        };
+        if(org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override public void afterCommit(){hint.run();}
+                    });
+        } else hint.run();
+    }
     private static Scope scope(Proof proof) {
         var a=proof.scope();return new Scope(a.tenantId(),a.clientId(),a.ownerJiacn(),a.agentId());
     }
@@ -235,6 +259,7 @@ public class ToolResultActions implements TaskResultActionService {
             VALUES(?,?,?,?,'PUBLIC',0,?,?)
             """,order.operation,binding,order.action.artifact.sha(),order.action.deadline,u.materialSha(),u.bvid());
         save(order,new Receipt(phase,binding,null,System.currentTimeMillis()+30000,u.materialSha(),u.bvid()));
+        if(publish)wake(scope(p));
         return phase;
     }
     String read(OwnerScope owner,Artifact a) throws IOException {

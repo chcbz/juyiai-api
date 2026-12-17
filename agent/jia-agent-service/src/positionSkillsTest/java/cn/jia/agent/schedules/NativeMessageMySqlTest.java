@@ -73,7 +73,9 @@ class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
         when(exec.openConversationOutput(owner,"exec","run","out")).thenAnswer(i->new ConversationDownload("exec","out","report.txt","text/plain",artifact.sha(),content.getBytes(UTF_8).length,new ByteArrayInputStream(content.getBytes(UTF_8))));
         new ResourceDatabasePopulator(new ClassPathResource("db/agent-quick-tool-order-v1.sql")).execute(ds);
         var video=new VideoResultSkill(installed,managed,true);
-        var actions=new ToolResultActions(exec,skill,video,db);
+        var hints=new java.util.ArrayList<Object>();
+        var actions=new ToolResultActions(exec,skill,video,db,hints::add);
+        var hint=new cn.jia.agent.entity.MessageWorkAvailable("t","c","me","a");
         String insert="""
             INSERT INTO agent_quick_tool_order(operation_sha,request_sha,tenant_id,client_id,owner_jiacn,payer,code,
                 publication_sha,task_id,price_wen,acceptance_mode,acceptance_status,result_action)
@@ -99,7 +101,15 @@ class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
         doThrow(new IllegalArgumentException("stale")).when(auth).withNativeFence(eq(principal),any());
         var explicit=new JsonRequest<>(1,"send",new NativeMessageController.Take("install",sha,text));
         assertThrows(IllegalArgumentException.class,()->controller.take(principal,explicit));
-        assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,text,load.apply(text),artifact));
+        var initial=load.apply(text);
+        tx.executeWithoutResult(t->{
+            assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,text,initial,artifact));
+            assertTrue(hints.isEmpty());t.setRollbackOnly();
+        });
+        assertTrue(hints.isEmpty());
+        assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,text,initial,artifact));
+        assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,text,initial,artifact));
+        assertEquals(java.util.List.of(hint),hints);
         assertTrue(actions.hasPendingMessage(proof));
         assertThrows(IllegalArgumentException.class,()->controller.take(principal,probe));
         verify(auth,times(2)).withNativeFence(eq(principal),any());
@@ -182,7 +192,11 @@ class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
         String bv="BV1234567890";
         assertThrows(PositionSkillException.class,()->actions.updateVideo(proof,"public",new VideoResultSkill.Update(select,order,check.claim(),hash("other"),bv)));
         new ResourceDatabasePopulator(new ClassPathResource("db/agent-video-result-v1.sql")).execute(ds);
-        assertEquals("PUBLIC",actions.updateVideo(proof,"public",new VideoResultSkill.Update(select,order,check.claim(),sha,bv)));
+        tx.executeWithoutResult(t->{
+            assertEquals("PUBLIC",actions.updateVideo(proof,"public",new VideoResultSkill.Update(select,order,check.claim(),sha,bv)));
+            assertEquals(java.util.List.of(hint),hints);
+        });
+        assertEquals(java.util.List.of(hint,hint),hints);
         assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,order,load.apply(order),artifact));
         var link=tx.execute(t->actions.takeMessage(proof,"install",sha).getFirst());
         assertEquals("https://www.bilibili.com/video/BV1234567890/",link.content());

@@ -145,3 +145,15 @@ operational findings; backoff does not mean those executions are repaired.
 正常结果不等下一次5秒扫描；遗漏/跨实例/启动恢复沿原分页补偿，周期收敛为30秒（与原生发现补偿同量级）。这一取舍允许漏通知后额外等待约30秒加处理，不承诺实时上限；不新增表/MQ/数据库deadline查询，不把内存提示当完成事实。停止/重启丢弃本地提示，持久扫描恢复；实例内不并行扫描/投影，无新增线程池。
 
 回归入口：ChatBountyAssetRelayTest、WorkspaceProjectionHintTest、WorkspaceProjectionQueryMySqlTest、SkillExecutionServiceTest。覆盖提交/回滚、失败不影响已提交结果、重复及在途提示、停启代次、精确scope/终态/旧协议排除和无通知补偿；正式Flow与上线状态见根handoff JUYITING-POLLING-20261102。不能据本候选声称纯文字模型回复或端到端响应已提速。
+
+## 定时成果消息领取（协议 1，可选）
+
+`agent.register` 提议、`agent.registered` 回显 `messageWorkNotifications: 1`，独立于岗位技能和密议。
+仅当文本成果首次成功绑定或视频进入 PUBLIC，提交后向当前匹配租户、客户端、所有者和 Agent 的健康会话提示。
+复用 `runtime.work.available`、`notificationVersion: 1` 和原会话字段，`lane: RESULT_MESSAGE`；
+不传所有者、内容、订单、收件人或凭证。旧端未协商继续每次心跳探测。
+
+提示不是投递指令。Runtime 校验会话并合并在途提示，仍经 `/messages/take`（operation=null）鉴权、锁内重查并领取；
+成功领取后连续排空最多八次，空队列从探测开始 90 秒后随心跳补查。断连换代、安装变化和失败不继承空闲期。
+提示丢失或跨实例时可能延迟到补查，超过订单截止时间不补发。显式发送、未知送达处理、视频在线维护不变。
+回归：NativeMessageMySqlTest、AgentWebSocketNativeBountyExecutionTest、runtime-host.test.mjs、native-message.test.mjs。

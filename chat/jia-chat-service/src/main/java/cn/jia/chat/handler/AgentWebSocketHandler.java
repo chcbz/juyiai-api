@@ -156,6 +156,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
     // Legacy job execution is retired; native maintenance is discovered in the current-turn tool catalog.
     private final Map<String,String> modelSubscriptions = new ConcurrentHashMap<>();
     private final Set<String> positionWorkSessions = ConcurrentHashMap.newKeySet();
+    private final Set<String> messageWorkSessions = ConcurrentHashMap.newKeySet();
     private final Set<String> nativeWorkNotificationSessions = ConcurrentHashMap.newKeySet();
     private TypedDeliberationSessionRegistry typedDeliberationSessions;
     private TypedInspectionSessionRegistry typedInspectionSessions;
@@ -507,6 +508,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
         modelSubscriptions.remove(session.getId());
         nativeWorkNotificationSessions.remove(session.getId());
         positionWorkSessions.remove(session.getId());
+        messageWorkSessions.remove(session.getId());
         sessionAgentIds.remove(session.getId());
         successfullyRegisteredAgentIds.remove(session.getId());
         sessionRuntimeInstanceIds.remove(session.getId());
@@ -966,7 +968,9 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
             boolean nativeWorkNotifications=nativeWorkNotificationsEnabled
                     && Integer.valueOf(1).equals(payload.get("nativeWorkNotifications"));
             boolean positionWork=Integer.valueOf(1).equals(payload.get("positionWorkNotifications"));
+            boolean messageWork=Integer.valueOf(1).equals(payload.get("messageWorkNotifications"));
             if(positionWork) event.put("positionWorkNotifications",1);
+            if(messageWork) event.put("messageWorkNotifications",1);
             if (nativeWorkNotifications) event.put("nativeWorkNotifications",1);
             event.put("archiveJobDiscovery", 0);
             event.put("durableStateHealthy", Boolean.TRUE.equals(payload.get("durableStateHealthy")));
@@ -1018,6 +1022,8 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
             sessionReadyCommandTypes.put(session.getId(), readyCommandTypes);
             if(positionWork) positionWorkSessions.add(session.getId());
             else positionWorkSessions.remove(session.getId());
+            if(messageWork) messageWorkSessions.add(session.getId());
+            else messageWorkSessions.remove(session.getId());
             if (nativeWorkNotifications) nativeWorkNotificationSessions.add(session.getId());
             else nativeWorkNotificationSessions.remove(session.getId());
             sessionNativeBountyExecution.put(session.getId(), nativeBountyExecution);
@@ -3202,7 +3208,8 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
     }
     private boolean nativeWorkSubscribed(WebSocketSession session,String lane) {
         var subscribers="NATIVE_CONVERSATION".equals(lane)?nativeWorkNotificationSessions:
-                "POSITION_SKILL".equals(lane)?positionWorkSessions:Set.<String>of();
+                "POSITION_SKILL".equals(lane)?positionWorkSessions:
+                "RESULT_MESSAGE".equals(lane)?messageWorkSessions:Set.<String>of();
         return session!=null && session.isOpen() && subscribers.contains(session.getId())
                 && successfullyRegisteredAgentIds(session.getId()).contains(sessionAgentId(session))
                 && Boolean.TRUE.equals(sessionDurableStateHealthy.get(session.getId()));
@@ -3231,6 +3238,11 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
     public void notifyPositionWork(cn.jia.agent.entity.PositionWorkAvailable change) {
         notifyWork(new cn.jia.agent.entity.NativeConversationWorkAvailable(change.tenantId(),change.clientId(),change.agentId(),"POSITION_SKILL"),change.ownerJiacn());
     }
+    @org.springframework.scheduling.annotation.Async
+    @org.springframework.context.event.EventListener
+    public void notifyMessageWork(cn.jia.agent.entity.MessageWorkAvailable change) {
+        notifyWork(new cn.jia.agent.entity.NativeConversationWorkAvailable(change.tenantId(),change.clientId(),change.agentId(),"RESULT_MESSAGE"),change.ownerJiacn());
+    }
     private void notifyWork(cn.jia.agent.entity.NativeConversationWorkAvailable target,String owner) {
         for (var session:sessions.values()) {
             if (!nativeWorkSubscribed(session,target.lane()) || !target.tenantId().equals(sessionTenantId(session))
@@ -3238,7 +3250,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
             synchronized (session) {
                 if (!nativeWorkSubscribed(session,target.lane()) || !typedDeliberationSessionCurrent(session,target.agentId())) continue;
                 var proof=sessionProof(session);
-                if (proof==null || ("POSITION_SKILL".equals(target.lane()) && !proof.scope().ownerJiacn().equals(owner))) continue;
+                if (proof==null || (!"NATIVE_CONVERSATION".equals(target.lane()) && !proof.scope().ownerJiacn().equals(owner))) continue;
                 sendEvent(session,"runtime.work.available",Map.of(
                         "notificationVersion",1,"lane",target.lane(),"agentId",target.agentId(),
                         "tenantId",target.tenantId(),"clientId",target.clientId(),
