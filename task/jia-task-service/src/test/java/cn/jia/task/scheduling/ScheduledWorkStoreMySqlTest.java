@@ -386,7 +386,7 @@ class ScheduledWorkStoreMySqlTest {
             }
         });
         var runner = new ScheduledJobRunner(store, registry, new FixedTenantAdmissionPolicy("tenant", null),
-                "", 1, 1, 1, 60000, 1000, finished::countDown);
+                "", 1, 1, 1, 60000, 1000, target -> finished.countDown());
         store.signal(KEY, 0);
         try {
             runner.tick(); assertTrue(entered.await(5, TimeUnit.SECONDS));
@@ -405,7 +405,7 @@ class ScheduledWorkStoreMySqlTest {
         });
         var finished = new CountDownLatch(1);
         try (var runner = new ScheduledJobRunner(store, registry, new FixedTenantAdmissionPolicy("tenant", null),
-                "", 1, 1, 1, 60000, 60000, finished::countDown)) {
+                "", 1, 1, 1, 60000, 60000, target -> finished.countDown())) {
             store.signal(KEY, 0); runner.tick(); assertTrue(finished.await(5, TimeUnit.SECONDS));
             assertEquals(0, calls.get()); assertNull(row().getClaimToken());
             assertTrue(store.nextDelay("") > 0);

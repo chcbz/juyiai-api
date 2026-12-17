@@ -5,28 +5,28 @@ import cn.jia.task.job.JobRegistry;
 import org.redisson.api.RedissonClient;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.ApplicationListener;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /** Starts after registry initialization, not during bean construction. No schema changes here. */
 public final class TaskSchedulingRuntime implements ApplicationListener<ApplicationReadyEvent>, AutoCloseable {
     private final ScheduledJobRunner runner;
-    private final List<RedisScheduleCoordinator> coordinators = new ArrayList<>();
+    private final Map<String, RedisScheduleCoordinator> coordinators = new LinkedHashMap<>();
 
     public TaskSchedulingRuntime(ScheduledWorkStore store, JobRegistry registry, RedissonClient redis,
             FixedTenantAdmissionPolicy scope, String nodeId, int concurrency, int controlConcurrency, int batch, long leaseMillis,
             long retryMillis, long recoveryMillis, long ownerRetryMillis) {
         runner = new ScheduledJobRunner(store, registry, scope, "", concurrency, controlConcurrency, batch, leaseMillis, retryMillis,
-                () -> coordinators.forEach(RedisScheduleCoordinator::wake));
-        coordinators.add(new RedisScheduleCoordinator(redis, scope, "", runner::tick, recoveryMillis, ownerRetryMillis));
-        if (!nodeId.isBlank()) coordinators.add(new RedisScheduleCoordinator(redis, scope, nodeId,
+                target -> coordinators.get(target).wake());
+        coordinators.put("", new RedisScheduleCoordinator(redis, scope, "", runner::tick, recoveryMillis, ownerRetryMillis));
+        if (!nodeId.isBlank()) coordinators.put(nodeId, new RedisScheduleCoordinator(redis, scope, nodeId,
                 () -> runner.tick(nodeId), recoveryMillis, ownerRetryMillis));
     }
     @Override public void onApplicationEvent(ApplicationReadyEvent event) {
-        coordinators.forEach(RedisScheduleCoordinator::start);
+        coordinators.values().forEach(RedisScheduleCoordinator::start);
     }
     @Override public void close() {
-        coordinators.forEach(RedisScheduleCoordinator::close);
+        coordinators.values().forEach(RedisScheduleCoordinator::close);
         runner.close();
     }
 }

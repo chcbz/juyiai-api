@@ -4,6 +4,9 @@ import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import cn.jia.task.job.JobRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.function.Consumer;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -17,7 +20,7 @@ public final class ScheduledJobRunner implements AutoCloseable {
     private final int batch;
     private final long leaseMillis;
     private final long retryMillis;
-    private final Runnable wake;
+    private final Consumer<String> wake;
     private final Lane general;
     private final Lane control;
     private final ScheduledExecutorService heartbeats;
@@ -25,7 +28,7 @@ public final class ScheduledJobRunner implements AutoCloseable {
     private boolean closing;
 
     public ScheduledJobRunner(ScheduledWorkStore store, JobRegistry registry, FixedTenantAdmissionPolicy scope,
-            String node, int concurrency, int controlConcurrency, int batch, long leaseMillis, long retryMillis, Runnable wake) {
+            String node, int concurrency, int controlConcurrency, int batch, long leaseMillis, long retryMillis, Consumer<String> wake) {
         if (concurrency <= 0 || controlConcurrency <= 0 || batch <= 0 || leaseMillis <= 0 || retryMillis <= 0)
             throw new IllegalArgumentException("Positive worker, batch, lease and retry settings required");
         this.store = store; this.registry = registry; this.tenant = scope.businessTenantId(); this.node = node;
@@ -48,8 +51,8 @@ public final class ScheduledJobRunner implements AutoCloseable {
                 .filter(entry -> entry.getValue() instanceof ScheduledJobHandler handler
                         && handler.executionClass() == ScheduledJobHandler.ExecutionClass.CONTROL)
                 .map(java.util.Map.Entry::getKey).collect(java.util.stream.Collectors.toUnmodifiableSet());
-        boolean runControl = !controls.isEmpty() && control.capacity.availablePermits() > 0;
-        boolean runGeneral = general.capacity.availablePermits() > 0;
+        boolean runControl = !controls.isEmpty() && control.hasCapacity(targetNode);
+        boolean runGeneral = general.hasCapacity(targetNode);
         if (runControl && runGeneral) {
             var delays = store.laneDelays(targetNode, controls);
             return Math.min(tickLane(targetNode, control, controls, true, delays.control()),
@@ -77,13 +80,21 @@ public final class ScheduledJobRunner implements AutoCloseable {
                     Math.max(1, leaseMillis / 3), Math.max(1, leaseMillis / 3), TimeUnit.MILLISECONDS);
             lane.workers.execute(() -> execute(claim, pulse, lane));
         }
-        if (lane.capacity.availablePermits() == 0) return Long.MAX_VALUE;
+        if (!lane.hasCapacity(targetNode)) return Long.MAX_VALUE;
         delay = store.nextDelay(targetNode, controls, included);
         return delay == null ? Long.MAX_VALUE : delay;
     }
     private static final class Lane {
         final Semaphore capacity;
         final ExecutorService workers;
+        // Under the runner monitor. A partition skipped for capacity has no deadline
+        // for this lane. The first release must wake it even if another partition finished.
+        final Set<String> waiting = new HashSet<>();
+        boolean hasCapacity(String targetNode) {
+            if (capacity.availablePermits() > 0) return true;
+            waiting.add(targetNode);
+            return false;
+        }
         Lane(int concurrency, String name) {
             capacity = new Semaphore(concurrency);
             workers = new ThreadPoolExecutor(concurrency, concurrency, 0, TimeUnit.MILLISECONDS,
@@ -113,11 +124,15 @@ public final class ScheduledJobRunner implements AutoCloseable {
             catch (RuntimeException unavailable) { log.warn("Cannot persist retry; lease recovery retains work", unavailable); }
         } finally {
             pulse.cancel(false);
-            lane.capacity.release();
+            Set<String> targets;
             synchronized (this) {
+                lane.capacity.release();
+                lane.waiting.add(claim.key().targetNode());
+                targets = Set.copyOf(lane.waiting);
+                lane.waiting.clear();
                 if (active.decrementAndGet() == 0 && closing) heartbeats.shutdown();
             }
-            wake.run();
+            targets.forEach(wake);
         }
     }
     @Override public synchronized void close() {
