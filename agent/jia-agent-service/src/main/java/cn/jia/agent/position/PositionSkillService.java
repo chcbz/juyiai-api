@@ -19,6 +19,22 @@ import static cn.jia.agent.position.PositionSkillState.*;
 public class PositionSkillService implements PositionAuthority {
     public record View(String operationId, String resultId, long revision, PositionSkillState state) { }
     private final PositionSkillStore store;
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.context.ApplicationEventPublisher events;
+
+    static Set<String> pendingChanges(PositionSkillState before, PositionSkillState next) {
+        var agents=new HashSet<String>();
+        next.installations().forEach((id,item)->{
+            if ((item.state()==InstallState.INSTALL_PENDING || item.state()==InstallState.REMOVE_PENDING)
+                    && !item.equals(before.installations().get(id))) agents.add(item.agentId());
+        });
+        return agents;
+    }
+    private void wake(Scope scope,PositionSkillState before,PositionSkillState next) {
+        if(events==null)return;
+        for(String agent:pendingChanges(before,next))
+            events.publishEvent(new cn.jia.agent.entity.PositionWorkAvailable(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),agent));
+    }
     private final AgentIdentityService identities;
     private final SkillCatalogMapper packages;
     private final TransactionTemplate tx;
@@ -216,8 +232,10 @@ public class PositionSkillService implements PositionAuthority {
             var policy=new PositionSkillPolicy(before,PositionSkillService::id);
             var result=operation.apply(policy);
             String next=encode(policy.state());
-            if(!next.equals(encode(before)))
+            if(!next.equals(encode(before))){
                 require(store.save(scope,row.revision(),next)==1,409,"POSITION_REVISION_CONFLICT");
+                wake(scope,before,policy.state());
+            }
             return result;
         });
     }
@@ -231,10 +249,12 @@ public class PositionSkillService implements PositionAuthority {
                 require(old.digest().equals(digest),409,"POSITION_IDEMPOTENCY_CONFLICT");
                 return new View(old.id(),old.resultId(),row.revision(),catalogState(scope,row.json()));
             }
-            var policy=new PositionSkillPolicy(catalogState(scope,row.json()),PositionSkillService::id);
+            var before=catalogState(scope,row.json());
+            var policy=new PositionSkillPolicy(before,PositionSkillService::id);
             var result=mutation.apply(policy);
             require(store.save(scope,row.revision(),encode(policy.state()))==1,409,"POSITION_REVISION_CONFLICT");
             var operation=new PositionSkillStore.Operation(id(),digest,result);store.operation(scope,key,operation,action);
+            wake(scope,before,policy.state());
             return new View(operation.id(),result,row.revision()+1,policy.state());
         });
     }

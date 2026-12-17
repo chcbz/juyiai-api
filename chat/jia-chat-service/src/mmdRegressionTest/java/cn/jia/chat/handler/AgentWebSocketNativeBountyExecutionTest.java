@@ -82,6 +82,7 @@ class AgentWebSocketNativeBountyExecutionTest {
         registration.put("runtimeInstanceId","runtime-current");registration.put("installationId","rti_"+"1".repeat(32));
         registration.put("hostId","host-a");registration.put("sessionGeneration",1L);
         registration.put("durableStateHealthy",true);registration.put("readyCommandTypes",java.util.List.of());
+        registration.put("positionWorkNotifications",1);
         registration.put("nativeWorkNotifications",1);registration.put("workspaceFileWorkNotifications",1);
         registration.put("archiveJobDiscovery",1); // Client cannot enable a disabled server controller.
         var json=new tools.jackson.databind.ObjectMapper();
@@ -91,6 +92,8 @@ class AgentWebSocketNativeBountyExecutionTest {
         var receipt=sent.getAllValues().stream().map(message->json.readTree(message.getPayload()))
                 .filter(value->"agent.registered".equals(value.get("messageType").asString())).findFirst().orElseThrow();
         assertEquals("agent.registered",receipt.get("messageType").asString());
+        assertEquals(1,receipt.get("data").get("positionWorkNotifications").asInt());
+        registration.remove("positionWorkNotifications");
         assertEquals(false,receipt.get("data").has("workspaceFileWorkNotifications"));
         var shared = json.readTree(new org.springframework.core.io.ClassPathResource("contracts/archive-discovery-registration-v1.json").getInputStream());
         assertEquals(shared.get("data").get("archiveJobDiscovery"),receipt.get("data").get("archiveJobDiscovery"));
@@ -107,6 +110,7 @@ class AgentWebSocketNativeBountyExecutionTest {
         var enabledReceipt=enabled.getAllValues().stream().map(message->json.readTree(message.getPayload()))
                 .filter(value->"agent.registered".equals(value.get("messageType").asString()))
                 .reduce((first,last)->last).orElseThrow();
+        assertEquals(false,enabledReceipt.get("data").has("positionWorkNotifications"));
         assertEquals(0,enabledReceipt.get("data").get("archiveJobDiscovery").asInt());
     }
 
@@ -209,4 +213,24 @@ class AgentWebSocketNativeBountyExecutionTest {
         ((Map<String,NativeBountyExecutionDeclaration>)field(handler,"sessionNativeBountyExecution")).put(session.getId(),declaration);
     }
     private static Object field(Object target,String name)throws Exception{Field value=target.getClass().getDeclaredField(name);value.setAccessible(true);return value.get(target);}
+
+    @Test @SuppressWarnings("unchecked")
+    void positionWakeRequiresNegotiationOwnerAndCurrentSession() throws Exception {
+        var auth=mock(AgentRuntimeAuthenticationService.class);var handler=handler(auth);
+        var current=session("current","runtime-current");
+        bind(handler,current,NativeBountyExecutionDeclaration.parse(NativeBountyExecutionDeclarationTest.candidate(true)));
+        var hint=new cn.jia.agent.entity.PositionWorkAvailable("0","client-a","owner-a","agent-a");
+        handler.notifyPositionWork(hint);
+        ((Set<String>)field(handler,"positionWorkSessions")).add("current");
+        handler.notifyPositionWork(hint);
+        when(auth.isCurrentBinding(anyString(),anyString(),anyString(),anyString(),anyString(),anyString())).thenReturn(true);
+        handler.notifyPositionWork(new cn.jia.agent.entity.PositionWorkAvailable("0","client-a","foreign","agent-a"));
+        handler.notifyPositionWork(hint);
+        var sent=org.mockito.ArgumentCaptor.forClass(TextMessage.class);
+        org.mockito.Mockito.verify(current).sendMessage(sent.capture());
+        var wire=new tools.jackson.databind.ObjectMapper().readTree(sent.getValue().getPayload());
+        assertEquals("POSITION_SKILL",wire.get("data").get("lane").asString());
+        assertEquals(false,wire.get("data").has("ownerJiacn"));
+        assertEquals(java.util.List.of(),handler.nativeWorkTargets());
+    }
 }
