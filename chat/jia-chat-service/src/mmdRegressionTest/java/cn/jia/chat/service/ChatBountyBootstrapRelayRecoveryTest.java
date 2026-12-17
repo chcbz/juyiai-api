@@ -197,6 +197,28 @@ class ChatBountyBootstrapRelayRecoveryTest {
         assertTrue(relay.isRunning());
     }
 
+    @Test void idleSkipsLockButCommittedHintClaimsImmediately() {
+        when(outbox.isRecoveryIdle()).thenReturn(true);
+        tick.run();
+        assertEquals(15_000L, delays.getLast());
+        verify(outbox, never()).claimNextAvailable(anyString(), anyLong());
+        relay.onWorkAvailable(new AgentTaskBountyBootstrapWakeup(now.get()));
+        assertEquals(0L, delays.getLast());
+        tick.run();
+        verify(outbox).claimNextAvailable(anyString(), anyLong());
+        assertEquals(5_000L, delays.getLast());
+    }
+
+    @Test void hintDuringIdleReadWinsAndReadFailureUsesBackoff() {
+        when(outbox.isRecoveryIdle()).thenThrow(new TransientDataAccessResourceException("restart"))
+                .thenAnswer(call -> {
+                    relay.onWorkAvailable(new AgentTaskBountyBootstrapWakeup(now.get() + 700));
+                    return true;
+                });
+        tick.run(); assertEquals(1_000L, delays.getLast());
+        now.addAndGet(1_000); tick.run(); assertEquals(700L, delays.getLast());
+    }
+
     @Test void emptyQueueSleepsAndCommittedHintWakesWithoutWaitingForRecovery() {
         tick.run();
         assertEquals(5_000L, delays.get(delays.size() - 1));

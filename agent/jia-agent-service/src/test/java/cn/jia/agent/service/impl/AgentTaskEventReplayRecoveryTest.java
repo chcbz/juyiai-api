@@ -23,10 +23,26 @@ class AgentTaskEventReplayRecoveryTest {
         recovery.onApplicationEvent(null);
         verify(schedules).register(new CronSchedule("client-a", AgentTaskEventReplayRecovery.HANDLER,
                 "node-a", "0/5 * * * * *", "UTC", CronSchedule.Misfire.COALESCE));
-        verifyNoInteractions(replay);
+        org.mockito.Mockito.when(replay.activeSubscriptionCount()).thenReturn(1);
         recovery.executeScheduled(null);
         verify(replay).scheduleRecovery();
         assertEquals(AgentTaskEventReplayRecovery.HANDLER, recovery.getName());
+    }
+
+    @Test void idleTickStopsFutureWorkAndNextDeliveryRearmsOnlyOnce() {
+        var replay = mock(AgentTaskEventReplayServiceImpl.class);
+        var schedules = mock(CronScheduleService.class);
+        var recovery = new AgentTaskEventReplayRecovery(replay, schedules,
+                new FixedTenantAdmissionPolicy("tenant-a", "client-a"), "node-a", "0/5 * * * * *");
+        recovery.onApplicationEvent(null);
+        var start = org.mockito.ArgumentCaptor.forClass(Runnable.class);
+        verify(replay).onDeliveryStart(start.capture());
+        recovery.executeScheduled(null);
+        recovery.executeScheduled(null);
+        verify(schedules).cancel("client-a", AgentTaskEventReplayRecovery.HANDLER, "node-a");
+        verify(replay, org.mockito.Mockito.never()).scheduleRecovery();
+        start.getValue().run(); start.getValue().run();
+        verify(schedules, org.mockito.Mockito.times(2)).register(org.mockito.Mockito.any());
     }
 
     @Test void unrestrictedClientRegistersTenantMaintenanceNotInventedClient() {

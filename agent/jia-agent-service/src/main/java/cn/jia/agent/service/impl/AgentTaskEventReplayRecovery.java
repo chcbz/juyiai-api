@@ -18,6 +18,7 @@ public final class AgentTaskEventReplayRecovery implements ScheduledJobHandler, 
     public static final String HANDLER = "agent.task-event-recovery";
     private final AgentTaskEventReplayServiceImpl replay;
     private final CronScheduleService schedules;
+    private boolean armed;
     private final CronSchedule definition;
 
     public AgentTaskEventReplayRecovery(AgentTaskEventReplayServiceImpl replay, CronScheduleService schedules,
@@ -31,6 +32,30 @@ public final class AgentTaskEventReplayRecovery implements ScheduledJobHandler, 
     }
 
     @Override public String getName() { return HANDLER; }
-    @Override public void onApplicationEvent(ApplicationReadyEvent event) { schedules.register(definition); }
-    @Override public void executeScheduled(ScheduledInvocation invocation) { replay.scheduleRecovery(); }
+    @Override public synchronized void onApplicationEvent(ApplicationReadyEvent event) {
+        // Validate cron and resume the prior cursor. First idle tick disarms it.
+        ensureArmed();
+        replay.onDeliveryStart(this::ensureArmed);
+    }
+
+    private synchronized void ensureArmed() {
+        if (armed) return;
+        schedules.register(definition);
+        armed = true;
+    }
+
+    @Override public void executeScheduled(ScheduledInvocation invocation) {
+        synchronized (this) {
+            // Permit acquisition precedes delivery. A concurrent start either keeps this
+            // cursor alive or registers it again after cancellation commits.
+            if (replay.activeSubscriptionCount() == 0) {
+                if (armed) {
+                    armed = false; // uncertain cancel must also allow re-registration
+                    schedules.cancel(definition.clientId(), HANDLER, definition.targetNode());
+                }
+                return;
+            }
+        }
+        replay.scheduleRecovery();
+    }
 }

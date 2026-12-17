@@ -69,6 +69,11 @@ public final class AgentTaskBountyBootstrapOutboxServiceImpl
     }
 
     @Override
+    public boolean isRecoveryIdle() {
+        return !outbox.hasUnfinished(processScope.businessTenantId(), processScope.clientId());
+    }
+
+    @Override
     public AgentTaskBountyBootstrapClaimDTO claimNextAvailable(String consumerId, long now) {
         long leaseUntil = leaseUntil(consumerId, now);
         return transaction.execute(ignored -> {

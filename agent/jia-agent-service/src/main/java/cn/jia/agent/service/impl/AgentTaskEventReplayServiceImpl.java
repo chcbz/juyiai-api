@@ -204,6 +204,12 @@ public class AgentTaskEventReplayServiceImpl
         }
     }
 
+    private volatile Runnable deliveryStart = () -> {};
+
+    void onDeliveryStart(Runnable callback) {
+        deliveryStart = Objects.requireNonNull(callback);
+    }
+
     void scheduleRecovery() {
         synchronized (lifecycleLock) {
             if (closed.get() || recoverySubscriptions.isEmpty()
@@ -615,6 +621,13 @@ public class AgentTaskEventReplayServiceImpl
         }
 
         private void runDelivery() {
+            // Rearm on a bounded delivery worker, not the subscriber thread or lifecycle lock.
+            if (!logicalStopped.get()) {
+                try { deliveryStart.run(); }
+                catch (RuntimeException unavailable) {
+                    terminalResync(ResyncReason.DURABLE_STATE_UNPROVABLE, terminalCurrentVersion(), true);
+                }
+            }
             while (!downstreamCancelled.get() && !sink.isCancelled()) {
                 if (serviceShutdownRequested.get()) {
                     clearSignalQueue();

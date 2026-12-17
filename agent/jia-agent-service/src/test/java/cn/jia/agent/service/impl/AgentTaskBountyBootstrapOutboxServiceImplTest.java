@@ -960,6 +960,7 @@ class AgentTaskBountyBootstrapOutboxServiceImplTest {
         }
         @Override public AgentTaskBountyBootstrapOutboxEntity findClaimableForUpdate(
                 String t, String c, String o, long now) { throw new AssertionError("read must not claim"); }
+        @Override public boolean hasUnfinished(String tenant, String client) { throw new UnsupportedOperationException(); }
         @Override public AgentTaskBountyBootstrapOutboxEntity findClaimableAvailableForUpdate(
                 String tenant, String client, long now) { throw new AssertionError("read must not discover"); }
         @Override public AgentTaskBountyBootstrapOutboxEntity findByBootstrapForUpdate(
@@ -1032,6 +1033,7 @@ class AgentTaskBountyBootstrapOutboxServiceImplTest {
                         || ("CLAIMED".equals(row.getStatus()) && row.getLeaseUntil()!=null
                             && row.getLeaseUntil()<=now))).findFirst().orElse(null);
         }
+        @Override public boolean hasUnfinished(String tenant, String client) { throw new UnsupportedOperationException(); }
         @Override public synchronized AgentTaskBountyBootstrapOutboxEntity findClaimableAvailableForUpdate(
                 String tenant, String client, long now) {
             for (AgentTaskBountyBootstrapOutboxEntity row : rows.values()) {

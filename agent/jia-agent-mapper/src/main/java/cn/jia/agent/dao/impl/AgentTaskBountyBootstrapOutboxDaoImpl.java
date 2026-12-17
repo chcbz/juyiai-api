@@ -36,6 +36,13 @@ public final class AgentTaskBountyBootstrapOutboxDaoImpl
     }
 
     @Override
+    public boolean hasUnfinished(String tenantId, String clientId) {
+        exact(tenantId, "tenantId", 50);
+        if (clientId != null) exact(clientId, "clientId", 50);
+        return mapper.hasUnfinished(tenantId, clientId);
+    }
+
+    @Override
     public AgentTaskBountyBootstrapOutboxEntity findClaimableAvailableForUpdate(String tenantId, String clientId, long now) {
         exact(tenantId, "tenantId", 50);
         if (clientId != null) exact(clientId, "clientId", 50);

@@ -63,6 +63,8 @@ public class ChatBountyBootstrapRelay implements SmartLifecycle, AutoCloseable, 
     private final AtomicBoolean polling = new AtomicBoolean();
     // Same discovery scale as the existing execution relay; only missed notifications wait for it.
     static final long RECOVERY_SCAN_MILLIS = 5_000L;
+    static final long IDLE_SCAN_MILLIS = 15_000L;
+    private boolean idleScan;
     private long scheduledAt = Long.MAX_VALUE;
     private long requestedAt = Long.MAX_VALUE;
     private volatile long lifecycleGeneration;
@@ -136,6 +138,7 @@ public class ChatBountyBootstrapRelay implements SmartLifecycle, AutoCloseable, 
 
     @Override public void executeScheduled(ScheduledInvocation invocation) {
         final long generation;
+        final boolean hinted;
         synchronized (this) {
             if (!running.get()) return;
             generation = lifecycleGeneration;
@@ -144,19 +147,20 @@ public class ChatBountyBootstrapRelay implements SmartLifecycle, AutoCloseable, 
                 arm(clock.getAsLong() + 500L, false);
                 return;
             }
-            if (requestedAt <= clock.getAsLong()) requestedAt = Long.MAX_VALUE;
+            hinted = requestedAt <= clock.getAsLong();
+            if (hinted) requestedAt = Long.MAX_VALUE;
         }
-        safePoll(generation);
+        safePoll(generation, hinted);
     }
 
     /** One persistent claim per poll, so a retry never spins on the same row in one loop. */
     void pollOnce() {
         if (!polling.compareAndSet(false, true)) return;
-        try { pollWhenReady(); }
+        try { pollWhenReady(false); }
         finally { polling.set(false); }
     }
 
-    private boolean pollWhenReady() {
+    private boolean pollWhenReady(boolean probeIdle) {
         Readiness readiness = contexts.bootstrapReadiness();
         if (readiness == Readiness.INITIALIZING) return false;
         if (readiness == Readiness.DISABLED) {
@@ -172,6 +176,13 @@ public class ChatBountyBootstrapRelay implements SmartLifecycle, AutoCloseable, 
         if (now < claimRetryNotBefore) return false;
         AgentTaskBountyBootstrapClaimDTO claim;
         try {
+            // Committed hints bypass this background probe. Concurrent hints still win in safePoll.
+            if (probeIdle && outbox.isRecoveryIdle()) {
+                idleScan = true;
+                claimRetryNotBefore = 0;
+                claimRetryDelay = CLAIM_RETRY_BASE_MILLIS;
+                return true;
+            }
             claim = outbox.claimNextAvailable(consumerId, now);
         } catch (RuntimeException failure) {
             // Only retry acquisition of a durable fenced intent. No Chat/Provider call has
@@ -262,12 +273,13 @@ public class ChatBountyBootstrapRelay implements SmartLifecycle, AutoCloseable, 
         }
     }
 
-    private void safePoll(long generation) {
+    private void safePoll(long generation, boolean hinted) {
         if (!running.get() || lifecycleGeneration != generation || !polling.compareAndSet(false, true)) return;
         try {
             if (!running.get() || lifecycleGeneration != generation) return;
             claimedWork = false;
-            if (pollWhenReady()) {
+            idleScan = false;
+            if (pollWhenReady(!hinted)) {
                 synchronized (this) {
                     if (lifecycleGeneration != generation) return;
                     previousFailure = null;
@@ -293,7 +305,7 @@ public class ChatBountyBootstrapRelay implements SmartLifecycle, AutoCloseable, 
                 polling.set(false);
                 if (running.get() && lifecycleGeneration == generation) {
                     long now = clock.getAsLong();
-                    long next = claimedWork ? now : now + RECOVERY_SCAN_MILLIS;
+                    long next = claimedWork ? now : now + (idleScan ? IDLE_SCAN_MILLIS : RECOVERY_SCAN_MILLIS);
                     if (contexts.bootstrapReadiness() == Readiness.INITIALIZING) next = now + 500L;
                     next = Math.min(next, requestedAt);
                     if (claimRetryNotBefore > now) next = claimRetryNotBefore;

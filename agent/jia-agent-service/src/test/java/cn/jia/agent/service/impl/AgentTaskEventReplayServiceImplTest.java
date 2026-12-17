@@ -122,6 +122,20 @@ class AgentTaskEventReplayServiceImplTest {
         assertEquals(0, broker.trackedLeaseCount());
     }
 
+    @Test void recoveryRegistrationOffSubscriberThreadAndFailureRequiresResync() {
+        var caller = Thread.currentThread();
+        var registration = new AtomicReference<Thread>();
+        service.onDeliveryStart(() -> {
+            registration.set(Thread.currentThread());
+            throw new IllegalStateException("scheduler unavailable");
+        });
+        StepVerifier.create(service.replay(SCOPE, 0L))
+                .expectNextMatches(signal -> signal instanceof ResyncRequired)
+                .expectComplete().verify(VERIFY_TIMEOUT);
+        assertTrue(registration.get() != null && registration.get() != caller);
+        awaitCleaned();
+    }
+
     @Test
     void emptyInitialHistoryStaysLiveAndAllDurableReadsRunOnlyOnReplayWorker() {
         store.setCurrent(0L);

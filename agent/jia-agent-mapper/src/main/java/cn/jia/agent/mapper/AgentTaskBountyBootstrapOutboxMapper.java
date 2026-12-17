@@ -52,7 +52,7 @@ public interface AgentTaskBountyBootstrapOutboxMapper
 
     // Only structurally valid persisted owner scopes are discoverable. Never trust client input.
     // MySQL 8 SKIP LOCKED keeps a busy owner's row from stalling another owner.
-    @Select("SELECT " + COLUMNS + " FROM agent_task_bounty_bootstrap_outbox" + """
+    String DISCOVERY_SCOPE = """
              WHERE tenant_id=#{tenantId}
                AND CAST(tenant_id AS BINARY)=CAST(#{tenantId} AS BINARY)
                AND OCTET_LENGTH(tenant_id)=OCTET_LENGTH(#{tenantId})
@@ -64,6 +64,14 @@ public interface AgentTaskBountyBootstrapOutboxMapper
                AND owner_jiacn=TRIM(owner_jiacn)
                AND NOT REGEXP_LIKE(client_id, '[[:cntrl:]]')
                AND NOT REGEXP_LIKE(owner_jiacn, '[[:cntrl:]]')
+            """;
+
+    // Include deferred retries and active leases. No locking or payload reads.
+    @Select("SELECT EXISTS(SELECT 1 FROM agent_task_bounty_bootstrap_outbox " + DISCOVERY_SCOPE
+            + " AND status IN ('PENDING','RETRY','CLAIMED'))")
+    boolean hasUnfinished(@Param("tenantId") String tenantId, @Param("clientId") String clientId);
+
+    @Select("SELECT " + COLUMNS + " FROM agent_task_bounty_bootstrap_outbox " + DISCOVERY_SCOPE + """
                AND ((status IN ('PENDING','RETRY')
                      AND (next_retry_at IS NULL OR next_retry_at<=#{now}))
                     OR (status='CLAIMED' AND lease_until IS NOT NULL AND lease_until<=#{now}))

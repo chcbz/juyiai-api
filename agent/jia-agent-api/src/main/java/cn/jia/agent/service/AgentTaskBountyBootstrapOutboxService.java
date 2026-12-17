@@ -12,6 +12,9 @@ public interface AgentTaskBountyBootstrapOutboxService {
     AgentTaskBountyBootstrapClaimDTO claimNext(AgentTaskExecutionGrantService.Scope scope,
             String consumerId, long now);
 
+    /** Process-scoped background discovery hint only. */
+    boolean isRecoveryIdle();
+
     /** Internal worker only: scope comes exclusively from a locked, persisted intent.
      * No client-supplied scope, HTTP endpoint, Agent command, or delivery assertion.
      */

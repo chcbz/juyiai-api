@@ -9,6 +9,8 @@ public interface AgentTaskBountyBootstrapOutboxDao {
     AgentTaskBountyBootstrapOutboxEntity findClaimableForUpdate(String tenantId, String clientId,
             String ownerJiacn, long now);
 
+    boolean hasUnfinished(String tenantId, String clientId);
+
     AgentTaskBountyBootstrapOutboxEntity findClaimableAvailableForUpdate(
             String tenantId, String clientId, long now);
 

@@ -118,6 +118,22 @@ class TaskBootstrapTenantIsolationMySqlTest extends SkillManagementMySqlFixture 
                 "a".repeat(64),"preserved-operation","[]",1000);
     }
 
+    @Test void idleProbeIncludesRetriesAndLeasesButNotOtherScopesOrTerminalRows() throws Exception {
+        var gray = service("1", "client");
+        seed("0", "client", "production", "action");
+        seed("1", "other-client", "other", "action");
+        assertTrue(gray.isRecoveryIdle());
+        assertFalse(service("0", null).isRecoveryIdle());
+        seed("1", "client", "gray", "action");
+        assertFalse(gray.isRecoveryIdle());
+        jdbc.update("UPDATE agent_task_bounty_bootstrap_outbox SET status='RETRY', next_retry_at=5000 WHERE bootstrap_id='gray'");
+        assertFalse(gray.isRecoveryIdle());
+        var claim = gray.claimNextAvailable("worker", 5000);
+        assertFalse(gray.isRecoveryIdle());
+        gray.reconcile(scope("1", "client"), admitted(claim), 5001);
+        assertTrue(gray.isRecoveryIdle());
+    }
+
     @Test void processDiscoveryDoesNotClaimOrQuarantineAnotherTenantOrClient() throws Exception {
         seed("1", "client", "gray", "same-action"); // First in claim order, must not consume production capacity.
         seed("1", "other-client", "other", "same-action");
