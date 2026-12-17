@@ -247,7 +247,7 @@ class AgentWebSocketHandlerTest extends BaseMockTest {
         when(agentServiceProvider.getIfAvailable()).thenReturn(agentService);
         AgentRuntimeDTO updated = new AgentRuntimeDTO();
         updated.setAgentId("agent-001"); updated.setStatus("busy");
-        when(agentService.updateStatus(any(String.class), any(AgentStatusDTO.class))).thenReturn(updated);
+        when(agentService.updatePresence(any(String.class), any(AgentStatusDTO.class))).thenReturn(updated);
         AgentWebSocketHandler handler = UnifiedRuntimeTestSupport.authorize(new AgentWebSocketHandler(
                 chatClient, agentServiceProvider, chatMessageDao, chatConversationEventBroker));
         UnifiedRuntimeTestSupport.deliver(handler, session, new TextMessage("""
@@ -255,7 +255,7 @@ class AgentWebSocketHandlerTest extends BaseMockTest {
                  "status":"busy","currentTaskId":"task-1","currentTaskTitle":"工作中","errorMessage":""}
                 """));
         ArgumentCaptor<AgentStatusDTO> captor = ArgumentCaptor.forClass(AgentStatusDTO.class);
-        verify(agentService).updateStatus(org.mockito.Mockito.eq("agent-001"), captor.capture());
+        verify(agentService).updatePresence(org.mockito.Mockito.eq("agent-001"), captor.capture());
         assertEquals("busy", captor.getValue().getStatus());
         assertEquals("task-1", captor.getValue().getCurrentTaskId());
         assertEquals(java.util.Set.of("status", "currentTaskId", "currentTaskTitle", "errorMessage"),
@@ -343,7 +343,7 @@ class AgentWebSocketHandlerTest extends BaseMockTest {
     void returnsAgentErrorCodeForControlMessageFailures() throws Exception {
         stubAgentSession("session-001", "agent-001");
         when(agentServiceProvider.getIfAvailable()).thenReturn(agentService);
-        when(agentService.updateStatus(any(String.class), any(AgentStatusDTO.class)))
+        when(agentService.updatePresence(any(String.class), any(AgentStatusDTO.class)))
                 .thenThrow(new TestAgentException(AgentErrorConstants.AGENT_OFFLINE, "Agent is offline"));
 
         AgentWebSocketHandler handler = UnifiedRuntimeTestSupport.authorize(new AgentWebSocketHandler(chatClient, agentServiceProvider,

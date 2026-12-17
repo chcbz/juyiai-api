@@ -137,7 +137,7 @@ class AgentWebSocketUnifiedReadinessTest {
         var f = new Fixture(); var a = f.session("a", "agent-a"); var b = f.session("b", "agent-b");
         f.register(a, true, true); f.register(b, true, true);
         var runtime = new AgentRuntimeDTO(); runtime.setAgentId("agent-a"); runtime.setStatus("online");
-        when(f.service.updateStatus(eq("agent-a"), any())).thenReturn(runtime);
+        when(f.service.updatePresence(eq("agent-a"), any())).thenReturn(runtime);
         UnifiedRuntimeTestSupport.deliver(f.handler, a, new TextMessage("{\"schemaVersion\":1,\"messageType\":\"agent.presence\",\"messageId\":\"health\","
                 + "\"agentId\":\"agent-a\",\"runtimeInstanceId\":\"boot\",\"status\":\"online\",\"durableStateHealthy\":false}"));
         assertFalse(f.handler.isExactAgentConnected("0", "client", "agent-a"));
@@ -147,14 +147,14 @@ class AgentWebSocketUnifiedReadinessTest {
         var f = new Fixture(); var old = f.session("old", "agent-a"); var current = f.session("new", "agent-a");
         f.register(old, true, true); f.register(current, true, true); f.current.remove("old");
         var runtime = new AgentRuntimeDTO(); runtime.setAgentId("agent-a"); runtime.setStatus("online");
-        when(f.service.updateStatus(eq("agent-a"), any())).thenReturn(runtime);
+        when(f.service.updatePresence(eq("agent-a"), any())).thenReturn(runtime);
         var presence = new TextMessage("{\"type\":\"agent.presence\",\"agentId\":\"agent-a\","
                 + "\"runtimeInstanceId\":\"boot\",\"status\":\"online\"}");
 
         UnifiedRuntimeTestSupport.deliver(f.handler, old, presence);
-        verify(f.service, never()).updateStatus(any(), any());
+        verify(f.service, never()).updatePresence(any(), any());
         UnifiedRuntimeTestSupport.deliver(f.handler, current, presence);
-        verify(f.service).updateStatus(eq("agent-a"), any());
+        verify(f.service).updatePresence(eq("agent-a"), any());
         assertTrue(f.handler.isExactAgentConnected("0", "client", "agent-a"));
     }
     @Test void queueHealthLossDoesNotReenableRetiredTaskReport() throws Exception {
@@ -182,7 +182,7 @@ class AgentWebSocketUnifiedReadinessTest {
                 + "\"runtimeInstanceId\":\"boot\",\"status\":\"online\"}"));
 
         verify(f.auth).withFence(eq(proof), eq(false), any());
-        verify(f.service, never()).updateStatus(any(), any());
+        verify(f.service, never()).updatePresence(any(), any());
         ArgumentCaptor<TextMessage> rejected = ArgumentCaptor.forClass(TextMessage.class);
         verify(a, atLeastOnce()).sendMessage(rejected.capture());
         assertTrue(rejected.getAllValues().stream().map(TextMessage::getPayload)
@@ -191,11 +191,11 @@ class AgentWebSocketUnifiedReadinessTest {
         // The targeted stale generation must not disable a current sibling's callbacks.
         var b = f.session("b", "agent-b"); f.register(b, true, true);
         var runtime = new AgentRuntimeDTO(); runtime.setAgentId("agent-b"); runtime.setStatus("online");
-        when(f.service.updateStatus(eq("agent-b"), any())).thenReturn(runtime);
+        when(f.service.updatePresence(eq("agent-b"), any())).thenReturn(runtime);
         UnifiedRuntimeTestSupport.deliver(f.handler, b, new TextMessage("{\"type\":\"agent.presence\",\"agentId\":\"agent-b\","
                 + "\"runtimeInstanceId\":\"boot\",\"status\":\"online\"}"));
-        verify(f.service).updateStatus(eq("agent-b"), any());
-        verify(f.service, never()).updateStatus(eq("agent-a"), any());
+        verify(f.service).updatePresence(eq("agent-b"), any());
+        verify(f.service, never()).updatePresence(eq("agent-a"), any());
         assertTrue(f.handler.isExactAgentConnected("0", "client", "agent-b"));
     }
     @Test void cancellationMustKeepOriginalConversationAndRetainHandleUntilExactMatch() throws Exception {

@@ -813,6 +813,16 @@ public class AgentServiceImpl implements AgentService, cn.jia.agent.service.reco
     @Override
     @Transactional(rollbackFor = Exception.class)
     public AgentRuntimeDTO updateStatus(String agentId, AgentStatusDTO request) {
+        return applyStatus(agentId, request, false);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public AgentRuntimeDTO updatePresence(String agentId, AgentStatusDTO request) {
+        return applyStatus(agentId, request, true);
+    }
+
+    private AgentRuntimeDTO applyStatus(String agentId, AgentStatusDTO request, boolean presenceOnly) {
         String tenantId = resolveCurrentTenantId();
         String clientId = resolveCurrentClientId();
         String jiacn = resolveCurrentJiacn();
@@ -830,8 +840,9 @@ public class AgentServiceImpl implements AgentService, cn.jia.agent.service.reco
         entity.setCurrentTaskTitle(request.getCurrentTaskTitle());
         entity.setErrorMessage(request.getErrorMessage());
         var report = request.getModelReport();
+        // Read once for both report validation and the runtime ACK; never cache across heartbeats.
+        var target = presenceOnly || report != null ? configuredModel(tenantId, clientId, entity.getPersonaCode()) : null;
         if (report != null && entity.getRuntimeInstallationId() != null && entity.getRuntimeSessionGeneration() != null) {
-            var target = configuredModel(tenantId, clientId, entity.getPersonaCode());
             if (target != null && "ACTIVE".equals(target.status()) && "WEN".equals(target.currency())
                     && target.modelId().equals(report.model()) && Long.toString(target.revision()).equals(report.revision())
                     && java.util.Set.of("VALIDATING","PREPARED","REGISTERING","APPLIED","FAILED").contains(report.status())
@@ -845,7 +856,8 @@ public class AgentServiceImpl implements AgentService, cn.jia.agent.service.reco
         entity.setLastSeenAt(System.currentTimeMillis());
         require(agentRuntimeDao.updateById(entity) == 1, "Agent runtime update failed");
         if (!Objects.equals(previousStatus, entity.getStatus())) observeSkillLifecycle(entity);
-        AgentRuntimeDTO dto = toRuntimeDTO(entity);
+        AgentRuntimeDTO dto = presenceOnly ? AgentRuntimeDTO.presence(entity) : toRuntimeDTO(entity);
+        if (presenceOnly) applyConfiguredModel(dto, target);
         publishAgentSnapshotAfterCommit("agent-presence", tenantId, clientId, jiacn,
                 entity.getAgentId(), requireBindingId(entity), capabilityChanged);
         return dto;
@@ -3096,7 +3108,7 @@ public class AgentServiceImpl implements AgentService, cn.jia.agent.service.reco
                     // A heartbeat still updates live presence, but the status event consumes no
                     // task statistics. Only a roster change needs a fresh capability projection.
                     publisher.publishAgentStatus(clientId, ownerJiacn,
-                            toRuntimeDTO(current, clientId, ownerJiacn, false));
+                            AgentRuntimeDTO.presence(current));
                     if (publishCapabilities) {
                         publisher.publishCapabilityIndex(clientId, ownerJiacn,
                                 listCapabilities(tenantId, clientId, ownerJiacn));

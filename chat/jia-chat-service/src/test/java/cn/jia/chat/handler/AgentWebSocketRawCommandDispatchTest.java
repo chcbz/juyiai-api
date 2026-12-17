@@ -145,7 +145,7 @@ class AgentWebSocketRawCommandDispatchTest extends BaseMockTest {
         AgentRuntimeDTO presence = new AgentRuntimeDTO();
         presence.setAgentId("agent-1");
         presence.setStatus("online");
-        when(agentService.updateStatus(any(), any())).thenReturn(presence);
+        when(agentService.updatePresence(any(), any())).thenReturn(presence);
         AgentWebSocketHandler handler = handler();
         handler.afterConnectionEstablished(session);
         UnifiedRuntimeTestSupport.deliver(handler, session, new TextMessage("""
@@ -181,7 +181,7 @@ class AgentWebSocketRawCommandDispatchTest extends BaseMockTest {
         AgentRuntimeDTO presence = new AgentRuntimeDTO();
         presence.setAgentId("agent-1");
         presence.setStatus("online");
-        when(agentService.updateStatus(any(), any())).thenReturn(presence);
+        when(agentService.updatePresence(any(), any())).thenReturn(presence);
         when(agentService.listTaskWritableMemberAgentIds("tenant-a", "client-a", "task-1"))
                 .thenReturn(List.of("agent-1"));
         AgentWebSocketHandler handler = handler();

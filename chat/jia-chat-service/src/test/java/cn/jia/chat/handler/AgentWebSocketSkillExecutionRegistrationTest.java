@@ -242,7 +242,7 @@ class AgentWebSocketSkillExecutionRegistrationTest {
     @Test void presenceCannotReplaceDirectoryOrGrantReadiness() throws Exception {
         var f = fixture(); register(f, SkillExecutionFixtures.catalog());
         var runtime = new cn.jia.agent.entity.AgentRuntimeDTO(); runtime.setAgentId(AGENT); runtime.setStatus("online");
-        when(f.service.updateStatus(eq(AGENT), any())).thenReturn(runtime);
+        when(f.service.updatePresence(eq(AGENT), any())).thenReturn(runtime);
         String wire = wire(f, Map.of("forged", true)).replace("agent.register", "agent.presence");
         var root=json.readTree(wire); ((tools.jackson.databind.node.ObjectNode)root.get("data")).put("status","online"); wire=json.writeValueAsString(root);
         f.handler.handleTextMessage(f.session, new TextMessage(wire));

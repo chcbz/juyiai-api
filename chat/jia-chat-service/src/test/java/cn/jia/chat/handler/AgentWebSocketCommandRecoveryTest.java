@@ -87,7 +87,7 @@ class AgentWebSocketCommandRecoveryTest extends BaseMockTest {
         AgentRuntimeDTO presence = new AgentRuntimeDTO();
         presence.setAgentId("agent-a");
         presence.setStatus(AgentConstants.STATUS_ONLINE);
-        when(agentService.updateStatus(any(), any())).thenReturn(presence);
+        when(agentService.updatePresence(any(), any())).thenReturn(presence);
         UnifiedRuntimeTestSupport.deliver(handler, session, new TextMessage("""
                 {"schemaVersion":1,"messageType":"agent.presence","messageId":"presence-1",
                  "agentId":"agent-a","sourceAgentId":"agent-a","runtimeInstanceId":"runtime-a",
@@ -135,7 +135,7 @@ class AgentWebSocketCommandRecoveryTest extends BaseMockTest {
         AgentRuntimeDTO presence = new AgentRuntimeDTO();
         presence.setAgentId("agent-a");
         presence.setStatus(AgentConstants.STATUS_ONLINE);
-        when(agentService.updateStatus(any(), any())).thenReturn(presence);
+        when(agentService.updatePresence(any(), any())).thenReturn(presence);
 
         UnifiedRuntimeTestSupport.deliver(handler, session, new TextMessage("""
                 {"schemaVersion":1,"messageType":"agent.presence","messageId":"presence-only",

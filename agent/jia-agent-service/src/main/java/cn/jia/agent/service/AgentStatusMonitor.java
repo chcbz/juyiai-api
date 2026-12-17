@@ -106,23 +106,9 @@ public class AgentStatusMonitor {
                         return;
                     }
                     publisher.publishAgentStatus(
-                            transition.clientId(), transition.ownerJiacn(), toRuntimeDTO(current));
+                            transition.clientId(), transition.ownerJiacn(), AgentRuntimeDTO.presence(current));
                 });
     }
 
-    private AgentRuntimeDTO toRuntimeDTO(AgentRuntimeEntity entity) {
-        AgentRuntimeDTO dto = new AgentRuntimeDTO();
-        dto.setAgentId(entity.getAgentId());
-        dto.setName(entity.getName());
-        dto.setAvatar(entity.getAvatar());
-        dto.setPersonaName(entity.getPersonaName());
-        dto.setStatus(entity.getStatus());
-        dto.setCurrentTaskId(entity.getCurrentTaskId());
-        dto.setCurrentTaskTitle(entity.getCurrentTaskTitle());
-        dto.setEndpoint(entity.getEndpoint());
-        dto.setLastSeenAt(entity.getLastSeenAt());
-        dto.setErrorMessage(entity.getErrorMessage());
-        return dto;
-    }
 
 }

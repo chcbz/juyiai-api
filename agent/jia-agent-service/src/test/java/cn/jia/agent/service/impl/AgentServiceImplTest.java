@@ -464,8 +464,12 @@ class AgentServiceImplTest extends BaseMockTest {
 
         assertEquals("agent-owned", result.getAgentId());
         assertEquals(AgentConstants.STATUS_ONLINE, result.getStatus());
-        // Admission, status projection and capability projection use the scoped catalog.
-        verify(agentPersonaDao, times(3)).findCatalogPersona("1", "client-a", "wuyong");
+        // Admission and capability projection use the catalog; status uses the revalidated runtime.
+        verify(agentPersonaDao, times(2)).findCatalogPersona("1", "client-a", "wuyong");
+        var event = ArgumentCaptor.forClass(AgentRuntimeDTO.class);
+        verify(eventPublisher).publishAgentStatus(eq("client-a"), eq("owner-a"), event.capture());
+        assertEquals("agent-owned", event.getValue().getAgentId());
+        assertEquals(AgentConstants.STATUS_ONLINE, event.getValue().getStatus());
         verify(eventPublisher).publishCapabilityIndex(eq("client-a"), eq("owner-a"), any());
         verifyNoInteractions(agentTaskMetaDao);
     }
@@ -903,6 +907,34 @@ class AgentServiceImplTest extends BaseMockTest {
         clear.setStatus(AgentConstants.STATUS_ONLINE);
         assertEquals(List.of("old-skill"), agentService.updateStatus("agent-001", clear).getAbilities());
         assertEquals("[\"old-skill\"]", existing.getAbilities());
+    }
+
+    @Test
+    void websocketPresenceUsesOneLiveModelReadAndNoProfileOrTaskHistory() {
+        var existing = ownedAgent("agent-001", "吴用", AgentConstants.STATUS_ONLINE, "[]");
+        claim(existing);
+        existing.setExecutionModel("model-a");
+        when(agentRuntimeDao.findByAgentId("agent-001")).thenReturn(existing);
+        when(eventPublisherProvider.getIfAvailable()).thenReturn(eventPublisher);
+        var models = mock(cn.jia.agent.mapper.hosting.PersonaModelHostingStore.class);
+        agentService.setHostingModelConfiguration(models);
+        when(models.find("0", "fixture-client_id-1", "wuyong")).thenReturn(
+                new cn.jia.agent.mapper.hosting.PersonaModelHostingStore.Tariff(
+                        "wuyong", "model-a", "plan", 1, 2, 3600, "WEN", "ACTIVE", 7));
+        var request = new AgentStatusDTO();
+        request.setStatus(AgentConstants.STATUS_ONLINE);
+        request.setModelReport(new AgentStatusDTO.ModelReport("model-a", "7", "APPLIED"));
+        var ack = agentService.updatePresence("agent-001", request);
+        assertEquals("wuyong", ack.getPersonaCode());
+        assertEquals("model-a", ack.getConfiguredModel());
+        assertEquals("7", ack.getConfiguredModelRevision());
+        assertEquals("APPLIED", existing.getModelSyncStatus());
+        assertNull(ack.getStats());
+        verify(models).find("0", "fixture-client_id-1", "wuyong");
+        verify(agentPersonaDao, never()).findCatalogPersona(any(), any(), any());
+        verify(agentTaskMetaDao, never()).findByAgentInOwnerScope(any(), any(), any(), any(), anyInt());
+        verify(eventPublisher).publishAgentStatus(eq("fixture-client_id-1"), eq("jiacn"), any());
+        verify(eventPublisher, never()).publishCapabilityIndex(any(), any(), any());
     }
 
     @Test

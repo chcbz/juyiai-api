@@ -49,4 +49,21 @@ public class AgentRuntimeDTO implements Serializable {
     private Long lastSeenAt;
     private String errorMessage;
     private AgentStatsDTO stats;
+
+    /** Live status only, without loading catalog, capabilities or historical task stats. */
+    public static AgentRuntimeDTO presence(AgentRuntimeEntity entity) {
+        AgentRuntimeDTO dto = new AgentRuntimeDTO();
+        dto.setAgentId(entity.getAgentId());
+        dto.setName(entity.getName());
+        dto.setAvatar(entity.getAvatar());
+        dto.setPersonaCode(entity.getPersonaCode());
+        dto.setPersonaName(entity.getPersonaName());
+        dto.setStatus(entity.getStatus());
+        dto.setCurrentTaskId(entity.getCurrentTaskId());
+        dto.setCurrentTaskTitle(entity.getCurrentTaskTitle());
+        dto.setEndpoint(entity.getEndpoint());
+        dto.setLastSeenAt(entity.getLastSeenAt());
+        dto.setErrorMessage(entity.getErrorMessage());
+        return dto;
+    }
 }

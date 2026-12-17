@@ -1158,7 +1158,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
             if (payload.containsKey("durableStateHealthy") && !(payload.get("durableStateHealthy") instanceof Boolean)) {
                 throw new IllegalArgumentException("Invalid durable-state health declaration");
             }
-            AgentRuntimeDTO agent = withSessionContext(session, () -> withSessionMutationFence(session, () -> agentService.updateStatus(agentId, request)));
+            AgentRuntimeDTO agent = withSessionContext(session, () -> withSessionMutationFence(session, () -> agentService.updatePresence(agentId, request)));
             if (payload.containsKey("durableStateHealthy")) {
                 sessionDurableStateHealthy.put(session.getId(), Boolean.TRUE.equals(payload.get("durableStateHealthy")));
             }

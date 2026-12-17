@@ -65,6 +65,9 @@ public interface AgentService {
 
     AgentRuntimeDTO updateStatus(String agentId, AgentStatusDTO request);
 
+    /** Registered runtime ACK: live status and configured model only. */
+    AgentRuntimeDTO updatePresence(String agentId, AgentStatusDTO request);
+
     AgentRuntimeDTO updateAbilities(String agentId, AgentAbilitiesUpdateDTO request);
 
     List<AgentTaskDTO> getAgentTasks(String agentId);

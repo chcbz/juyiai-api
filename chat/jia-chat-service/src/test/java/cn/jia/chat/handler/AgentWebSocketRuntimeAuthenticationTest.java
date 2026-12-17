@@ -138,7 +138,7 @@ class AgentWebSocketRuntimeAuthenticationTest {
     @Test void confirmedOfflinePresenceRevokesWithoutWaitingForSocketClose() throws Exception {
         Fixture f = new Fixture(false);
         var runtime = new cn.jia.agent.entity.AgentRuntimeDTO(); runtime.setAgentId(AGENT); runtime.setStatus("offline");
-        when(f.service.updateStatus(eq(AGENT), any())).thenReturn(runtime);
+        when(f.service.updatePresence(eq(AGENT), any())).thenReturn(runtime);
         UnifiedRuntimeTestSupport.deliver(f.handler, f.session, new TextMessage("{\"schemaVersion\":1,\"messageType\":\"agent.presence\","
                 + "\"messageId\":\"offline-a\",\"agentId\":\"" + AGENT
                 + "\",\"runtimeInstanceId\":\"runtime-a\",\"status\":\"offline\"}"));
