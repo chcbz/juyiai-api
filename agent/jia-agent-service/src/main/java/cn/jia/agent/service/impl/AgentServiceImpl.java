@@ -443,7 +443,7 @@ public class AgentServiceImpl implements AgentService, cn.jia.agent.service.reco
         }
         capabilityChanged(entity);
         publishAgentSnapshotAfterCommit("agent-register", tenantId, clientId, jiacn,
-                entity.getAgentId(), requireBindingId(entity));
+                entity.getAgentId(), requireBindingId(entity), true);
         return new AgentRegisterResultDTO(entity.getAgentId(), null, entity.getStatus());
     }
 
@@ -822,6 +822,9 @@ public class AgentServiceImpl implements AgentService, cn.jia.agent.service.reco
             validateAgentStatus(request.getStatus());
             entity.setStatus(request.getStatus());
         }
+        boolean capabilityChanged = !Objects.equals(previousStatus, entity.getStatus())
+                || !Objects.equals(entity.getCurrentTaskId(), request.getCurrentTaskId())
+                || !Objects.equals(entity.getCurrentTaskTitle(), request.getCurrentTaskTitle());
         entity.setCurrentTaskId(request.getCurrentTaskId());
         entity.setCurrentTaskTitle(request.getCurrentTaskTitle());
         entity.setErrorMessage(request.getErrorMessage());
@@ -843,7 +846,7 @@ public class AgentServiceImpl implements AgentService, cn.jia.agent.service.reco
         if (!Objects.equals(previousStatus, entity.getStatus())) observeSkillLifecycle(entity);
         AgentRuntimeDTO dto = toRuntimeDTO(entity);
         publishAgentSnapshotAfterCommit("agent-presence", tenantId, clientId, jiacn,
-                entity.getAgentId(), requireBindingId(entity));
+                entity.getAgentId(), requireBindingId(entity), capabilityChanged);
         return dto;
     }
 
@@ -868,7 +871,7 @@ public class AgentServiceImpl implements AgentService, cn.jia.agent.service.reco
         observeSkillLifecycle(entity);
         capabilityChanged(entity);
         publishAgentSnapshotAfterCommit("agent-abilities", tenantId, clientId, jiacn,
-                entity.getAgentId(), requireBindingId(entity));
+                entity.getAgentId(), requireBindingId(entity), true);
         return toRuntimeDTO(entity);
     }
 
@@ -3077,7 +3080,7 @@ public class AgentServiceImpl implements AgentService, cn.jia.agent.service.reco
 
     private void publishAgentSnapshotAfterCommit(
             String operation, String tenantId, String clientId, String ownerJiacn,
-            String agentId, long bindingId) {
+            String agentId, long bindingId, boolean publishCapabilities) {
         publishOptionalAfterCommit(operation, () ->
                 scopePublicationCoordinator.execute(clientId, ownerJiacn, () -> {
                     AgentOwnerScope scope =
@@ -3087,19 +3090,17 @@ public class AgentServiceImpl implements AgentService, cn.jia.agent.service.reco
                     if (current == null) {
                         return;
                     }
-                    publishAgentSnapshots(clientId, ownerJiacn,
-                            List.of(toRuntimeDTO(current, clientId, ownerJiacn)),
-                            listCapabilities(tenantId, clientId, ownerJiacn));
+                    AgentEventPublisher publisher = eventPublisherProvider.getIfAvailable();
+                    if (publisher == null) return;
+                    // A heartbeat still updates live presence, but the status event consumes no
+                    // task statistics. Only a roster change needs a fresh capability projection.
+                    publisher.publishAgentStatus(clientId, ownerJiacn,
+                            toRuntimeDTO(current, clientId, ownerJiacn, false));
+                    if (publishCapabilities) {
+                        publisher.publishCapabilityIndex(clientId, ownerJiacn,
+                                listCapabilities(tenantId, clientId, ownerJiacn));
+                    }
                 }));
-    }
-
-    private void publishAgentSnapshots(
-            String clientId, String ownerJiacn, List<AgentRuntimeDTO> agents,
-            List<AgentCapabilityDTO> capabilities) {
-        Optional.ofNullable(eventPublisherProvider.getIfAvailable()).ifPresent(publisher -> {
-            agents.forEach(agent -> publisher.publishAgentStatus(clientId, ownerJiacn, agent));
-            publisher.publishCapabilityIndex(clientId, ownerJiacn, capabilities);
-        });
     }
 
     private void publishTaskEvent(String eventType, AgentTaskDTO task) {

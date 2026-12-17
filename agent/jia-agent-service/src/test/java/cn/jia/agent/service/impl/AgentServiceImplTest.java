@@ -904,9 +904,46 @@ class AgentServiceImplTest extends BaseMockTest {
     }
 
     @Test
+    void unchangedHeartbeatStillPublishesStatusWithoutRebuildingRoster() {
+        AgentRuntimeEntity existing = ownedAgent(
+                "agent-001", "吴用", AgentConstants.STATUS_ONLINE, "[]");
+        when(agentRuntimeDao.findByAgentId("agent-001")).thenReturn(existing);
+        when(eventPublisherProvider.getIfAvailable()).thenReturn(eventPublisher);
+        AgentStatusDTO status = new AgentStatusDTO();
+        status.setStatus(AgentConstants.STATUS_ONLINE);
+        status.setErrorMessage("diagnostic");
+        assertNotNull(agentService.updateStatus("agent-001", status).getStats());
+        verify(agentRuntimeDao).updateById(existing);
+        verify(agentRuntimeDao, never()).findRosterByOwner(any(), any(), any(), any(), any());
+        verify(eventPublisher, never()).publishCapabilityIndex(any(), any(), any());
+        var sent = ArgumentCaptor.forClass(AgentRuntimeDTO.class);
+        verify(eventPublisher).publishAgentStatus(eq("fixture-client_id-1"), eq("jiacn"), sent.capture());
+        assertEquals("diagnostic", sent.getValue().getErrorMessage());
+        assertEquals(existing.getLastSeenAt(), sent.getValue().getLastSeenAt());
+        assertNull(sent.getValue().getStats());
+    }
+
+    @Test
+    void taskAssignmentRenameAndClearRefreshRosterEvenWhenOnline() {
+        AgentRuntimeEntity existing = ownedAgent(
+                "agent-001", "吴用", AgentConstants.STATUS_ONLINE, "[]");
+        when(agentRuntimeDao.findByAgentId("agent-001")).thenReturn(existing);
+        when(eventPublisherProvider.getIfAvailable()).thenReturn(eventPublisher);
+        AgentStatusDTO status = new AgentStatusDTO();
+        status.setCurrentTaskId("task-a");
+        agentService.updateStatus("agent-001", status);
+        status.setCurrentTaskTitle("renamed");
+        agentService.updateStatus("agent-001", status);
+        agentService.updateStatus("agent-001", status);
+        agentService.updateStatus("agent-001", new AgentStatusDTO());
+        verify(eventPublisher, times(3)).publishCapabilityIndex(any(), any(), any());
+        verify(eventPublisher, times(4)).publishAgentStatus(any(), any(), any());
+    }
+
+    @Test
     void presenceStatusAndCapabilitiesPublishOnlyAfterCommit() {
         AgentRuntimeEntity existing = ownedAgent(
-                "agent-001", "吴用", AgentConstants.STATUS_ONLINE, "[\"planning\"]");
+                "agent-001", "吴用", AgentConstants.STATUS_OFFLINE, "[\"planning\"]");
         when(agentRuntimeDao.findByAgentId("agent-001")).thenReturn(existing);
         when(eventPublisherProvider.getIfAvailable()).thenReturn(eventPublisher);
         AgentStatusDTO status = new AgentStatusDTO();
