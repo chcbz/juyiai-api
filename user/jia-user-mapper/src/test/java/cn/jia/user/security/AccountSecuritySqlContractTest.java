@@ -21,6 +21,7 @@ class AccountSecuritySqlContractTest {
     @Test
     void mapperCarriesExactLookupAndSingleStatementBoundedCas() throws IOException {
         String mapper = resource("/cn/jia/user/mapper/InfoMapper.xml");
+        assertTrue(mapper.contains("WHERE jiacn = #{jiacn,jdbcType=VARCHAR}"));
         assertTrue(mapper.contains("OCTET_LENGTH(jiacn) = OCTET_LENGTH(#{jiacn,jdbcType=VARCHAR})"));
         assertTrue(mapper.contains("CAST(jiacn AS BINARY(128)) = CAST(#{jiacn,jdbcType=VARCHAR} AS BINARY(128))"));
         assertTrue(mapper.contains("SET auth_epoch = auth_epoch + 1"));

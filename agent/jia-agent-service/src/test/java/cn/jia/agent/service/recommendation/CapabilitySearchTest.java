@@ -49,11 +49,47 @@ class CapabilitySearchTest {
         org.mockito.Mockito.when(encoder.encode("写作")).thenThrow(new TaskFeatureEncoder.Unavailable());
         assertThrows(TaskFeatureEncoder.Unavailable.class,()->repair.executeScheduled(invocation));
         var order=org.mockito.Mockito.inOrder(writer,encoder);for(var d:docs)order.verify(writer).publishText(d.doc());order.verify(encoder).encode("写作");
-        org.mockito.Mockito.when(writer.encoded(org.mockito.ArgumentMatchers.any())).thenReturn(true);
+        org.mockito.Mockito.when(writer.encodedIds(org.mockito.ArgumentMatchers.anyList()))
+                .thenReturn(Set.of(docs.get(0).doc().id(),docs.get(1).doc().id()));
         org.mockito.Mockito.clearInvocations(writer,encoder);repair.executeScheduled(invocation);
         org.mockito.Mockito.verify(encoder,org.mockito.Mockito.never()).encode(org.mockito.ArgumentMatchers.anyString());
         org.mockito.Mockito.verify(writer,org.mockito.Mockito.never()).publishText(org.mockito.ArgumentMatchers.any());
         assertThrows(IllegalArgumentException.class,()->repair.executeScheduled(new cn.jia.task.scheduling.ScheduledInvocation("foreign",key,1)));
+    }
+    @Test void bulkRepairChecksOnlyMarkersAndRejectsPartialFailure() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        var paths = new CopyOnWriteArrayList<String>();
+        var sizes = new CopyOnWriteArrayList<Integer>();
+        server.createContext("/", exchange -> {
+            paths.add(exchange.getRequestURI().toString());
+            var ids = JSON.readTree(exchange.getRequestBody()).path("ids");
+            sizes.add(ids.size());
+            var rows = new ArrayList<Object>();
+            for (var item : ids) {
+                String id = item.asText();
+                if (id.equals("failure")) rows.add(Map.of("_id",id,"_index","fixture","error",Map.of("type","exception","reason","test")));
+                else rows.add(Map.of("_id",id,"_index","fixture","found",!id.equals("absent"),
+                        "_source",Map.of("encoded",!id.equals("pending"))));
+            }
+            byte[] bytes = JSON.writeValueAsBytes(Map.of("docs",rows));
+            exchange.getResponseHeaders().set("Content-Type","application/json");
+            exchange.getResponseHeaders().set("X-Elastic-Product","Elasticsearch");
+            exchange.sendResponseHeaders(200,bytes.length);
+            try (var out=exchange.getResponseBody()) { out.write(bytes); }
+        });
+        server.start();
+        try (var es=ElasticsearchClient.of(b->b.host("http://127.0.0.1:"+server.getAddress().getPort()).useCompression(false))) {
+            var beans=new DefaultListableBeanFactory(); beans.registerSingleton("es",es);
+            var writer=new CapabilityIndexWriter(beans.getBeanProvider(ElasticsearchClient.class));
+            var encoder=org.mockito.Mockito.mock(TaskFeatureEncoder.class);
+            var labels=java.util.stream.IntStream.range(0,129).mapToObj(i->"能力"+i).toList();
+            writer.repair(CapabilityDocuments.declared("0","client","owner","a",labels,ID),encoder);
+            assertEquals(List.of(128,1),sizes);
+            assertTrue(paths.stream().allMatch(path -> path.startsWith("/agent_capability_evidence_v1_write/_mget?") && path.contains("_source_includes=encoded")));
+            org.mockito.Mockito.verifyNoInteractions(encoder);
+            assertEquals(Set.of("ok"),writer.encodedIds(List.of("absent","ok","pending")));
+            assertThrows(java.io.IOException.class,()->writer.encodedIds(List.of("ok","failure")));
+        } finally { server.stop(0); }
     }
     @Test void skillSweepEmitsOnlyLocalHintsAndConsumerReadsAuthorityNotScheduledContents() throws Exception {
         var hints=org.mockito.Mockito.mock(cn.jia.agent.service.SkillCatalogIndexHints.class);

@@ -134,7 +134,8 @@
     <select id="selectSecurityByExactJiacn" resultType="cn.jia.user.entity.UserEntity">
         SELECT id, jiacn, account_state, auth_epoch
         FROM user_info
-        WHERE OCTET_LENGTH(jiacn) = OCTET_LENGTH(#{jiacn,jdbcType=VARCHAR})
+        WHERE jiacn = #{jiacn,jdbcType=VARCHAR}
+          AND OCTET_LENGTH(jiacn) = OCTET_LENGTH(#{jiacn,jdbcType=VARCHAR})
           AND CAST(jiacn AS BINARY(128)) = CAST(#{jiacn,jdbcType=VARCHAR} AS BINARY(128))
         LIMIT 2
     </select>

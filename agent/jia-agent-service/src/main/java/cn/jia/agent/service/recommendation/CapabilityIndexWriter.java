@@ -9,6 +9,9 @@ import org.springframework.stereotype.Component;
 import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 /** Background repair writes to the fixed physical generation, not a re-resolved alias.
  * No automatic index creation, refresh, or mutation of chat-memory data. */
@@ -36,8 +39,36 @@ final class CapabilityIndexWriter {
     void repair(java.util.List<CapabilityDocuments.Citation> docs,cn.jia.agent.service.TaskFeatureEncoder encoder) throws IOException {
         // Publish all lexical documents first. Failure of the first encoding must not hide later keywords.
         var missing=new java.util.ArrayList<CapabilityDocuments.Doc>();
-        for(var citation:docs){var doc=citation.doc();if(!encoded(doc)){publishText(doc);missing.add(doc);}}
+        for (int start = 0; start < docs.size(); start += 128) {
+            var batch = docs.subList(start, Math.min(docs.size(), start + 128));
+            var complete = encodedIds(batch.stream().map(c -> c.doc().id()).toList());
+            for (var citation : batch) {
+                var doc = citation.doc();
+                if (!complete.contains(doc.id())) {
+                    publishText(doc);
+                    missing.add(doc);
+                }
+            }
+        }
         for(var doc:missing)publishVector(doc,encoder.encode(doc.text()));
+    }
+    // A failed item is not a missing vector. Let the durable job retry instead of re-encoding it.
+    Set<String> encodedIds(List<String> ids) throws IOException {
+        var items = clients.getObject().mget(b -> b.index(GENERATION + "_write")
+                .ids(ids).sourceIncludes("encoded"), Map.class).docs();
+        if (items.size() != ids.size()) throw new IOException("Incomplete capability multi-get");
+        var complete = new HashSet<String>();
+        for (int i = 0; i < items.size(); i++) {
+            var item = items.get(i);
+            if (!item.isResult() || !ids.get(i).equals(item.result().id())) {
+                throw new IOException("Failed or misaligned capability multi-get item");
+            }
+            var row = item.result();
+            if (row.found() && row.source() != null && Boolean.TRUE.equals(row.source().get("encoded"))) {
+                complete.add(row.id());
+            }
+        }
+        return complete;
     }
     boolean encoded(CapabilityDocuments.Doc doc) throws IOException {
         // Dense vectors may be excluded from ES _source. Atomically store a small completion marker with the vector.
