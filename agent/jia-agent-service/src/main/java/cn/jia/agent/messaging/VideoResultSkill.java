@@ -56,13 +56,15 @@ public class VideoResultSkill {
         }
         return digest(s.tenantId(),s.clientId(),s.ownerJiacn(),s.agentId(),mid,publication,parts);
     }
-    // Runtime polls every 30s, including when there are no orders. Never infer an account from old orders.
+    // An authenticated take establishes the account. A heartbeat may only refresh the exact same binding.
     private record Presence(Selection selection,String installation,String host,String instance,long generation) {
         static Presence of(Proof proof,Selection selection) {
             return new Presence(selection,proof.installationId(),proof.hostId(),proof.scope().runtimeInstanceId(),proof.sessionGeneration());
         }
     }
-    private record Account(Presence presence,String digest,long observedAt) {
+    private record Account(Presence presence,String digest,long observedAt,Long emptyAt) {
+        Account beat(long now){return new Account(presence,digest,now,emptyAt);}
+        Account invalidate(){return new Account(presence,digest,observedAt,null);}
         String mid(){return presence.selection().mid();}
         String publication(){return presence.selection().publicationSha();}
         boolean expired(long now) { return now-observedAt>=90_000_000_000L; }
@@ -98,19 +100,47 @@ public class VideoResultSkill {
         require(selection!=null,400,"VIDEO_SELECTION_REQUIRED");
         require(enabled && mid(selection.mid()) && sha(selection.publicationSha()),403,"VIDEO_UNAVAILABLE");
     }
-    // Only refresh presence for an identical live session and pins. This is not a grant:
-    // boundMid, actual claims and updates always verify current installation authority.
-    public void observeIdle(Proof proof,Selection selection) {
+    // Snapshot before discovery: a concurrent commit must invalidate even a late empty probe.
+    public Runnable idleObservation(Proof proof,Selection selection) {
         var scope=scope(proof);
         var previous=accounts.get(scope);
         long now=System.nanoTime();
-        if(previous!=null && !previous.expired(now) && previous.presence().equals(Presence.of(proof,selection))) {
-            rememberAfterCommit(scope,new Account(previous.presence(),previous.digest(),now));
-        } else observe(proof,selection);
+        if(previous==null || previous.expired(now) || !previous.presence().equals(Presence.of(proof,selection)))
+            return ()->observe(proof,selection); // first take establishes authority only
+        return ()->{
+            if(!TransactionSynchronizationManager.isSynchronizationActive())return;
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization(){
+                @Override public void afterCommit(){
+                    accounts.computeIfPresent(scope,(key,current)->current==previous
+                            ?new Account(current.presence(),current.digest(),now,now):current);
+                }
+            });
+        };
+    }
+    public void invalidateIdle(Scope scope) {
+        accounts.computeIfPresent(scope,(key,account)->account.invalidate());
+    }
+    public static String selectionDigest(Selection s) {
+        return digest(s.mid(),s.publicationSha(),s.creator().installationId(),s.creator().packageSha256(),
+                s.publisher().installationId(),s.publisher().packageSha256());
+    }
+    // No SQL, no grants and no renewal of an expired account. The empty timestamp never slides.
+    public boolean renewIdle(Proof proof,String selectionSha) {
+        if(!enabled || !sha(selectionSha) || !TransactionSynchronizationManager.isSynchronizationActive())return false;
+        var scope=scope(proof);var account=accounts.get(scope);long now=System.nanoTime();
+        if(account==null || account.expired(now) || account.emptyAt()==null || now-account.emptyAt()>=90_000_000_000L)return false;
+        var selection=account.presence().selection();
+        if(!account.presence().equals(Presence.of(proof,selection)) || !selectionDigest(selection).equals(selectionSha))return false;
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization(){
+            @Override public void afterCommit(){
+                accounts.computeIfPresent(scope,(key,current)->current==account?account.beat(now):current);
+            }
+        });
+        return true;
     }
     public String observe(Proof proof,Selection selection) {
         String digest=binding(proof,selection);
-        rememberAfterCommit(scope(proof),new Account(Presence.of(proof,selection),digest,System.nanoTime()));
+        rememberAfterCommit(scope(proof),new Account(Presence.of(proof,selection),digest,System.nanoTime(),null));
         return digest;
     }
     @org.springframework.scheduling.annotation.Scheduled(fixedDelay=60000)

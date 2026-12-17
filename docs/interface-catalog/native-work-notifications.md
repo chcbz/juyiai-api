@@ -157,3 +157,9 @@ operational findings; backoff does not mean those executions are repaired.
 成功领取后连续排空最多八次，空队列从探测开始 90 秒后随心跳补查。断连换代、安装变化和失败不继承空闲期。
 提示丢失或跨实例时可能延迟到补查，超过订单截止时间不补发。显式发送、未知送达处理、视频在线维护不变。
 回归：NativeMessageMySqlTest、AgentWebSocketNativeBountyExecutionTest、runtime-host.test.mjs、native-message.test.mjs。
+
+## 视频空闲确认（可选，独立于消息唤醒）
+
+`agent.presence.videoProbeSha` 为规范 JSON 字符串数组 `[mid,publicationSha,creator.installationId,creator.packageSha256,publisher.installationId,publisher.packageSha256]` 的 SHA-256。仅已注册、健康在线、会话及绑定仍匹配且已确认队列空闲时，`agent.status.updated.videoIdleSha` 才回显同一摘要。首次 HTTP 领取建立绑定，后续空领取提交后记录空闲；心跳不建立新绑定，不授予执行权限。
+
+Runtime 在原错峰领取时只消费一次当前会话、同 correlationId、摘要一致、成功在线且发送不足 5 秒的确认；无确认、旧端或超时照常领取，不等待回包。新成果绑定提交后使本实例对应空闲记录失效，不另发视频指令。未来的 CHECK 不算空闲，锁内仍按到期时间判断。空闲观察满 90 秒不再确认，在下次心跳补查；90 秒不是送达时限。跨实例、并发提交可能延至补查。回归：NativeMessageMySqlTest、AgentWebSocketSkillExecutionRegistrationTest、native-video.test.mjs、runtime-host.test.mjs。

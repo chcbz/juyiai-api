@@ -127,6 +127,8 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
         this.runtimeAuthentication = service;
     }
 
+    private cn.jia.agent.messaging.VideoResultSkill videoPresence;
+    @Autowired public void setVideoPresence(cn.jia.agent.messaging.VideoResultSkill value){videoPresence=value;}
     private cn.jia.agent.skill.SkillInstallResultService skillResults;
     @Autowired
     public void setSkillResults(cn.jia.agent.skill.SkillInstallResultService results) { this.skillResults=results; }
@@ -1164,7 +1166,16 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
             if (payload.containsKey("durableStateHealthy") && !(payload.get("durableStateHealthy") instanceof Boolean)) {
                 throw new IllegalArgumentException("Invalid durable-state health declaration");
             }
-            AgentRuntimeDTO agent = withSessionContext(session, () -> withSessionMutationFence(session, () -> agentService.updatePresence(agentId, request)));
+            Map<String, Object> event = copyTrace(payload);
+            AgentRuntimeDTO agent = withSessionContext(session, () -> withSessionMutationFence(session, () -> {
+                var updated=agentService.updatePresence(agentId,request);
+                if(videoPresence!=null && payload.get("videoProbeSha") instanceof String probe
+                        && Boolean.TRUE.equals(payload.get("durableStateHealthy"))
+                        && AgentConstants.STATUS_ONLINE.equals(updated.getStatus())
+                        && successfullyRegisteredAgentIds(session.getId()).contains(agentId)
+                        && videoPresence.renewIdle(sessionProof(session),probe))event.put("videoIdleSha",probe);
+                return updated;
+            }));
             if (payload.containsKey("durableStateHealthy")) {
                 sessionDurableStateHealthy.put(session.getId(), Boolean.TRUE.equals(payload.get("durableStateHealthy")));
             }
@@ -1186,7 +1197,6 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
             if (agent.getAgentId() != null) {
                 rememberSessionAgent(session.getId(), agent.getAgentId());
             }
-            Map<String, Object> event = copyTrace(payload);
             event.put("agentId", agent.getAgentId());
             event.put("status", agent.getStatus());
             event.put("currentTaskId", agent.getCurrentTaskId());

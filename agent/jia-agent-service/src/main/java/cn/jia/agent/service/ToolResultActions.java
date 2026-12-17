@@ -90,8 +90,11 @@ public class ToolResultActions implements TaskResultActionService {
                       AND acceptance_status='pending' AND acceptance_mode='auto' AND price_wen=0
                       AND result_action=CAST(? AS JSON)
                     """,JSON.writeValueAsString(artifact),order,owner.tenantId(),owner.clientId(),owner.ownerJiacn(),artifact.task(),snapshot);
-                if(changed==1 && MessageSendSkill.KEY.equals(action.skill()))
-                    wake(new Scope(owner.tenantId(),owner.clientId(),owner.ownerJiacn(),action.agent()));
+                if(changed==1) {
+                    var target=new Scope(owner.tenantId(),owner.clientId(),owner.ownerJiacn(),action.agent());
+                    if(MessageSendSkill.KEY.equals(action.skill()))wake(target);
+                    else if(VideoResultSkill.KEY.equals(action.skill()))afterCommit(()->videos.invalidateIdle(target));
+                }
             }
             throw new Pending();
         } catch(PositionSkillException denied) {
@@ -107,6 +110,9 @@ public class ToolResultActions implements TaskResultActionService {
                     scope.tenantId(),scope.clientId(),scope.ownerJiacn(),scope.agentId()));}
             catch(RuntimeException failure){log.warn("Message wake failed; runtime recovery retained",failure);}
         };
+        afterCommit(hint);
+    }
+    private static void afterCommit(Runnable hint) {
         if(org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
             org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
                     new org.springframework.transaction.support.TransactionSynchronization() {
@@ -136,8 +142,10 @@ public class ToolResultActions implements TaskResultActionService {
          AND ((result_action->>'$.skill'='message-send' AND result_action->>'$.receipt.phase' IS NULL)
            OR (result_action->>'$.skill'='bilibili-publish' AND result_action->>'$.receipt.phase'='PUBLIC'))
         """;
-    private static final String VIDEO="""
+    private static final String VIDEO_SCOPE="""
          AND result_action->>'$.skill'='bilibili-publish' AND publication_sha=? AND result_action->>'$.parameters.mid'=?
+        """;
+    private static final String VIDEO=VIDEO_SCOPE+"""
          AND (result_action->>'$.receipt.phase' IS NULL OR
               (result_action->>'$.receipt.phase'='CHECK' AND CAST(result_action->>'$.receipt.until' AS UNSIGNED)<=?))
         """;
@@ -155,7 +163,13 @@ public class ToolResultActions implements TaskResultActionService {
         String filter=OWNED+(selection==null?MESSAGE:VIDEO);
         // On an empty queue MySQL can otherwise scan all pending orders once per binding.
         // Only constrain discovery; the ownership predicate and locked recheck remain identical.
-        var candidates=db.queryForList("SELECT /*+ NO_SEMIJOIN(@bound) */ operation_sha "+filter+" ORDER BY next_review_at,operation_sha LIMIT 1",
+        // A future CHECK is not an idle queue. Prefer all due candidates, then return
+        // a future one only to keep discovery active. The locked predicate still enforces due time.
+        String discovery=selection==null?filter+" ORDER BY ":OWNED+VIDEO_SCOPE+"""
+             AND (result_action->>'$.receipt.phase' IS NULL OR result_action->>'$.receipt.phase'='CHECK')
+             ORDER BY IF(result_action->>'$.receipt.phase'='CHECK' AND CAST(result_action->>'$.receipt.until' AS UNSIGNED)>?,1,0),
+            """;
+        var candidates=db.queryForList("SELECT /*+ NO_SEMIJOIN(@bound) */ operation_sha "+discovery+"next_review_at,operation_sha LIMIT 1",
                 String.class,parameters(proof,selection).toArray());
         return candidates.isEmpty()?null:new Candidate(candidates.getFirst(),filter,selection);
     }
@@ -223,9 +237,10 @@ public class ToolResultActions implements TaskResultActionService {
     @Transactional(propagation=Propagation.MANDATORY)
     public List<VideoResultSkill.Job> takeVideo(Proof p,VideoResultSkill.Selection selection) {
         videos.validateSelection(selection);
+        var idle=videos.idleObservation(p,selection);
         var candidate=discover(p,selection);
         if(candidate==null){
-            videos.observeIdle(p,selection);
+            idle.run();
             return List.of();
         }
         String binding=videos.observe(p,selection);

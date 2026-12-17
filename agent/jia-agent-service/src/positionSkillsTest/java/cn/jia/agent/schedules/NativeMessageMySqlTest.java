@@ -155,6 +155,12 @@ class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
         tx.executeWithoutResult(t->assertTrue(actions.takeVideo(proof,select).isEmpty()));
         clearInvocations(installed);
         tx.executeWithoutResult(t->assertTrue(actions.takeVideo(proof,select).isEmpty()));
+        var videoProbe=VideoResultSkill.selectionDigest(select);
+        tx.executeWithoutResult(t->{
+            assertFalse(video.renewIdle(changed,videoProbe));
+            assertFalse(video.renewIdle(proof,hash("other")));
+            assertTrue(video.renewIdle(proof,videoProbe));
+        });
         verifyNoInteractions(installed);
         assertEquals("123",video.boundMid(scope,sha));
         verify(installed).readCurrent(scope);
@@ -176,6 +182,7 @@ class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
         db.update(insert,order,sha,sha,"task",intent);
         assertFalse(actions.execute(owner,order,intent.replace("PUBLIC","DRAFT"),artifact));
         assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,order,load.apply(order),artifact));
+        tx.executeWithoutResult(t->assertFalse(video.renewIdle(proof,videoProbe)));
         assertTrue(actions.takeVideo(proof,new VideoResultSkill.Selection("321",sha,select.creator(),select.publisher())).isEmpty());
         clearInvocations(installed);
         var job=tx.execute(t->actions.takeVideo(proof,select).getFirst());
@@ -184,6 +191,8 @@ class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
         var seal=new VideoResultSkill.Update(select,order,job.claim(),sha,null);
         assertEquals("CHECK",actions.updateVideo(proof,"seal",seal));
         assertThrows(PositionSkillException.class,()->actions.updateVideo(proof,"seal",seal));
+        tx.executeWithoutResult(t->assertTrue(actions.takeVideo(proof,select).isEmpty()));
+        tx.executeWithoutResult(t->assertFalse(video.renewIdle(proof,videoProbe)));
         assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,order,load.apply(order),artifact));
         assertTrue(actions.takeMessage(proof,"install",sha).isEmpty());
         db.update("UPDATE agent_quick_tool_order SET result_action=JSON_SET(result_action,'$.receipt.until',0) WHERE operation_sha=?",order);
