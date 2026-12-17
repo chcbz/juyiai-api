@@ -20,21 +20,30 @@ import static cn.jia.agent.position.PositionSkillException.require;
 @ConditionalOnProperty(name="cyf.task.scheduling.enabled", havingValue="true")
 public final class MySchedulesController {
     private final ToolSchedules schedules;
+    private cn.jia.agent.schedules.CommissionPlans commissions;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    public void setCommissions(cn.jia.agent.schedules.CommissionPlans plans) { this.commissions=plans; }
     public MySchedulesController(ToolSchedules schedules) { this.schedules=schedules; }
     record Create(String id, String agentId, String schedulePersona, String code, String publicationSha, Fields fields,Boolean autoConsent) {}
     record Change(Long revision, Fields fields,Boolean autoConsent) {}
     record Cancel(String id) {}
 
     @GetMapping public ResponseEntity<?> list(Authentication auth) {
-        return RunningExecutionEndpoint.ok(schedules.list(scope(auth)));
+        var owner=scope(auth);var page=schedules.list(owner);
+        if(commissions==null || !"0".equals(owner.tenantId()))return RunningExecutionEndpoint.ok(page);
+        HostingRentHttp.actor(auth);
+        return RunningExecutionEndpoint.ok(Map.of("items",page.items(),"reminders",page.reminders(),"commissionFeature","spend.v1"));
     }
     @GetMapping("/plans/{planId}/runs")
     public ResponseEntity<?> history(Authentication auth,@PathVariable String planId,@RequestParam(required=false) String cursor) {
-        return RunningExecutionEndpoint.ok(schedules.history(scope(auth),planId,cursor));
+        var owner=scope(auth);
+        if(commissions!=null && planId.startsWith("c_"))return RunningExecutionEndpoint.ok(commissions.history(HostingRentHttp.actor(auth),planId,cursor));
+        return RunningExecutionEndpoint.ok(schedules.history(owner,planId,cursor));
     }
     @GetMapping("/source")
     public ResponseEntity<?> source(Authentication auth,@RequestParam String taskId) {
-        var source=schedules.source(scope(auth),taskId);
+        var owner=scope(auth);var source=schedules.source(owner,taskId);
+        if(source==null && commissions!=null && "0".equals(owner.tenantId()))source=commissions.source(HostingRentHttp.actor(auth),taskId);
         return RunningExecutionEndpoint.ok(source==null?Map.of():Map.of("scheduleSource",source));
     }
     @GetMapping("/tools") public ResponseEntity<?> tools(Authentication auth,@RequestParam String agentId) {
