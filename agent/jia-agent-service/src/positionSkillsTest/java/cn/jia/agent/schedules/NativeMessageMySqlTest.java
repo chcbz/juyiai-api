@@ -1,5 +1,8 @@
 package cn.jia.agent.schedules;
 
+import cn.jia.agent.api.NativeMessageController;
+import cn.jia.agent.security.AgentRuntimeAuthenticationService;
+import cn.jia.core.entity.JsonRequest;
 import cn.jia.agent.entity.skill.SkillManagedStateEntity;
 import cn.jia.agent.mapper.MessageSendMapper;
 import cn.jia.agent.mapper.ToolScheduleMapper;
@@ -83,9 +86,25 @@ class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
         db.update(insert,text,sha,sha,"task",snapshot);
         java.util.function.Function<String,String> load=key->db.queryForObject("SELECT result_action FROM agent_quick_tool_order WHERE operation_sha=?",String.class,key);
         assertTrue(actions.takeMessage(proof,"install",sha).isEmpty());
-        verifyNoInteractions(installed);
+        var principal=mock(AgentRuntimeAuthentication.class);
+        when(principal.isAuthenticated()).thenReturn(true);
+        when(principal.getPrincipal()).thenReturn(proof.scope());when(principal.getDetails()).thenReturn(proof);
+        var auth=mock(AgentRuntimeAuthenticationService.class);
+        var controller=new NativeMessageController(auth,skill,actions);
+        var probe=new JsonRequest<>(1,"probe",new NativeMessageController.Take("install",sha,null));
+        assertThrows(IllegalArgumentException.class,()->controller.take(null,probe));
+        assertFalse(actions.hasPendingMessage(proof));
+        assertEquals(200,controller.take(principal,probe).getStatusCode().value());
+        verifyNoInteractions(auth,installed);
+        doThrow(new IllegalArgumentException("stale")).when(auth).withNativeFence(eq(principal),any());
+        var explicit=new JsonRequest<>(1,"send",new NativeMessageController.Take("install",sha,text));
+        assertThrows(IllegalArgumentException.class,()->controller.take(principal,explicit));
         assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,text,load.apply(text),artifact));
+        assertTrue(actions.hasPendingMessage(proof));
+        assertThrows(IllegalArgumentException.class,()->controller.take(principal,probe));
+        verify(auth,times(2)).withNativeFence(eq(principal),any());
         db.update("UPDATE agent_persona_binding SET status=0");
+        assertFalse(actions.hasPendingMessage(proof));
         assertTrue(actions.takeMessage(proof,"install",sha).isEmpty());
         db.update("UPDATE agent_persona_binding SET status=1");
         db.update("UPDATE agent_identity_registry SET lifecycle_status='INACTIVE'");

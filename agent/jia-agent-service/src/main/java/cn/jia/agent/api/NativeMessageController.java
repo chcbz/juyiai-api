@@ -25,6 +25,9 @@ public class NativeMessageController {
     @PostMapping("/take") public ResponseEntity<?> take(Authentication principal,@RequestBody JsonRequest<Take> request){
         var proof=AgentRuntimeAuthenticationService.requireProof(principal);
         require(request!=null && request.data()!=null,400,"BAD_REQUEST");var d=request.data();
+        // Filter authentication is mandatory even for probes. Re-discover under the
+        // normal mutation fence on a hit; explicit operations are never probes.
+        if(d.operation()==null && !results.hasPendingMessage(proof)) return RunningExecutionEndpoint.ok(java.util.List.of());
         return RunningExecutionEndpoint.ok(auth.withNativeFence(principal,()->d.operation()==null
                 ?results.takeMessage(proof,d.installationId(),d.packageSha256())
                 :skill.take(proof,d.installationId(),d.packageSha256(),d.operation())));

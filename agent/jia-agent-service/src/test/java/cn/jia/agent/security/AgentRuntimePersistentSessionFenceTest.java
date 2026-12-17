@@ -412,6 +412,22 @@ class AgentRuntimePersistentSessionFenceTest {
         installation.setStatus("REVOKED");assertThrows(IllegalArgumentException.class,()->auth.currentRegisteredProof("0","client",AGENT));
         verify(installations,times(2)).findInScope("0","client",ID);verify(rows,times(2)).findInScope("0","client",AGENT);
     }
+    @Test void channelHttpReadsOwnRowsOnceAndFencesDisconnectionDuringRegisteredCheck() {
+        var session = auth.issue(installation, request("host", "boot"), 1000); row.setStatus("online");
+        var proof = auth.verify(headers(session)); auth.bind("socket", proof, () -> true);
+        clearInvocations(installations, rows);
+        assertEquals(proof, AgentRuntimeAuthenticationService.requireProof(auth.authenticate(headers(session), true)));
+        verify(installations).lock(ID); verify(installations, never()).findInScope(any(), any(), any());
+        verify(rows).findInScope("0", "client", AGENT);
+        row.setStatus("offline");
+        assertThrows(IllegalArgumentException.class, () -> auth.authenticate(headers(session), true));
+        row.setStatus("online");
+        when(identities.requireActiveIdentityForBinding("0", "client", "owner", 3L, AGENT)).thenAnswer(i -> {
+            auth.disconnect("socket"); return identity;
+        });
+        assertThrows(IllegalArgumentException.class, () -> auth.authenticate(headers(session), true));
+    }
+
     @Test void sameSocketRefreshDuringPersistentValidationDoesNotFenceHttpAuthentication() {
         var session = auth.issue(installation, request("host", "boot"), 1000); row.setStatus("online");
         var proof = auth.verify(headers(session));

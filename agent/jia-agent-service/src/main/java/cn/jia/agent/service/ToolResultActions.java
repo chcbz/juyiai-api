@@ -161,6 +161,11 @@ public class ToolResultActions implements TaskResultActionService {
             require(text!=null,409,"RESULT_CHANGED");return text;
         } catch(IOException failure){throw new java.io.UncheckedIOException(failure);}
     }
+    /** A negative hint can skip an empty claim. Never authorize or deliver from this read. */
+    public boolean hasPendingMessage(Proof proof) {
+        return discover(proof,null)!=null;
+    }
+
     @Transactional(propagation=Propagation.MANDATORY)
     public List<MessageSendSkill.Delivery> takeMessage(Proof p,String id,String sha) {
         var s=scope(p);

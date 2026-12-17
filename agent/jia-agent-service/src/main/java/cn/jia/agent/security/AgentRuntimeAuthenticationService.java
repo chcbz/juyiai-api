@@ -117,16 +117,15 @@ public class AgentRuntimeAuthenticationService implements cn.jia.agent.service.A
     /** Native proof validated without depending on a live channel: WS handshake and terminal ACK recovery. */
     @Transactional(rollbackFor = Exception.class)
     public Proof verify(AgentRuntimeAuthenticationFilter.SessionHeaders headers) {
+        return verify(headers, false);
+    }
+
+    private Proof verify(AgentRuntimeAuthenticationFilter.SessionHeaders headers, boolean requireChannel) {
         if (headers == null || !validToken(headers.token()) || !validAgentReference(headers.agentId())
                 || headers.installationId() == null || !headers.installationId().matches("rti_[0-9a-f]{32}")
                 || !exact(headers.hostId(), 100) || !exact(headers.runtimeInstanceId(), 100)
                 || headers.runtimeInstanceId().equals(headers.agentId()) || headers.sessionGeneration() <= 0) throw denied();
         var installation = installations.lock(headers.installationId());
-        return verifyInstallation(headers, installation);
-    }
-
-    private Proof verifyInstallation(AgentRuntimeAuthenticationFilter.SessionHeaders headers,
-            AgentRuntimeV1InstallationEntity installation) {
         if (installation == null || !"ACTIVE".equals(installation.getStatus())
                 || !headers.installationId().equals(installation.getInstallationId())
                 || !headers.agentId().equals(installation.getCanonicalAgentId())) throw denied();
@@ -144,14 +143,21 @@ public class AgentRuntimeAuthenticationService implements cn.jia.agent.service.A
                 row.getOwnerJiacn(), headers.agentId(), headers.runtimeInstanceId()), installation.getInstallationId(),
                 headers.hostId(), headers.sessionGeneration(), verifier[1], userId, epoch);
         validateRow(proof, installation, row, false);
+        if (requireChannel) {
+            // This request still holds the installation lock. Reuse only its own rows,
+            // retaining the registered identity, account, status and live socket checks.
+            var binding = bindings.get(proof.scope());
+            if (binding == null || !binding.proof().equals(proof) || !binding.connected().getAsBoolean()) throw denied();
+            validateRow(proof, installation, row, true);
+            if (!binding.connected().getAsBoolean() || bindings.get(proof.scope()) != binding) throw denied();
+        }
         return proof;
     }
 
     // Filter entry point must own the transaction: its call to verify() is a self-invocation.
     @Transactional(rollbackFor = Exception.class)
     public AgentRuntimeAuthentication authenticate(AgentRuntimeAuthenticationFilter.SessionHeaders headers, boolean requireChannel) {
-        Proof proof = verify(headers);
-        if (requireChannel && !hasChannel(proof)) throw denied();
+        Proof proof = verify(headers, requireChannel);
         var authentication = new AgentRuntimeAuthentication(proof.scope());
         authentication.setDetails(proof);
         return authentication;
@@ -305,11 +311,6 @@ public class AgentRuntimeAuthenticationService implements cn.jia.agent.service.A
         var scope = new AgentRuntimeAuthentication.Scope(tenantId, clientId, ownerJiacn, agentId, runtimeInstanceId);
         Binding binding = bindings.get(scope);
         return binding != null && binding.sessionId().equals(sessionId) && current(binding);
-    }
-
-    private boolean hasChannel(Proof proof) {
-        var binding = bindings.get(proof.scope());
-        return binding != null && binding.proof().equals(proof) && current(binding);
     }
 
     /** Validate this exact registry entry, not a fresh entry found by session ID. No proof cache:
