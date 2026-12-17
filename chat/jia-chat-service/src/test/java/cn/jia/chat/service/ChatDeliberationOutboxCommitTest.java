@@ -159,12 +159,18 @@ class ChatDeliberationOutboxCommitTest {
         }
         @org.junit.jupiter.api.AfterEach void close() {relay.stop();}
         void tick() {relay.executeScheduled(null);}
-        @Test void idleUsesSingleFiveSecondRecoveryInsteadOfHalfSecondDiscovery() {
-            tick();assertEquals(5000L,delays.get(delays.size()-1));
+        @Test void onlyEmptyPassesUseLongerRecovery() {
+            tick();assertEquals(15000L,delays.get(delays.size()-1));
             verify(scheduler,never()).scheduleWithFixedDelay(any(),anyLong(),anyLong(),any());
             verify(scheduler,never()).schedule(any(Runnable.class),anyLong(),any());
-            for(int i=0;i<12;i++){now.addAndGet(5000);tick();}
-            verify(outbox,times(13)).discover(anyLong(),anyInt());
+            for(int i=0;i<4;i++){now.addAndGet(15000);tick();}
+            verify(outbox,times(5)).discover(anyLong(),anyInt());
+            when(outbox.nextDueAt(now.get())).thenReturn(now.get()+20000);
+            tick();assertEquals(5000L,delays.get(delays.size()-1));
+        }
+        @Test void failedDiscoveryDoesNotBackOffAsIdle() {
+            when(outbox.discover(anyLong(),anyInt())).thenThrow(new IllegalStateException("unavailable"));
+            tick();assertEquals(5000L,delays.get(delays.size()-1));
         }
         @Test void burstHintsCoalesceAndEarlierHintReplacesTheRecoveryWake() {
             tick();int before=deadlines.size();
@@ -174,7 +180,7 @@ class ChatDeliberationOutboxCommitTest {
         }
         @Test void persistentFutureDeadlineSurvivesRestartAndIsNotRoundedToCompensation() {
             when(outbox.nextDueAt(1000)).thenReturn(1500L);tick();assertEquals(500L,delays.get(delays.size()-1));
-            now.set(1500);tick();assertEquals(5000L,delays.get(delays.size()-1));
+            now.set(1500);tick();assertEquals(15000L,delays.get(delays.size()-1));
         }
         @Test void deadlineCrossedDuringScanStillSchedulesImmediateRecovery() {
             when(outbox.discover(anyLong(),anyInt())).thenAnswer(call->{now.set(1600);return java.util.List.of();});

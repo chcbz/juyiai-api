@@ -119,6 +119,7 @@ public class ChatDeliberationOutboxRelay implements SmartLifecycle, AutoCloseabl
     private volatile ScheduledExecutorService scheduler;
     private volatile ExecutorService deliveryExecutor;
     static final long RECOVERY_SCAN_MILLIS = 5_000L;
+    private static final long IDLE_RECOVERY_MILLIS = 15_000L;
     private final AtomicBoolean polling = new AtomicBoolean();
     private java.util.function.LongSupplier clock = System::currentTimeMillis;
     private java.util.function.Supplier<ScheduledExecutorService> schedulerFactory = this::newScheduler;
@@ -209,10 +210,13 @@ public class ChatDeliberationOutboxRelay implements SmartLifecycle, AutoCloseabl
         long scanStartedAt = clock.getAsLong();
         Long next = null;
         boolean failed = false;
+        boolean idle = false;
         try {
-            pollAvailable(owner);
-            if (running.get() && scheduler == owner && deliverySlots.availablePermits() > 0)
+            boolean empty = pollAvailable(owner);
+            if (running.get() && scheduler == owner && deliverySlots.availablePermits() > 0) {
                 next = outbox.nextDueAt(scanStartedAt);
+                idle = empty && next == null && deliverySlots.availablePermits() == maxConcurrentDeliveries;
+            }
         } catch (RuntimeException failure) {
             failed = true;
             log.warn("Chat outbox discovery failed; durable recovery retained", failure);
@@ -221,7 +225,9 @@ public class ChatDeliberationOutboxRelay implements SmartLifecycle, AutoCloseabl
                 polling.set(false);
                 if (running.get() && scheduler == owner) {
                     long now = clock.getAsLong();
-                    long at = Math.min(now + RECOVERY_SCAN_MILLIS, requestedAt);
+                    // Only an empty, successful pass can back off. Commit hints still preempt it.
+                    long recovery = idle && requestedAt == Long.MAX_VALUE ? IDLE_RECOVERY_MILLIS : RECOVERY_SCAN_MILLIS;
+                    long at = Math.min(now + recovery, requestedAt);
                     if (next != null) at = Math.min(at, Math.max(now, next));
                     // A transport failure plus repeated hints must not create an immediate retry loop.
                     if (failed) at = Math.max(at, now + 500L);
@@ -236,10 +242,10 @@ public class ChatDeliberationOutboxRelay implements SmartLifecycle, AutoCloseabl
         try { pollAvailable(scheduler); } finally { polling.set(false); }
     }
 
-    private void pollAvailable(ScheduledExecutorService owner) {
-        if (!running.get()) return;
+    private boolean pollAvailable(ScheduledExecutorService owner) {
+        if (!running.get()) return false;
         int capacity = Math.min(8, deliverySlots.availablePermits());
-        if (capacity < 1) return;
+        if (capacity < 1) return false;
         long now = clock.getAsLong();
         List<ChatDispatchOutboxEntity> candidates = outbox.discover(now, capacity);
         for (ChatDispatchOutboxEntity candidate : candidates) {
@@ -258,6 +264,7 @@ public class ChatDeliberationOutboxRelay implements SmartLifecycle, AutoCloseabl
                 else log.warn("Durable chat outbox claim failed, eventId={}", candidate.getEventId(), failure);
             }
         }
+        return candidates.isEmpty();
     }
 
     private void submitClaim(ChatDeliberationOutboxService.Claim claim, ScheduledExecutorService owner) {

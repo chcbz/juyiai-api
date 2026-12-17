@@ -40,8 +40,7 @@ public class AgentStatusTransitionWorker {
             return null;
         }
 
-        String nextStatus = hasText(current.getCurrentTaskId())
-                ? AgentConstants.STATUS_BUSY : AgentConstants.STATUS_ONLINE;
+        String nextStatus = connectedStatus(current);
         boolean statusChanged = !nextStatus.equals(current.getStatus());
         Long currentLastSeenAt = current.getLastSeenAt();
         if (!statusChanged && currentLastSeenAt != null && currentLastSeenAt >= observedAt)
@@ -198,8 +197,9 @@ public class AgentStatusTransitionWorker {
                 && value.chars().noneMatch(Character::isISOControl);
     }
 
-    private boolean hasText(String value) {
-        return value != null && !value.isBlank();
+    static String connectedStatus(AgentRuntimeEntity runtime) {
+        String task = runtime.getCurrentTaskId();
+        return task != null && !task.isBlank() ? AgentConstants.STATUS_BUSY : AgentConstants.STATUS_ONLINE;
     }
 
     private void requireUpdated(int updated, String agentId) {

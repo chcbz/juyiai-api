@@ -307,6 +307,28 @@ class AgentStatusMonitorTest extends BaseMockTest {
         verify(agentRuntimeDao, times(2)).updateById(org.mockito.ArgumentMatchers.any(AgentRuntimeEntity.class));
     }
 
+    @Test void freshMatchingPresenceSkipsLocksButStaleAndMismatchedRowsStillRevalidate() {
+        var idle = runtime("idle", 31L, AgentConstants.STATUS_ONLINE, "[]");
+        var busy = runtime("busy", 32L, AgentConstants.STATUS_BUSY, "[]");
+        busy.setCurrentTaskId("task");
+        var stale = runtime("stale", 33L, AgentConstants.STATUS_ONLINE, "[]");
+        var mismatch = runtime("changed", 34L, AgentConstants.STATUS_ONLINE, "[]");
+        mismatch.setCurrentTaskId("task");
+        var rows = List.of(idle, busy, stale, mismatch);
+        rows.forEach(row -> row.setLastSeenAt(System.currentTimeMillis()));
+        stale.setLastSeenAt(System.currentTimeMillis() - 31_000L);
+        var ids = Set.of("idle", "busy", "stale", "changed");
+        when(eventPublisherProvider.getIfAvailable()).thenReturn(eventPublisher);
+        when(eventPublisher.connectedAgentIds()).thenReturn(ids);
+        when(agentRuntimeDao.findByAgentIds(ids)).thenReturn(rows);
+        monitor.refreshLocallyConnectedAgents();
+        verify(bindingDao, never()).tryLockForPresenceRefresh(31L);
+        verify(bindingDao, never()).tryLockForPresenceRefresh(32L);
+        verify(bindingDao).tryLockForPresenceRefresh(33L);
+        verify(bindingDao).tryLockForPresenceRefresh(34L);
+        org.mockito.Mockito.verifyNoInteractions(identityRegistryDao);
+    }
+
     private void stubActiveLocks(AgentRuntimeEntity current) {
         when(identityRegistryDao.findExactByBindingInScopeForUpdate(
                 "0", current.getClientId(), current.getOwnerJiacn(),

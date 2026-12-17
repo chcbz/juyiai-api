@@ -61,6 +61,13 @@ public class AgentStatusMonitor {
                     || !connectedAgentIds.contains(candidate.getAgentId())) {
                 continue;
             }
+            // A fresh snapshot can only suppress redundant work, never authorize a write.
+            // Reserve half the timeout for the fallback when presence frames stop arriving.
+            Long seen = candidate.getLastSeenAt();
+            if (seen != null && seen <= now && seen > now - heartbeatTimeoutSeconds * 500L
+                    && AgentStatusTransitionWorker.connectedStatus(candidate).equals(candidate.getStatus())) {
+                continue;
+            }
             try {
                 AgentStatusTransitionWorker.Transition transition =
                         transitionWorker.refreshConnected(candidate, now);
