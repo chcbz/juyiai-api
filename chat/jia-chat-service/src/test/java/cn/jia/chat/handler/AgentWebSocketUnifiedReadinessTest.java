@@ -4,6 +4,7 @@ import cn.jia.agent.entity.*;
 import cn.jia.agent.security.AgentRuntimeAuthenticationService;
 import cn.jia.agent.service.AgentService;
 import cn.jia.chat.dao.ChatMessageDao;
+import cn.jia.chat.service.HallAnnouncementService;
 import cn.jia.chat.service.ChatConversationEventBroker;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,27 @@ import static org.mockito.Mockito.*;
 
 /** Delivery/readiness slice; persistent fence authority is mocked, not claimed as cloud evidence. */
 class AgentWebSocketUnifiedReadinessTest {
+    @Test void presenceIsLiveOnlyEvenOnRepeatedReportsAndStatusChanges() throws Exception {
+        var f = new Fixture();
+        var session = f.session("socket", "agent-a");
+        f.register(session, true, true);
+        clearInvocations(session, f.announcements, f.messages);
+        var agent = new AgentRuntimeDTO();
+        agent.setAgentId("agent-a");
+        for (String status : List.of("online", "online", "offline")) {
+            agent.setStatus(status);
+            f.handler.publishAgentStatus("client", "owner", agent);
+        }
+        f.handler.publishAgentStatus("client", "different-owner", agent);
+        var sent = ArgumentCaptor.forClass(TextMessage.class);
+        verify(session, times(3)).sendMessage(sent.capture());
+        for (var frame : sent.getAllValues()) {
+            var json = new ObjectMapper().readTree(frame.getPayload());
+            assertEquals("agent.status", json.path("messageType").asText());
+            assertEquals("agent-a", json.path("data").path("agentId").asText());
+        }
+        verifyNoInteractions(f.announcements, f.messages);
+    }
     @Test void socketPresenceAndHeartbeatDoNotAdmitExecution() throws Exception {
         var f = new Fixture(); var session = f.session("socket", "agent-a");
         f.handler.afterConnectionEstablished(session);
@@ -213,6 +235,8 @@ class AgentWebSocketUnifiedReadinessTest {
         final AgentService service = mock(AgentService.class);
         final AgentRuntimeAuthenticationService auth = mock(AgentRuntimeAuthenticationService.class);
         final Set<String> current = new HashSet<>();
+        final HallAnnouncementService announcements = mock(HallAnnouncementService.class);
+        final ChatMessageDao messages = mock(ChatMessageDao.class);
         final AgentWebSocketHandler handler;
         @SuppressWarnings("unchecked") Fixture() {
             ObjectProvider<AgentService> provider = mock(ObjectProvider.class);
@@ -220,7 +244,7 @@ class AgentWebSocketUnifiedReadinessTest {
             when(service.register(any())).thenAnswer(inv -> new AgentRegisterResultDTO(
                     ((AgentRegisterDTO) inv.getArgument(0)).getAgentId(), "fixture-token", "online"));
             when(auth.isCurrentBinding(any(), any(), any(), any(), any(), any())).thenAnswer(inv -> current.contains(inv.getArgument(0)));
-            handler = new AgentWebSocketHandler(mock(ChatClient.class), provider, mock(ChatMessageDao.class), mock(ChatConversationEventBroker.class));
+            handler = new AgentWebSocketHandler(mock(ChatClient.class), provider, messages, mock(ChatConversationEventBroker.class), announcements);
             UnifiedRuntimeTestSupport.stub(auth);
             handler.setRuntimeAuthentication(auth);
         }

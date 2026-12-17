@@ -25,19 +25,6 @@ public class HallAnnouncementService {
     private final ChatMessageDao chatMessageDao;
 
     @Transactional(rollbackFor = Exception.class)
-    public void recordAgentStatus(Map<String, ?> payload) {
-        String agentId = stringValue(payload.get("agentId"));
-        String status = stringValue(payload.get("status"));
-        String content = "Agent " + defaultValue(agentId, "unknown") + " status changed to " + defaultValue(status, "unknown");
-        Map<String, Object> metadata = new HashMap<>();
-        metadata.put("eventType", "agent_status");
-        metadata.put("agentId", agentId);
-        metadata.put("status", status);
-        metadata.put("payload", payload);
-        saveSystemMessage(content, metadata);
-    }
-
-    @Transactional(rollbackFor = Exception.class)
     public void recordTaskEvent(String eventType, Map<String, ?> payload) {
         String taskId = stringValue(payload.get("taskId"));
         String content = "Task " + defaultValue(taskId, "unknown") + " event: " + defaultValue(eventType, "task_event");

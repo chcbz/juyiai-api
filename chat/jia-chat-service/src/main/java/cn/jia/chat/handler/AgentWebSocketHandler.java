@@ -2030,9 +2030,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
                     "id", Optional.ofNullable(agent.getCurrentTaskId()).orElse(""),
                     "title", Optional.ofNullable(agent.getCurrentTaskTitle()).orElse("")));
         }
-        if (hallAnnouncementService != null) {
-            hallAnnouncementService.recordAgentStatus(payload);
-        }
+        // Presence repeats on heartbeats. It is live state, not a chat announcement.
         broadcastEventToScope(clientId, ownerJiacn, "agent_status", payload);
     }
 
