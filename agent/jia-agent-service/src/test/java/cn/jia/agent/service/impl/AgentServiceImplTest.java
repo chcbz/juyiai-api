@@ -456,6 +456,7 @@ class AgentServiceImplTest extends BaseMockTest {
                 "1", "client-a", "owner-a", null, null)).thenReturn(List.of(runtime));
         when(agentPersonaDao.findCatalogPersona("1", "client-a", "wuyong"))
                 .thenReturn(null);
+        when(eventPublisherProvider.getIfAvailable()).thenReturn(eventPublisher);
         AgentRegisterDTO request = new AgentRegisterDTO();
         request.setAgentId("agent-owned");
 
@@ -465,6 +466,7 @@ class AgentServiceImplTest extends BaseMockTest {
         assertEquals(AgentConstants.STATUS_ONLINE, result.getStatus());
         // Admission, status projection and capability projection use the scoped catalog.
         verify(agentPersonaDao, times(3)).findCatalogPersona("1", "client-a", "wuyong");
+        verify(eventPublisher).publishCapabilityIndex(eq("client-a"), eq("owner-a"), any());
         verifyNoInteractions(agentTaskMetaDao);
     }
 
