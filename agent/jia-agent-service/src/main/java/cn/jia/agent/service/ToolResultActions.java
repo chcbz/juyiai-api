@@ -117,20 +117,29 @@ public class ToolResultActions implements TaskResultActionService {
          AND (result_action->>'$.receipt.phase' IS NULL OR
               (result_action->>'$.receipt.phase'='CHECK' AND CAST(result_action->>'$.receipt.until' AS UNSIGNED)<=?))
         """;
-    // Discover without locking the pending-order index. Lock and recheck the exact order before every effect.
-    private Order select(Proof proof,String operation,VideoResultSkill.Selection selection) {
-        var s=scope(proof);long now=System.currentTimeMillis();
+    // Discovery is only a hint. Authorize before the order lock, then recheck scope,
+    // deadline and phase under that lock (including when another consumer won the race).
+    private record Candidate(String operation,String filter,VideoResultSkill.Selection selection) {}
+    private List<Object> parameters(Proof proof,VideoResultSkill.Selection selection) {
+        var s=scope(proof);
+        long now=System.currentTimeMillis();
         var args=new java.util.ArrayList<Object>(List.of(s.tenantId(),s.clientId(),s.ownerJiacn(),s.agentId(),now));
-        String filter=OWNED;
-        if(operation==null) {
-            filter+=selection==null?MESSAGE:VIDEO;
-            if(selection!=null)args.addAll(List.of(selection.publicationSha(),selection.mid(),now));
-            var candidates=db.queryForList("SELECT operation_sha "+filter+" ORDER BY next_review_at,operation_sha LIMIT 1",String.class,args.toArray());
-            if(candidates.isEmpty())return null;
-            operation=candidates.getFirst();
-        }
-        args.add(operation);
-        var rows=db.query("SELECT operation_sha,publication_sha,result_action "+filter+" AND operation_sha=? FOR UPDATE",
+        if(selection!=null)args.addAll(List.of(selection.publicationSha(),selection.mid(),now));
+        return args;
+    }
+    private Candidate discover(Proof proof,VideoResultSkill.Selection selection) {
+        String filter=OWNED+(selection==null?MESSAGE:VIDEO);
+        var candidates=db.queryForList("SELECT operation_sha "+filter+" ORDER BY next_review_at,operation_sha LIMIT 1",
+                String.class,parameters(proof,selection).toArray());
+        return candidates.isEmpty()?null:new Candidate(candidates.getFirst(),filter,selection);
+    }
+    private Order select(Proof proof,String operation) {
+        return lockOrder(proof,new Candidate(operation,OWNED,null));
+    }
+    private Order lockOrder(Proof proof,Candidate candidate) {
+        var args=parameters(proof,candidate.selection());
+        args.add(candidate.operation());
+        var rows=db.query("SELECT operation_sha,publication_sha,result_action "+candidate.filter()+" AND operation_sha=? FOR UPDATE",
                 (r,i)->new Order(r.getString(1),r.getString(2),JSON.readValue(r.getString(3),Action.class)),args.toArray());
         if(rows.isEmpty())return null;
         var order=rows.getFirst();
@@ -153,8 +162,10 @@ public class ToolResultActions implements TaskResultActionService {
     @Transactional(propagation=Propagation.MANDATORY)
     public List<MessageSendSkill.Delivery> takeMessage(Proof p,String id,String sha) {
         var s=scope(p);
+        var candidate=discover(p,null);
+        if(candidate==null)return List.of();
         String binding=messages.resultBinding(s,new MessageSendSkill.Selection(p.installationId(),p.hostId(),id,sha));
-        var order=select(p,null,null);
+        var order=lockOrder(p,candidate);
         if(order==null)return List.of();
         var a=order.action;var args=a.parameters;var prior=a.receipt;
         String text;
@@ -172,7 +183,7 @@ public class ToolResultActions implements TaskResultActionService {
     public MessageSendSkill.Result finishMessage(Proof p,String operation,String nonce,String status) {
         require(operation!=null && nonce!=null && status!=null && Set.of("ACCEPTED","REJECTED","UNKNOWN","EXPIRED","UNCONFIGURED").contains(status),400,"INVALID_MESSAGE_RESULT");
         String binding=messages.resultBinding(scope(p),null);
-        var order=select(p,operation,null);var r=order==null?null:order.action.receipt;
+        var order=select(p,operation);var r=order==null?null:order.action.receipt;
         require(r!=null && "SENDING".equals(r.phase) && r.until>System.currentTimeMillis() && binding.equals(r.binding)
                 && claim(p,operation,nonce).equals(r.claimSha),409,"MESSAGE_CONFLICT");
         save(order,new Receipt(status,binding,null,System.currentTimeMillis(),r.materialSha,r.bvid));
@@ -180,8 +191,14 @@ public class ToolResultActions implements TaskResultActionService {
     }
     @Transactional(propagation=Propagation.MANDATORY)
     public List<VideoResultSkill.Job> takeVideo(Proof p,VideoResultSkill.Selection selection) {
+        videos.validateSelection(selection);
+        var candidate=discover(p,selection);
+        if(candidate==null){
+            videos.observeIdle(p,selection);
+            return List.of();
+        }
         String binding=videos.observe(p,selection);
-        var order=select(p,null,selection);
+        var order=lockOrder(p,candidate);
         if(order==null)return List.of();
         messages.resultBinding(scope(p),null);
         var a=order.action;var prior=a.receipt;
@@ -196,7 +213,7 @@ public class ToolResultActions implements TaskResultActionService {
     public String updateVideo(Proof p,String verb,VideoResultSkill.Update u) {
         require(u!=null && u.operation()!=null && u.claim()!=null && u.claim().length()==36,400,"INVALID_VIDEO_UPDATE");
         String binding=videos.binding(p,u.selection());
-        var order=select(p,u.operation(),null);var r=order==null?null:order.action.receipt;
+        var order=select(p,u.operation());var r=order==null?null:order.action.receipt;
         boolean seal="seal".equals(verb), publish="public".equals(verb), reject="reject".equals(verb);
         require((seal || publish || reject) && (reject || u.materialSha()!=null && u.materialSha().matches("[0-9a-f]{64}"))
                 && (publish ? u.bvid()!=null && u.bvid().matches("BV[0-9A-Za-z]{10}"):u.bvid()==null),400,"INVALID_VIDEO_RECEIPT");

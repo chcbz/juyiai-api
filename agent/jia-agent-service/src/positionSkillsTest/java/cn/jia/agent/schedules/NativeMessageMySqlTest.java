@@ -83,10 +83,12 @@ class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
         db.update(insert,text,sha,sha,"task",snapshot);
         java.util.function.Function<String,String> load=key->db.queryForObject("SELECT result_action FROM agent_quick_tool_order WHERE operation_sha=?",String.class,key);
         assertTrue(actions.takeMessage(proof,"install",sha).isEmpty());
+        verifyNoInteractions(installed);
         assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,text,load.apply(text),artifact));
         db.update("UPDATE agent_persona_binding SET status=0");
         assertTrue(actions.takeMessage(proof,"install",sha).isEmpty());
         db.update("UPDATE agent_persona_binding SET status=1");
+        assertThrows(PositionSkillException.class,()->tx.execute(t->actions.takeMessage(proof,"wrong",sha)));
         tx.executeWithoutResult(t->{assertEquals(1,actions.takeMessage(proof,"install",sha).size());t.setRollbackOnly();});
         var ticket=tx.execute(t->actions.takeMessage(proof,"install",sha).getFirst());
         assertEquals(content,ticket.content());assertEquals("test@example.org",ticket.account());
@@ -112,7 +114,16 @@ class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
         var select=new VideoResultSkill.Selection("123",sha,new VideoResultSkill.Pin("video-create",sha),new VideoResultSkill.Pin("bilibili-publish",sha));
         assertThrows(PositionSkillException.class,()->video.boundMid(scope,sha));
         tx.executeWithoutResult(t->assertTrue(actions.takeVideo(proof,select).isEmpty()));
+        clearInvocations(installed);
+        tx.executeWithoutResult(t->assertTrue(actions.takeVideo(proof,select).isEmpty()));
+        verifyNoInteractions(installed);
         assertEquals("123",video.boundMid(scope,sha));
+        verify(installed).readCurrent(scope);
+        clearInvocations(installed);
+        tx.executeWithoutResult(t->{assertTrue(actions.takeVideo(changed,select).isEmpty());t.setRollbackOnly();});
+        verify(installed).readCurrent(scope);
+        var invalid=new VideoResultSkill.Selection("123",sha,new VideoResultSkill.Pin("wrong",sha),select.publisher());
+        assertThrows(PositionSkillException.class,()->tx.execute(t->actions.takeVideo(proof,invalid)));
         assertThrows(PositionSkillException.class,()->video.boundMid(new Scope("t","c","other","a"),sha));
         assertThrows(PositionSkillException.class,()->video.boundMid(scope,hash("other publication")));
         tx.executeWithoutResult(t->{
@@ -127,7 +138,9 @@ class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
         assertFalse(actions.execute(owner,order,intent.replace("PUBLIC","DRAFT"),artifact));
         assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,order,load.apply(order),artifact));
         assertTrue(actions.takeVideo(proof,new VideoResultSkill.Selection("321",sha,select.creator(),select.publisher())).isEmpty());
+        clearInvocations(installed);
         var job=tx.execute(t->actions.takeVideo(proof,select).getFirst());
+        verify(installed, times(2)).readCurrent(scope);
         assertEquals(content,job.content());assertTrue(actions.takeVideo(proof,select).isEmpty());
         var seal=new VideoResultSkill.Update(select,order,job.claim(),sha,null);
         assertEquals("CHECK",actions.updateVideo(proof,"seal",seal));

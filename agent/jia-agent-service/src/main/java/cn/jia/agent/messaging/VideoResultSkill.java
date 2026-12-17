@@ -57,7 +57,14 @@ public class VideoResultSkill {
         return digest(s.tenantId(),s.clientId(),s.ownerJiacn(),s.agentId(),mid,publication,parts);
     }
     // Runtime polls every 30s, including when there are no orders. Never infer an account from old orders.
-    private record Account(String mid,String publication,String digest,long observedAt) {
+    private record Presence(Selection selection,String installation,String host,String instance,long generation) {
+        static Presence of(Proof proof,Selection selection) {
+            return new Presence(selection,proof.installationId(),proof.hostId(),proof.scope().runtimeInstanceId(),proof.sessionGeneration());
+        }
+    }
+    private record Account(Presence presence,String digest,long observedAt) {
+        String mid(){return presence.selection().mid();}
+        String publication(){return presence.selection().publicationSha();}
         boolean expired(long now) { return now-observedAt>=90_000_000_000L; }
     }
     private final ConcurrentHashMap<Scope,Account> accounts=new ConcurrentHashMap<>();
@@ -87,9 +94,23 @@ public class VideoResultSkill {
     public String resultBinding(Scope scope,String mid,String publication) {
         return binding(scope,mid,publication,null,null);
     }
+    public void validateSelection(Selection selection) {
+        require(selection!=null,400,"VIDEO_SELECTION_REQUIRED");
+        require(enabled && mid(selection.mid()) && sha(selection.publicationSha()),403,"VIDEO_UNAVAILABLE");
+    }
+    // Only refresh presence for an identical live session and pins. This is not a grant:
+    // boundMid, actual claims and updates always verify current installation authority.
+    public void observeIdle(Proof proof,Selection selection) {
+        var scope=scope(proof);
+        var previous=accounts.get(scope);
+        long now=System.nanoTime();
+        if(previous!=null && !previous.expired(now) && previous.presence().equals(Presence.of(proof,selection))) {
+            rememberAfterCommit(scope,new Account(previous.presence(),previous.digest(),now));
+        } else observe(proof,selection);
+    }
     public String observe(Proof proof,Selection selection) {
         String digest=binding(proof,selection);
-        rememberAfterCommit(scope(proof),new Account(selection.mid(),selection.publicationSha(),digest,System.nanoTime()));
+        rememberAfterCommit(scope(proof),new Account(Presence.of(proof,selection),digest,System.nanoTime()));
         return digest;
     }
     @org.springframework.scheduling.annotation.Scheduled(fixedDelay=60000)
