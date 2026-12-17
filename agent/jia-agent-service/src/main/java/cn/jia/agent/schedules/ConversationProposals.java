@@ -52,7 +52,10 @@ public class ConversationProposals {
     }
     private Object locked(OwnerScope s,Actor actor,ConversationView c,String action,Request r) {
         String chat=c.conversationId(),user=actor.actorId();long generation=c.lifecycleGeneration();
-        require(Set.of("private","bounty").contains(c.scopeType()) && !WorkspaceConversationAccessService.reserved(c.scopeKey()),404,"RESOURCE_NOT_FOUND");
+        // Count participants before filtering bindings: a group can have only one bound member.
+        boolean ordinary = "private".equals(c.scopeType()) && c.taskId()==null
+                || "bounty".equals(c.scopeType()) && c.taskId()!=null;
+        require(ordinary && c.targetAgentIds().size()==1 && !WorkspaceConversationAccessService.reserved(c.scopeKey()),404,"RESOURCE_NOT_FOUND");
         Source source=null;
         if(c.taskId()!=null) {
             String state=cards.task(s,c.taskId());

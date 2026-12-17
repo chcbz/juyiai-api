@@ -32,6 +32,14 @@ public interface ActionProposalMapper {
           AND conversation_type='juyiting' AND sender_type='user' AND message_type='USER' FOR SHARE
         """)
     String message(@Param("s") OwnerScope s,@Param("chat") String chat,@Param("message") long message);
-    @Select("SELECT reward_status FROM agent_task_meta WHERE "+ToolScheduleMapper.OWN+" AND task_id=#{task} FOR SHARE")
+    // An ordinary task charge is not an escrow-funded bounty. Only the latter is excluded.
+    @Select("""
+        SELECT t.reward_status FROM agent_task_meta t
+        WHERE t.tenant_id=#{s.tenantId} AND t.client_id=#{s.clientId} AND t.owner_jiacn=#{s.ownerJiacn}
+          AND t.task_id=#{task} AND t.collaboration_mode='single' AND t.max_agents=1
+          AND NOT EXISTS (SELECT 1 FROM agent_task_funding f WHERE f.tenant_id=#{s.tenantId}
+            AND f.client_id=#{s.clientId} AND f.task_id=#{task} FOR SHARE)
+        FOR SHARE
+        """)
     String task(@Param("s") OwnerScope s,@Param("task") String task);
 }

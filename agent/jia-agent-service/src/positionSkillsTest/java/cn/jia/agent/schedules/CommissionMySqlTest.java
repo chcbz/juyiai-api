@@ -1,6 +1,8 @@
 package cn.jia.agent.schedules;
 
 import cn.jia.agent.schedules.ConversationProposals.*;
+import cn.jia.chat.service.WorkspaceConversationAccessService;
+import cn.jia.chat.service.WorkspaceConversationAccessService.ConversationView;
 import cn.jia.agent.dao.*;
 import cn.jia.agent.dao.impl.*;
 import cn.jia.agent.entity.HallItemRow;
@@ -331,6 +333,29 @@ class CommissionMySqlTest extends SkillManagementMySqlFixture {
         for(String table:tables)assertEquals(1,count(table),table);
         assertEquals(0,wallet());assertEquals("1",detail(plan).usedWen());
         }
+    }
+    @Test void cardsExcludeTaskPrivateGroupsFundedAndClosedThreadsBeforeAnyMutation() {
+        db.execute("ALTER TABLE agent_task_meta ADD collaboration_mode VARCHAR(20) DEFAULT 'single', ADD max_agents INT DEFAULT 1");
+        db.execute("CREATE TABLE agent_task_funding(tenant_id VARCHAR(50),client_id VARCHAR(50),task_id VARCHAR(100))");
+        db.update("INSERT INTO agent_task_meta(tenant_id,client_id,owner_jiacn,task_id,reward_status) VALUES('0','client','owner','t','running')");
+        var chat=mock(WorkspaceConversationAccessService.class);
+        var one=List.of("agent");
+        var views=Map.of("11",new ConversationView("11","bounty","task:t","t",one,2,3),
+                "12",new ConversationView("12","private","task:t:agent:agent","t",one,2,3),
+                "13",new ConversationView("13","bounty","task:t","t",List.of("agent","unbound"),2,3),
+                "14",new ConversationView("14","private","subject:TOOL_DRAFT:reserved",null,one,2,3));
+        when(chat.withLockedAccessible(any(),any(),any())).thenAnswer(call->
+                call.<java.util.function.Function<ConversationView,Object>>getArgument(2).apply(views.get(call.getArgument(1,String.class))));
+        var proposals=new ConversationProposals(chat,cardMapper,rows,plans);
+        java.util.function.Consumer<String> denied=id->assertEquals(404,assertThrows(PositionSkillException.class,
+                ()->write(()->proposals.handle(actor,id,"resolve",null))).status());
+        assertEquals(one,((Context)write(()->proposals.handle(actor,"11","resolve",null))).agents());
+        for(String id:List.of("12","13","14"))denied.accept(id);
+        db.update("UPDATE agent_task_meta SET max_agents=2");denied.accept("11");
+        db.update("UPDATE agent_task_meta SET max_agents=1,reward_status='completed'");denied.accept("11");
+        db.update("UPDATE agent_task_meta SET reward_status='assigned'");
+        db.update("INSERT INTO agent_task_funding VALUES('0','client','t')");denied.accept("11");
+        assertEquals(0,count("chat_action_proposal"));
     }
     @Test void privateCardsReviseConsumeOnceAndCannotCrossOwnerOrGeneration() {
         var chat=mock(cn.jia.chat.service.WorkspaceConversationAccessService.class);
