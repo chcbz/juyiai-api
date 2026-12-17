@@ -822,9 +822,10 @@ public class AgentServiceImpl implements AgentService, cn.jia.agent.service.reco
             validateAgentStatus(request.getStatus());
             entity.setStatus(request.getStatus());
         }
+        // Idle bridge reports use empty strings; periodic presence omits both fields.
         boolean capabilityChanged = !Objects.equals(previousStatus, entity.getStatus())
-                || !Objects.equals(entity.getCurrentTaskId(), request.getCurrentTaskId())
-                || !Objects.equals(entity.getCurrentTaskTitle(), request.getCurrentTaskTitle());
+                || !Objects.toString(entity.getCurrentTaskId(), "").equals(Objects.toString(request.getCurrentTaskId(), ""))
+                || !Objects.toString(entity.getCurrentTaskTitle(), "").equals(Objects.toString(request.getCurrentTaskTitle(), ""));
         entity.setCurrentTaskId(request.getCurrentTaskId());
         entity.setCurrentTaskTitle(request.getCurrentTaskTitle());
         entity.setErrorMessage(request.getErrorMessage());

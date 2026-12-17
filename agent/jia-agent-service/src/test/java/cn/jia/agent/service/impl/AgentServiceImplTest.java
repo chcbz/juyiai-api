@@ -926,6 +926,25 @@ class AgentServiceImplTest extends BaseMockTest {
     }
 
     @Test
+    void omittedIdleTaskAndEmptyBridgeFieldsAreEquivalentInBothDirections() {
+        AgentRuntimeEntity existing = ownedAgent(
+                "agent-001", "吴用", AgentConstants.STATUS_ONLINE, "[]");
+        existing.setCurrentTaskId("");
+        existing.setCurrentTaskTitle("");
+        when(agentRuntimeDao.findByAgentId("agent-001")).thenReturn(existing);
+        when(eventPublisherProvider.getIfAvailable()).thenReturn(eventPublisher);
+        AgentStatusDTO presence = new AgentStatusDTO();
+        presence.setStatus(AgentConstants.STATUS_ONLINE);
+        agentService.updateStatus("agent-001", presence);
+        presence.setCurrentTaskId("");
+        presence.setCurrentTaskTitle("");
+        agentService.updateStatus("agent-001", presence);
+        verify(eventPublisher, times(2)).publishAgentStatus(any(), any(), any());
+        verify(eventPublisher, never()).publishCapabilityIndex(any(), any(), any());
+        verify(agentRuntimeDao, never()).findRosterByOwner(any(), any(), any(), any(), any());
+    }
+
+    @Test
     void taskAssignmentRenameAndClearRefreshRosterEvenWhenOnline() {
         AgentRuntimeEntity existing = ownedAgent(
                 "agent-001", "吴用", AgentConstants.STATUS_ONLINE, "[]");
