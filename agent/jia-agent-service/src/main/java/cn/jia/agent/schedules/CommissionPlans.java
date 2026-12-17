@@ -69,10 +69,14 @@ public class CommissionPlans {
                 JSON.readValue(p.templateJson(),Template.class),ToolSchedules.decode(p.ruleJson()),p.spendId(),version(p.spendVersion()));
     }
     @Transactional(isolation=Isolation.READ_COMMITTED)
-    public RunPage history(Actor actor,String ref,String cursor) {
+    public RunPage history(Actor actor,String ref,String cursor) {return history(actor,ref,cursor,null);}
+    public List<Notice> notices(Actor actor) {return rows.notices(scope(actor),actor.actorId());}
+    public List<Material> materials(Actor actor) {return rows.materials(scope(actor));}
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    public RunPage history(Actor actor,String ref,String cursor,String filter) {
         var s=scope(actor);var p=lock(s,actor.actorId(),ref);
         require(cursor==null || cursor.matches("[a-f0-9-]{36}"),400,"INVALID_CURSOR");
-        var page=rows.history(s,actor.actorId(),p.id(),cursor);
+        var page=rows.history(s,actor.actorId(),p.id(),cursor,filter);
         boolean more=page.size()>20;
         return new RunPage(more?page.subList(0,20):page,more?page.get(19).id():null,more);
     }
@@ -89,16 +93,34 @@ public class CommissionPlans {
     }
     static String digest(OwnerScope s,String payer,String bindingSha,String template,String rule) {
         return hash(SkillCanonicalJson.write(List.of(s.tenantId(),s.clientId(),s.ownerJiacn(),payer,bindingSha,
-                ToolSchedules.decode(template),ToolSchedules.decode(rule),"FIXED_FALLBACK:1:WEN:1")));
+                ToolSchedules.decode(template),ToolSchedules.decode(rule),bounded(template)?"BOUNDED_QUOTE_V1:WEN":"FIXED_FALLBACK:1:WEN:1")));
     }
-    private static long positive(String text) {
+    static boolean bounded(String template) {
+        return "BOUNDED_QUOTE_V1".equals(JSON.readValue(template,Template.class).capability().get("priceMode"));
+    }
+    static Material resolve(CommissionMapper rows,OwnerScope scope,Map<String,String> cap) {
+        require(cap!=null && "REQUEST".equals(cap.get("kind")),400,"INVALID_DRAFT");
+        var allowed=new HashMap<String,String>();allowed.put("kind","REQUEST");
+        if(cap.containsKey("priceMode"))allowed.put("priceMode","BOUNDED_QUOTE_V1");
+        String id=cap.get("fileId");
+        if(id!=null) {
+            require(clean(id,100),400,"INVALID_DRAFT");
+            allowed.put("inputMode","LATEST_TEXT");allowed.put("fileId",id);
+        }
+        require(allowed.equals(cap),400,"INVALID_DRAFT");
+        if(id==null)return null;
+        var file=rows.material(scope,id);
+        require(file!=null && id.equals(file.fileId()),422,"MATERIAL_UNAVAILABLE");return file;
+    }
+    static long positive(String text) {
         require(text!=null && text.matches("[1-9][0-9]{0,18}"),400,"INVALID_LIMIT");return Long.parseLong(text);
     }
     private Prepared prepare(OwnerScope s,String payer,Plan p,Draft d) {
         var t=d.template();var r=d.rule();var a=d.spendingAuthorization();
         require(Integer.valueOf(1).equals(d.schemaVersion()) && t!=null && r!=null && clean(t.title(),200)
                 && clean(t.agentId(),100) && t.instruction()!=null && !t.instruction().isBlank() && t.instruction().length()<=20000
-                && "MANUAL".equals(t.acceptance()) && Map.of("kind","REQUEST").equals(t.capability()),400,"INVALID_DRAFT");
+                && "MANUAL".equals(t.acceptance()),400,"INVALID_DRAFT");
+        resolve(rows,s,t.capability());
         require("SKIP".equals(r.get("misfire")) && "Asia/Shanghai".equals(r.get("zone")) &&
                 ("ONCE".equals(r.get("mode")) || ("CALENDAR".equals(r.get("mode")) && List.of("DAYS","WEEKS","MONTHS").contains(r.get("unit"))
                 && r.get("times") instanceof List<?> times && times.size()==1 && (!r.containsKey("days") || r.get("days") instanceof List<?> days && days.size()==1))),400,"INVALID_RULE");
@@ -127,7 +149,7 @@ public class CommissionPlans {
             points=points.stream().filter(ms->ms<cutoff).toList();
         }
         var sha=hash(canonical(Arrays.asList(digest,points.getFirst(),a,d.planId(),d.revision(),d.expectedSpendVersion())));
-        var price=Map.of("kind","ESTIMATE","currency","WEN","amountWen","1","basisRef","FIXED_FALLBACK_V1");
+        var price=bounded(template)?Map.of("kind","AT_DISPATCH","currency","WEN","basisRef","BOUNDED_QUOTE_V1"):Map.of("kind","ESTIMATE","currency","WEN","amountWen","1","basisRef","FIXED_FALLBACK_V1");
         return new Prepared(new Preview(sha,points,price,"MANUAL",a!=null,a==null?List.of("SPEND_REQUIRED"):List.of()),bindingSha,digest,template,ruleJson,per,monthly,expires);
     }
     @Transactional(isolation=Isolation.READ_COMMITTED)

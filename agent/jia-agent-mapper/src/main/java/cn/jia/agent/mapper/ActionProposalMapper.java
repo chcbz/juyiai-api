@@ -32,6 +32,13 @@ public interface ActionProposalMapper {
           AND conversation_type='juyiting' AND sender_type='user' AND message_type='USER' FOR SHARE
         """)
     String message(@Param("s") OwnerScope s,@Param("chat") String chat,@Param("message") long message);
+    record Message(String id,String text) {}
+    @Select("""
+        SELECT CAST(id AS CHAR),content FROM chat_message WHERE conversation_id=#{chat} AND BINARY conversation_id=BINARY #{chat}
+          AND BINARY tenant_id=BINARY #{s.tenantId} AND BINARY client_id=BINARY #{s.clientId} AND BINARY jiacn=BINARY #{s.ownerJiacn}
+          AND conversation_type='juyiting' AND sender_type='user' AND message_type='USER' ORDER BY id DESC LIMIT 1
+        """)
+    Message latest(@Param("s") OwnerScope s,@Param("chat") String chat);
     // An ordinary task charge is not an escrow-funded bounty. Only the latter is excluded.
     @Select("""
         SELECT t.reward_status FROM agent_task_meta t

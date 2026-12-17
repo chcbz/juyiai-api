@@ -111,13 +111,18 @@ public interface ToolScheduleMapper {
         SELECT r.id,r.scheduled_at,r.decided_at,r.decision,r.reason,o.task_id,UPPER(o.acceptance_status),
                JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.input'))
         """ + FROM_RUN + """
+          AND (#{filter} IS NULL OR r.decision=#{filter}
+            OR (#{filter}='DONE' AND UPPER(o.acceptance_status) IN ('COMPLETED','ACCEPTED'))
+            OR (#{filter}='TODO' AND UPPER(o.acceptance_status) IN ('REVIEWING','PENDING','PENDING_ACCEPTANCE'))
+            OR (#{filter}='FAILED' AND (r.decision='REJECTED' OR UPPER(o.acceptance_status) IN ('FAILED','CANCELLED','REJECTED'))))
           AND r.plan_id=#{id} AND (#{cursor} IS NULL OR (r.decided_at,r.id) <
               (SELECT c.decided_at,c.id FROM agent_commission_run c WHERE c.id=#{cursor}
                AND c.plan_id=r.plan_id AND c.plan_kind=r.plan_kind AND c.tenant_id=r.tenant_id
                AND c.client_id=r.client_id AND c.owner_jiacn=r.owner_jiacn))
         ORDER BY r.decided_at DESC,r.id DESC LIMIT 21
         """)
-    List<Occurrence> history(@Param("s") OwnerScope s,@Param("id") String id,@Param("cursor") String cursor);
+    List<Occurrence> filteredHistory(@Param("s") OwnerScope s,@Param("id") String id,@Param("cursor") String cursor,@Param("filter") String filter);
+    default List<Occurrence> history(OwnerScope s,String id,String cursor) {return filteredHistory(s,id,cursor,null);}
 
     @Select("SELECT CONCAT('t_',t.id),r.id,t.tool_title,r.scheduled_at,t.state='DELETED' " + FROM_RUN
             + " AND r.task_id=#{task} AND o.task_id IS NOT NULL")

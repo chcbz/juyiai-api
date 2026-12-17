@@ -25,13 +25,19 @@ public final class CommissionController {
     private final ConversationProposals proposals;
     private final CommissionJob job;
     public CommissionController(CommissionPlans plans,ConversationProposals proposals,CommissionJob job){this.plans=plans;this.proposals=proposals;this.job=job;}
+    @GetMapping("/notices") public ResponseEntity<?> notices(Authentication auth,HttpServletRequest request) {
+        return response(Map.of("items",plans.notices(actor(auth,request))));
+    }
+    @GetMapping("/materials") public ResponseEntity<?> materials(Authentication auth,HttpServletRequest request) {
+        return response(Map.of("items",plans.materials(actor(auth,request))));
+    }
     @PostMapping("/{ref}/run-now")
     public ResponseEntity<?> runNow(Authentication auth,HttpServletRequest request,@PathVariable String ref) {
         return response(job.runNow(actor(auth,request),ref,request.getHeader("Idempotency-Key"),parse(readBounded(request),CommissionJob.Once.class)));
     }
     @GetMapping("/conversations/{chat}/proposals")
     public ResponseEntity<?> resolve(Authentication auth,HttpServletRequest request,@PathVariable String chat) {
-        return response(proposals.handle(actor(auth,request),chat,"resolve",null));
+        return response(proposals.handle(actor(auth,request),chat,"v1".equals(request.getParameter("suggestions"))?"suggest":"resolve",null));
     }
     @PostMapping("/conversations/{chat}/proposals/{action:open|revise|cancel|confirm}")
     public ResponseEntity<?> proposal(Authentication auth,HttpServletRequest request,@PathVariable String chat,@PathVariable String action) {

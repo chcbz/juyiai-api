@@ -121,7 +121,7 @@ class CommissionMySqlTest extends SkillManagementMySqlFixture {
         when(creation.create(any(),anyString(),any())).thenAnswer(call->{
             var dto=new AgentTaskDTO();dto.setId(UUID.randomUUID().toString());dto.setTaskVersion("0");
             db.update("INSERT INTO agent_task_meta VALUES ('0','client','owner',?,'assigned')",dto.getId());failAt("create");
-            return new AgentTaskCreationOperationService.Result(new AgentTaskCreationOperationService.Receipt(2,"op",dto.getId(),1,"COMMITTED",List.of(),dto),false);
+            return new AgentTaskCreationOperationService.Result(new AgentTaskCreationOperationService.Receipt(2,"op",dto.getId(),1,"COMMITTED",call.<AgentTaskCreationOperationService.CreateCommand>getArgument(2).inputRefs(),dto),false);
         });
         when(quotes.quote(eq(actor),anyString(),anyString(),any())).thenAnswer(call->{
             String id=call.getArgument(1);var q=billing.storeFixedFallback(task(id),binding,"payer",TaskQuoteBatches.Reason.OUT_OF_DISTRIBUTION);failAt("quote");
@@ -365,6 +365,10 @@ class CommissionMySqlTest extends SkillManagementMySqlFixture {
         var proposals=new ConversationProposals(chat,cardMapper,rows,plans);
         db.execute("CREATE TABLE chat_message(id BIGINT PRIMARY KEY,conversation_id VARCHAR(50),tenant_id VARCHAR(50),client_id VARCHAR(50),jiacn VARCHAR(50),conversation_type VARCHAR(20),sender_type VARCHAR(20),message_type VARCHAR(20),content TEXT)");
         for(int i=1;i<4;i++)db.update("INSERT INTO chat_message VALUES (?,'11','0','client','owner','juyiting','user','USER','提交摘要')",i);
+        db.update("UPDATE chat_message SET content='以后每天早上八点给我整理行业新闻' WHERE id=3");
+        var suggested=(ConversationProposals.Suggested)write(()->proposals.handle(actor,"11","suggest",null));
+        assertEquals("08:00",suggested.suggestion().time());assertEquals("3",suggested.suggestion().messageId());
+        assertEquals(0,count("chat_action_proposal"));
         var input=new Request("2","1","COMMISSION_CREATE",null,null,null);
         var open=(Open)write(()->proposals.handle(actor,"11","open",input));
         assertEquals(open,write(()->proposals.handle(actor,"11","open",input)));
@@ -399,6 +403,52 @@ class CommissionMySqlTest extends SkillManagementMySqlFixture {
         assertEquals("PAUSED",detail(p).plan().state());assertEquals(0,detail(p).plan().completed());
         assertEquals(result.runId(),plans.source(actor,result.taskId()).runId());
         assertThrows(PositionSkillException.class,()->job.runNow(actor,p.planId(),"other",body));
+    }
+    @Test void suggestionsNeverInferPermissionOrAmbiguousSchedules() {
+        for(String v:List.of("不要每天八点整理新闻","每天八点整理新闻吗？","明天8:60通知我","每天八点和九点整理新闻","每天八点发到https://example.com","以后改到八点","每周一二八点做简报","随时整理新闻"))
+            assertNull(ScheduleSuggestion.parse("1",v,false),v);
+        assertEquals("20:30",ScheduleSuggestion.parse("1","每周一晚上八点半整理新闻",false).time());
+        assertEquals(12,ScheduleSuggestion.parse("1","每月12日上午9:30核对进度",false).day());
+        assertEquals("ONCE",ScheduleSuggestion.parse("1","明天08:30整理简报",false).unit());
+        assertEquals("COMMISSION_RESCHEDULE",ScheduleSuggestion.parse("1","以后改到八点",true).kind());
+    }
+    @Test void releasedTerminalMayRedoOnceAndOnlyItsOwnerSeesNotice() {
+        var plan=create("original");job.executeScheduled(due(plan));
+        db.update("UPDATE agent_task_meta SET reward_status='cancelled'");
+        db.update("UPDATE agent_commission_plan SET state='ENDED',next_at=null");
+        var parent=write(()->plans.history(actor,plan.planId(),null,"FAILED")).items().getFirst();
+        assertFalse(parent.canRedo());assertTrue(write(()->plans.history(actor,plan.planId(),null,"DONE")).items().isEmpty());
+        assertEquals("CANCELLED",plans.notices(actor).getFirst().status());assertTrue(plans.notices(new Actor("other","0","client","owner")).isEmpty());
+        var cmd=new CommissionJob.Once("2",parent.id(),"1",true,false);
+        assertThrows(PositionSkillException.class,()->job.runNow(actor,plan.planId(),"retry",cmd));
+        write(()->billing.release(task(parent.taskId()),true));
+        assertTrue(write(()->plans.history(actor,plan.planId(),null)).items().getFirst().canRedo());
+        var redo=job.runNow(actor,plan.planId(),"retry",cmd);assertEquals(redo,job.runNow(actor,plan.planId(),"retry",cmd));
+        assertNotEquals(parent.taskId(),redo.taskId());assertEquals("ENDED",detail(plan).plan().state());
+        db.update("UPDATE agent_task_meta SET reward_status='completed' WHERE task_id=?",redo.taskId());
+        write(()->billing.capture(task(redo.taskId())));
+        assertEquals(1,write(()->plans.history(actor,plan.planId(),null,"DONE")).items().size());
+        assertThrows(PositionSkillException.class,()->job.runNow(actor,plan.planId(),"again",cmd));
+    }
+    @Test void latestOwnedTextAndBoundedPricingAreExplicit() {
+        var mean=new TaskQuoteBatches.Summary("GROUP_MEAN","1",10,"PUBLISHED");
+        assertFalse(CommissionDispatch.validPrice(mean,2,false));assertTrue(CommissionDispatch.validPrice(mean,2,true));
+        assertFalse(CommissionDispatch.validPrice(new TaskQuoteBatches.Summary("GROUP_MEAN","1",0,"PUBLISHED"),2,true));
+        db.execute("CREATE TABLE agent_personal_workspace_file(tenant_id VARCHAR(20),client_id VARCHAR(20),owner_jiacn VARCHAR(20),file_id VARCHAR(20),display_name VARCHAR(20),latest_version INT,source_kind VARCHAR(20),media_family VARCHAR(20),state VARCHAR(20))");
+        db.execute("CREATE TABLE agent_personal_workspace_file_version(tenant_id VARCHAR(20),client_id VARCHAR(20),owner_jiacn VARCHAR(20),file_id VARCHAR(20),version INT)");
+        db.update("INSERT INTO agent_personal_workspace_file VALUES('0','client','owner','file','资料',1,'UPLOAD','TEXT','ACTIVE')");
+        db.update("INSERT INTO agent_personal_workspace_file_version VALUES('0','client','owner','file',1),('0','client','owner','file',2)");
+        assertEquals(1,plans.materials(actor).size());assertTrue(plans.materials(new Actor("other","0","client","other")).isEmpty());
+        var t=new Template("阅读","摘要","agent",Map.of("kind","REQUEST","fileId","file","inputMode","LATEST_TEXT","priceMode","BOUNDED_QUOTE_V1"),"MANUAL");
+        var raw=new Draft(1,t,rule,terms,null,null,null,null,null);var preview=write(()->plans.preview(actor,raw));
+        assertEquals("AT_DISPATCH",preview.pricing().get("kind"));assertFalse(preview.pricing().containsKey("amountWen"));
+        var d=new Draft(1,t,rule,terms,preview.previewSha256(),new Consent(true,false),null,null,null);
+        var plan=write(()->plans.save(actor,null,"file",d));db.update("UPDATE agent_personal_workspace_file SET latest_version=2");
+        job.executeScheduled(due(plan));assertEquals(2,db.queryForObject("SELECT JSON_EXTRACT(snapshot_json,'$.execution.fileVersion') FROM agent_commission_run",Integer.class));
+        db.update("UPDATE agent_personal_workspace_file SET state='DELETED'");
+        assertThrows(PositionSkillException.class,()->write(()->plans.preview(actor,raw)));
+        db.update("UPDATE agent_task_meta SET reward_status='completed'");job.executeScheduled(due(plan));
+        assertEquals("MATERIAL_UNAVAILABLE",detail(plan).plan().pauseReason());assertEquals(1,count("agent_task_meta"));
     }
     @Test void redoOnlyKnownRejectedParentOnce() {
         var plan=create("redo");db.update("UPDATE economy_account SET balance_wen=0 WHERE account_id='wallet'");job.executeScheduled(due(plan));

@@ -62,33 +62,35 @@ final class CommissionDispatch {
     }
     Result place(OwnerScope s,Plan p,Authority a) {
         validate(p,a,System.currentTimeMillis());
-        return place(s,p,a,hash(p.id()+":"+p.nextAt()));
+        return place(s,p,a,hash(p.id()+":"+p.nextAt()),a.perRun());
     }
-    Result once(OwnerScope s,Plan p,String key) {
-        return place(s,p,null,hash("MANUAL:"+p.id()+":"+key));
+    Result once(OwnerScope s,Plan p,String key,long limit) {
+        return place(s,p,null,hash("MANUAL:"+p.id()+":"+key),limit);
     }
-    private Result place(OwnerScope s,Plan p,Authority a,String key) {
+    private Result place(OwnerScope s,Plan p,Authority a,String key,long limit) {
         if(!TransactionSynchronizationManager.isActualTransactionActive() || TransactionSynchronizationManager.isCurrentTransactionReadOnly()
                 || !Objects.equals(Connection.TRANSACTION_READ_COMMITTED,TransactionSynchronizationManager.getCurrentTransactionIsolationLevel()))
             throw new IllegalStateException("Commission requires a READ COMMITTED write transaction");
         var actor=new Actor(p.payer(),s.tenantId(),s.clientId(),s.ownerJiacn());
-        var t=ToolSchedules.decode(p.templateJson());
+        var t=new tools.jackson.databind.ObjectMapper().readValue(p.templateJson(),CommissionPlans.Template.class);
+        var file=CommissionPlans.resolve(rows,s,t.capability());
+        var inputs=file==null?List.<AgentTaskCreationOperationService.InputReference>of():
+                List.of(new AgentTaskCreationOperationService.InputReference(file.fileId(),file.version(),"INPUT"));
         var taskScope=new AgentTaskCreationOperationService.Scope(s.tenantId(),s.clientId(),s.ownerJiacn());
-        var command=new AgentTaskCreationOperationService.CreateCommand(2,(String)t.get("title"),true,(String)t.get("instruction"),true,List.of(),true,null,List.of());
+        var command=new AgentTaskCreationOperationService.CreateCommand(2,t.title(),true,t.instruction(),true,List.of(),true,null,inputs);
         var result=creation.create(taskScope,"sc-create-"+key,command);
         var receipt=result.receipt();
         if(result.replay() || receipt==null || receipt.schemaVersion()!=2 || !"COMMITTED".equals(receipt.state())
-                || receipt.requirementRevision()!=1 || !receipt.inputRefs().isEmpty() || receipt.task()==null
+                || receipt.requirementRevision()!=1 || !inputs.equals(receipt.inputRefs()) || receipt.task()==null
                 || !receipt.taskId().equals(receipt.task().getId())) throw unverified();
         String task=receipt.taskId(),version=receipt.task().getTaskVersion();
         var batch=quotes.quote(actor,task,"sc-quote-"+key,new TaskQuoteBatches.Intent(version,List.of(p.agent())));
         require(task.equals(batch.taskId()) && version.equals(batch.taskVersion()) && batch.quotes().size()==1,422,"PRICE_UNKNOWN");
         var q=batch.quotes().getFirst();
         require(p.agent().equals(q.agentId()) && q.state()==TaskQuoteBatches.State.AVAILABLE,422,"PRICE_UNKNOWN");
-        // This capability is explicitly limited to the existing text-only fixed fallback, not dynamic pricing.
-        long amount=q.amount().minorUnits();
-        require(q.estimateSummary()!=null && "FIXED_FALLBACK".equals(q.estimateSummary().method())
-                && "1".equals(q.estimateSummary().version()) && amount==1,422,"PRICE_CHANGED");
+        long amount=q.amount().minorUnits();var evidence=q.estimateSummary();
+        require(validPrice(evidence,amount,CommissionPlans.bounded(p.templateJson())),422,"PRICE_CHANGED");
+        require(amount<=limit,422,"PER_RUN_LIMIT");
         long now=System.currentTimeMillis();
         int month=0;
         if(a!=null) {
@@ -103,6 +105,11 @@ final class CommissionDispatch {
                 || c==null || !q.quoteId().equals(c.quote()) || !p.payer().equals(c.payer()) || !"HELD".equals(c.state())
                 || !Objects.equals(amount,c.amount()) || c.createdAt()==null || (a!=null && month(a.zone(),c.createdAt())!=month)) throw unverified();
         if(a!=null) {validate(p,a,c.createdAt()); validate(p,a,System.currentTimeMillis());}
-        return new Result(task,q.quoteId(),p.payer(),amount,month);
+        return new Result(task,q.quoteId(),p.payer(),amount,month,evidence.method(),file==null?0:file.version());
+    }
+    static boolean validPrice(TaskQuoteBatches.Summary e,long amount,boolean bounded) {
+        if(e==null || !"1".equals(e.version()) || amount<=0)return false;
+        return "FIXED_FALLBACK".equals(e.method()) && amount==1 && e.sampleCount()==0 && "FIXED_PRICE".equals(e.qualityStatus())
+            || bounded && "GROUP_MEAN".equals(e.method()) && e.sampleCount()>0 && "PUBLISHED".equals(e.qualityStatus());
     }
 }

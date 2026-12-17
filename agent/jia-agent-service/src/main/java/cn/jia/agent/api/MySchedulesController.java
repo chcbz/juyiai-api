@@ -35,10 +35,11 @@ public final class MySchedulesController {
         return RunningExecutionEndpoint.ok(Map.of("items",page.items(),"reminders",page.reminders(),"commissionFeature","spend.v1"));
     }
     @GetMapping("/plans/{planId}/runs")
-    public ResponseEntity<?> history(Authentication auth,@PathVariable String planId,@RequestParam(required=false) String cursor) {
+    public ResponseEntity<?> history(Authentication auth,@PathVariable String planId,@RequestParam(required=false) String cursor,@RequestParam(required=false) String filter) {
+        require(filter==null || java.util.Set.of("CREATED","FAILED","DONE","TODO","SKIPPED","REJECTED").contains(filter),400,"INVALID_FILTER");
         var owner=scope(auth);
-        if(commissions!=null && planId.startsWith("c_"))return RunningExecutionEndpoint.ok(commissions.history(HostingRentHttp.actor(auth),planId,cursor));
-        return RunningExecutionEndpoint.ok(schedules.history(owner,planId,cursor));
+        if(commissions!=null && planId.startsWith("c_"))return RunningExecutionEndpoint.ok(commissions.history(HostingRentHttp.actor(auth),planId,cursor,filter));
+        return RunningExecutionEndpoint.ok(schedules.history(owner,planId,cursor,filter));
     }
     @GetMapping("/source")
     public ResponseEntity<?> source(Authentication auth,@RequestParam String taskId) {

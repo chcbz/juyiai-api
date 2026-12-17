@@ -33,6 +33,7 @@ public class ConversationProposals {
     public record Request(String generation,String messageId,String kind,String id,String version,Draft draft) {}
     public record View(String id,String messageId,String kind,String version,String state,String result) {}
     public record Context(String generation,List<String> agents,boolean reschedule,List<View> items) {}
+    public record Suggested(String generation,List<String> agents,boolean reschedule,List<View> items,ScheduleSuggestion suggestion) {}
     public record Open(View card,String instruction,Detail detail) {}
     public record Review(View card,Preview preview) {}
     private static final String CREATE="COMMISSION_CREATE", EDIT="COMMISSION_RESCHEDULE";
@@ -65,8 +66,18 @@ public class ConversationProposals {
         var agents=c.targetAgentIds().stream().filter(id->rows.binding(s,id)!=null).toList();
         require(!agents.isEmpty(),404,"RESOURCE_NOT_FOUND");
         boolean editable=source!=null && !source.deleted();
-        if("resolve".equals(action))return new Context(Long.toString(generation),agents,editable,
-                cards.cards(s,user,chat,generation).stream().map(ConversationProposals::view).toList());
+        if("resolve".equals(action) || "suggest".equals(action)) {
+            var items=cards.cards(s,user,chat,generation).stream().map(ConversationProposals::view).toList();
+            if("resolve".equals(action))return new Context(Long.toString(generation),agents,editable,items);
+            var latest=cards.latest(s,chat);
+            var hint=latest==null?null:ScheduleSuggestion.parse(latest.id(),latest.text(),editable);
+            if(hint!=null && cards.lock(s,user,chat,generation,hint.messageId(),hint.kind())!=null)hint=null;
+            if(hint!=null && EDIT.equals(hint.kind())) {
+                var plan=plans.lock(s,user,source.planId());
+                if(!agents.contains(plan.agent()) || !Set.of("ACTIVE","PAUSED").contains(plan.state()))hint=null;
+            }
+            return new Suggested(Long.toString(generation),agents,editable,items,hint);
+        }
         require(r!=null && Long.toString(generation).equals(r.generation()) && r.messageId()!=null && r.messageId().matches("[1-9][0-9]{0,18}")
                 && (CREATE.equals(r.kind()) || EDIT.equals(r.kind())),400,"INVALID_DRAFT");
         boolean edit=EDIT.equals(r.kind());

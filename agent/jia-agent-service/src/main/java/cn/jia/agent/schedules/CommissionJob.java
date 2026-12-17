@@ -51,16 +51,16 @@ public final class CommissionJob implements ScheduledJobHandler {
                 PositionSkillException.require(prior.inputHash().equals(input),409,"IDEMPOTENCY_CONFLICT");
                 return new tools.jackson.databind.ObjectMapper().readValue(prior.resultJson(),Placed.class);
             }
-            PositionSkillException.require(Boolean.TRUE.equals(body.confirmed()) && Boolean.FALSE.equals(body.autoAcceptance()) && "1".equals(body.priceWen()),422,"CONSENT_REQUIRED");
-            PositionSkillException.require(Set.of("ACTIVE","PAUSED").contains(p.state()) && Long.toString(p.revision()).equals(body.revision()),409,"REVISION_CONFLICT");
+            PositionSkillException.require(Boolean.TRUE.equals(body.confirmed()) && Boolean.FALSE.equals(body.autoAcceptance()) && (CommissionPlans.bounded(p.templateJson()) || "1".equals(body.priceWen())),422,"CONSENT_REQUIRED");
+            PositionSkillException.require((Set.of("ACTIVE","PAUSED").contains(p.state()) || body.parentRunId()!=null && "ENDED".equals(p.state())) && Long.toString(p.revision()).equals(body.revision()),409,"REVISION_CONFLICT");
             PositionSkillException.require(p.bindingSha().equals(rows.binding(s,p.agent())) && p.digest().equals(CommissionPlans.digest(s,p.payer(),p.bindingSha(),p.templateJson(),p.ruleJson()))
                     && p.agent().equals(ToolSchedules.decode(p.templateJson()).get("agentId")),422,"UNBOUND");
             PositionSkillException.require(rows.inProgress(s,p.id())==0,409,"PRIOR_OPEN");
             String parent=body.parentRunId();
-            PositionSkillException.require(parent==null || rows.redoable(s,p.id(),parent)==1,409,"RUN_NOT_REDOABLE");
-            var result=dispatch.once(s,p,hash(key));
+            PositionSkillException.require(parent==null || rows.redoable(s,p.payer(),p.id(),parent)==1,409,"RUN_NOT_REDOABLE");
+            var result=dispatch.once(s,p,hash(key),CommissionPlans.positive(body.priceWen()));
             var ack=new Placed(ref,UUID.randomUUID().toString(),result.task(),parent==null?"MANUAL":"REDO");
-            var snapshot=CommissionPlans.canonical(Map.of("template",ToolSchedules.decode(p.templateJson()),"priceWen","1","confirmed",true,"autoAcceptance",false,"policyDigest",p.digest()));
+            var snapshot=CommissionPlans.canonical(Map.of("template",ToolSchedules.decode(p.templateJson()),"priceWen",Long.toString(result.amount()),"limitWen",body.priceWen(),"quoteMethod",result.method(),"fileVersion",result.fileVersion(),"confirmed",true,"autoAcceptance",false,"policyDigest",p.digest()));
             long now=System.currentTimeMillis();
             rows.manual(s,p,ack.runId(),"ONCE:"+hash(key),parent,now,result,snapshot,hash(snapshot));
             rows.receiptOf(s,"COMMISSION_ONCE",ref,hash(key),input,CommissionPlans.canonical(ack),now);
@@ -127,7 +127,7 @@ public final class CommissionJob implements ScheduledJobHandler {
     }
     private void finish(OwnerScope s,Plan p,Result result,String decision,String reason,Long next) {
         var snapshot=SkillCanonicalJson.write(Map.of("template",ToolSchedules.decode(p.templateJson()),"rule",ToolSchedules.decode(p.ruleJson()),
-                "revision",Long.toString(p.revision()),"policyDigest",p.digest()));
+                "revision",Long.toString(p.revision()),"execution",result==null?Map.of():Map.of("priceWen",Long.toString(result.amount()),"quoteMethod",result.method(),"fileVersion",result.fileVersion()),"policyDigest",p.digest()));
         long now=System.currentTimeMillis();String state="REJECTED".equals(decision)?"PAUSED":next==null?"ENDED":"ACTIVE";
         rows.record(s,p,UUID.randomUUID().toString(),now,decision,reason,result,snapshot,hash(snapshot));
         if(rows.move(s,p,state,"PAUSED".equals(state)?reason:null,next,p.completed()+(result==null?0:1),now,p.spendVersion())!=1)
