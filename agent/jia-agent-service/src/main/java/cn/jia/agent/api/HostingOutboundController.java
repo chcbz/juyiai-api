@@ -6,6 +6,7 @@ import cn.jia.agent.security.HostingOutboundCredentialFilter;
 import cn.jia.core.entity.JsonRequest;
 import cn.jia.core.entity.JsonResult;
 import cn.jia.core.filter.RequestIdFilter;
+import cn.jia.core.interceptor.AsyncWaitTime;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.ResponseEntity;
@@ -46,12 +47,17 @@ public final class HostingOutboundController {
         // Never retain a credential or perform SQL in a completion callback.
         // The empty response only tells the client to check again with fresh authorization.
         var empty = builder.header("Preference-Applied", "wait=15").body(response);
-        var deferred = new DeferredResult<ResponseEntity<JsonResult<HostingOutboundExchangeService.Reply>>>(15000L, empty);
-        var cancel = service.wakeups().subscribe(before, checked.idleGrant(), () -> deferred.setResult(empty));
+        long timeoutMs = 15000L;
+        var deferred = new DeferredResult<ResponseEntity<JsonResult<HostingOutboundExchangeService.Reply>>>(timeoutMs, empty);
+        var idle = AsyncWaitTime.start(servlet, timeoutMs);
+        var cancel = service.wakeups().subscribe(before, checked.idleGrant(), () -> {
+            idle.finish();
+            deferred.setResult(empty);
+        });
         if (cancel == null) return ResponseEntity.ok().header("Cache-Control", "private, no-store")
                 .header(RequestIdFilter.HEADER_NAME, envelope.requestId()).body(response);
         deferred.onCompletion(cancel);
-        deferred.onTimeout(cancel);
+        deferred.onTimeout(() -> { idle.finish(); cancel.run(); });
         deferred.onError(error -> cancel.run());
         return deferred;
     }

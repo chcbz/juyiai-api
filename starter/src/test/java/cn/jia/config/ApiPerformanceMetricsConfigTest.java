@@ -139,6 +139,15 @@ class ApiPerformanceMetricsConfigTest {
         handler.onStop(slowContext);
         assertEquals(0.0, registry.find(ApiPerformanceMetricsConfig.HTTP_DEADLINE_EXHAUSTED).counter().count());
 
+        var waiting = new MockHttpServletRequest();
+        var context = new ServerRequestObservationContext(waiting, new MockHttpServletResponse());
+        handler.onStart(context);
+        var idle = cn.jia.core.interceptor.AsyncWaitTime.start(waiting, 15000L);
+        now.addAndGet(TimeUnit.SECONDS.toNanos(1));
+        idle.finish();
+        handler.onStop(context);
+        assertEquals(1.0, registry.find(ApiPerformanceMetricsConfig.HTTP_SLOW).counter().count());
+
         MockHttpServletRequest exhaustedRequest = new MockHttpServletRequest();
         exhaustedRequest.setAttribute(RequestDeadlineFilter.DEADLINE_ATTRIBUTE, RequestDeadline.start(0));
         ServerRequestObservationContext exhaustedContext = new ServerRequestObservationContext(

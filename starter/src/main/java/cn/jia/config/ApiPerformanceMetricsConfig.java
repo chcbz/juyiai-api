@@ -1,6 +1,7 @@
 package cn.jia.config;
 
 import cn.jia.core.deadline.RequestDeadline;
+import cn.jia.core.interceptor.AsyncWaitTime;
 import cn.jia.core.deadline.RequestDeadlineFilter;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
@@ -131,7 +132,7 @@ public class ApiPerformanceMetricsConfig {
             }
             inFlight.updateAndGet(value -> value > 0 ? value - 1 : 0);
             long durationNanos = Math.max(0, monotonicClock.getAsLong() - startedAt);
-            if (durationNanos >= slowThresholdNanos) {
+            if (AsyncWaitTime.activeNanos(context.getCarrier(), durationNanos) >= slowThresholdNanos) {
                 slowRequests.increment();
             }
             if (requestDeadlineExhausted(context)) {

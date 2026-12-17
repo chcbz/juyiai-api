@@ -190,6 +190,24 @@ class HttpRequestLogInterceptorTest {
         }
     }
 
+    @Test void intentionalWaitIsBoundedAndNeverHidesFailureOrSlowProcessing() {
+        var interceptor = new DeterministicInterceptor(1000L);
+        for (int status : List.of(200, 500, 201)) {
+            var request = new MockHttpServletRequest();
+            var response = new MockHttpServletResponse(); response.setStatus(status);
+            interceptor.preHandle(request, response, new Object());
+            var idle = AsyncWaitTime.start(request, 15000L);
+            assertEquals(123L, AsyncWaitTime.activeNanos(request, 123L));
+            idle.finish();
+            long active = AsyncWaitTime.activeNanos(request, 16000000000L);
+            assertTrue(active >= 1000000000L && active < 16000000000L);
+            idle.finish(); assertEquals(active, AsyncWaitTime.activeNanos(request, 16000000000L));
+            interceptor.nowNanos += status == 201 ? 16000000000L : 1000000000L;
+            var events = captureLogs(() -> interceptor.afterCompletion(request, response, new Object(), null));
+            assertEquals(status == 200 ? 0 : 1, events.size());
+        }
+    }
+
     private static final class DeterministicInterceptor extends HttpRequestLogInterceptor {
         private long nowNanos;
 

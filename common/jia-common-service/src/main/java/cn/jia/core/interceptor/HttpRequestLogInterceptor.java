@@ -66,10 +66,11 @@ public class HttpRequestLogInterceptor implements HandlerInterceptor {
             state.completed = true;
         }
 
-        long durationMillis = TimeUnit.NANOSECONDS.toMillis(Math.max(0L, nanoTime() - state.startNanos));
+        long durationNanos = Math.max(0L, nanoTime() - state.startNanos);
+        long durationMillis = TimeUnit.NANOSECONDS.toMillis(durationNanos);
         int status = response.getStatus();
         boolean failed = ex != null || status >= 400;
-        if (!failed && durationMillis < slowThresholdMillis) {
+        if (!failed && TimeUnit.NANOSECONDS.toMillis(AsyncWaitTime.activeNanos(request, durationNanos)) < slowThresholdMillis) {
             return;
         }
 
