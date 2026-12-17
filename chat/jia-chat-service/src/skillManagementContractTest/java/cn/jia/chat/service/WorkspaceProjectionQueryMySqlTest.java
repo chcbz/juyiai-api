@@ -83,6 +83,9 @@ class WorkspaceProjectionQueryMySqlTest extends SkillManagementMySqlFixture {
         assertEquals(1,jdbc.queryForList(scan,100).size());
         assertEquals(1,jdbc.queryForList(wake,100,"0","c","o","42").size());
         assertTrue(jdbc.queryForList(scan,99).isEmpty());
+        assertEquals(1,jdbc.queryForList(ToolOrderAutoAcceptance.RETRY,100,"abc").size());
+        assertTrue(jdbc.queryForList(ToolOrderAutoAcceptance.RETRY,99,"abc").isEmpty());
+        assertTrue(jdbc.queryForList(ToolOrderAutoAcceptance.RETRY,100,"other").isEmpty());
         jdbc.update("UPDATE agent_quick_tool_order SET operation_sha='ABC'");
         assertTrue(jdbc.queryForList(scan,100).isEmpty());
     }

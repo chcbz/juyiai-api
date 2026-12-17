@@ -2,6 +2,10 @@ package cn.jia.chat.service;
 
 import cn.jia.agent.service.TaskResultActionService;
 import cn.jia.agent.service.PersonalWorkspaceExecutionService.OwnerScope;
+import java.time.Instant;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.scheduling.TaskScheduler;
 import java.util.List;
 import java.util.Objects;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -69,15 +73,55 @@ public class ToolOrderAutoAcceptance {
         review(db.query(READY+" AND tenant_id=? AND client_id=? AND owner_jiacn=? AND task_id=?",ORDER,
                 now,hint.tenant(),hint.client(),hint.owner(),hint.task()),now);
     }
-    @Scheduled(fixedDelay=2000)
+    // Use the existing scheduler only. Fixed-tenant processes do not enable background scheduling.
+    private TaskScheduler scheduler;
+    private final AtomicBoolean followUp=new AtomicBoolean();
+    @Autowired(required=false)
+    void setScheduler(TaskScheduler scheduler){this.scheduler=scheduler;}
+
+    @Scheduled(fixedDelay=15000)
     public void drain(){
         long now=System.currentTimeMillis();
-        review(db.query(READY+" ORDER BY next_review_at,operation_sha LIMIT 8",ORDER,now),now);
+        var orders=db.query(READY+" ORDER BY next_review_at,operation_sha LIMIT 8",ORDER,now);
+        review(orders,now);
+        // Keep the previous catch-up cadence only while batches are full.
+        if(orders.size()==8 && followUp.compareAndSet(false,true)){
+            if(!schedule(System.currentTimeMillis()+2000,()->{
+                followUp.set(false);
+                drain();
+            }))followUp.set(false);
+        }
+    }
+    private boolean schedule(long due,Runnable work){
+        if(scheduler==null)return false;
+        try{scheduler.schedule(work,Instant.ofEpochMilli(due));return true;}
+        catch(org.springframework.core.task.TaskRejectedException rejected){
+            LOG.warn("Tool acceptance wake rejected; durable recovery will retry");
+            return false;
+        }
+    }
+    static final String RETRY=READY+" AND q.operation_sha=?";
+    private void retry(String key){
+        long now=System.currentTimeMillis();
+        review(db.query(RETRY,ORDER,now,key),now);
     }
     void review(List<Order> orders,long now){
         for(var o:orders){
-            if(db.update("UPDATE agent_quick_tool_order SET next_review_at=? WHERE operation_sha=? AND acceptance_status='pending' AND next_review_at<=?",now+5000,o.key,now)!=1)continue;
-            try{process(o);}catch(TaskResultActionService.Pending waiting){continue;}catch(RuntimeException e){LOG.warn("Tool acceptance retry task={} cause={}",o.task,e.getClass().getSimpleName());db.update("UPDATE agent_quick_tool_order SET next_review_at=?,review_attempts=review_attempts+1,acceptance_status=IF(review_attempts>=20,'failed','pending') WHERE operation_sha=? AND acceptance_status='pending'",now+15000,o.key);changed(o);}
+            String key=o.key;
+            long due=now+5000;
+            if(db.update("UPDATE agent_quick_tool_order SET next_review_at=? WHERE operation_sha=? AND acceptance_status='pending' AND next_review_at<=?",due,key,now)!=1)continue;
+            try{
+                if(!needsRetry(o))continue;
+            }catch(TaskResultActionService.Pending waiting){
+                // Pending is not a failure. Retry at the existing lease boundary.
+            }catch(RuntimeException e){
+                LOG.warn("Tool acceptance retry task={} cause={}",o.task,e.getClass().getSimpleName());
+                due=now+15000;
+                db.update("UPDATE agent_quick_tool_order SET next_review_at=?,review_attempts=review_attempts+1,acceptance_status=IF(review_attempts>=20,'failed','pending') WHERE operation_sha=? AND acceptance_status='pending'",due,key);
+                changed(o);
+            }
+            // Retain only the operation key. Re-read eligibility and claim again on every wake.
+            schedule(due,()->retry(key));
         }
     }
     boolean executeResult(Order o,Source s){
@@ -85,12 +129,12 @@ public class ToolOrderAutoAcceptance {
         var artifact=new TaskResultActionService.Artifact(o.task,s.execution,s.conversation,s.target,s.output,s.hash);
         return actions.execute(new OwnerScope(o.tenant,o.client,o.owner),o.key,o.action,artifact);
     }
-    private void process(Order o){
+    private boolean needsRetry(Order o){
         var source=db.query(SOURCE,(r,i)->new Source(r.getString(1),r.getString(2),r.getString(3),r.getLong(4),r.getString(5),r.getString(6),r.getString(7),r.getString(8)),"ASSIGN_AND_START:fixed-tool-"+o.key,o.task,o.tenant,o.client,o.owner);
-        if(source.isEmpty())return;
-        if(source.size()!=1){fail(o);return;} // Fixed order declares one artifact. Never select an arbitrary output.
-        var s=source.getFirst();if(s.output==null)return;
-        if(!executeResult(o,s)){fail(o);return;}
+        if(source.isEmpty())return true;
+        if(source.size()!=1){fail(o);return false;} // Fixed order declares one artifact. Never select an arbitrary output.
+        var s=source.getFirst();if(s.output==null)return true;
+        if(!executeResult(o,s)){fail(o);return false;}
         var owner=new ChatDeliveryReviewContract.Scope(o.tenant,o.client,o.owner);
         var scope=new ChatSelectedOutputFinalizationService.Scope(o.tenant,o.client,o.owner);
         var key="tool-submit-"+o.key;
@@ -98,24 +142,26 @@ public class ToolOrderAutoAcceptance {
         ChatSelectedOutputFinalizationService.Receipt submission;
         try{submission=submissions.getByKey(scope,o.task,key);}catch(ChatSelectedOutputFinalizationStore.Missing absent){submission=null;}
         if(submission==null || !"completed".equals(submission.state())){
-            if(submission!=null && (!selected.equals(submission.selectedOutputs()) || ("failed".equals(submission.state())&&!submission.retryable()))){fail(o);return;}
+            if(submission!=null && (!selected.equals(submission.selectedOutputs()) || ("failed".equals(submission.state())&&!submission.retryable()))){fail(o);return false;}
             var version=submission==null?batches.read(owner,o.task).taskVersion():submission.expectedTaskVersion();
             submission=submissions.submit(scope,o.task,key,new ChatSelectedOutputFinalizationService.Command(Long.parseLong(version),s.revision,s.conversation,"工具成果",selected));
         }
-        if(!"completed".equals(submission.state())||!"SUBMITTED".equals(submission.stage()))return;
-        if(!selected.equals(submission.selectedOutputs())){fail(o);return;}
+        if(!"completed".equals(submission.state())||!"SUBMITTED".equals(submission.stage()))return true;
+        if(!selected.equals(submission.selectedOutputs())){fail(o);return false;}
         var reviewKey="tool-accept-"+o.key;
         ChatDeliveryReviewContract.Receipt receipt;
         try{receipt=reviews.byKey(owner,o.task,reviewKey);}catch(ChatDeliveryReviewContract.Missing absent){receipt=null;}
         if(receipt==null||"PROCESSING".equals(receipt.state())){
             var context=batches.read(owner,o.task);var batch=context.currentDelivery();
-            if(batch==null||!Objects.equals(batch.deliveryId(),submission.deliveryId())||!orderedResult(batch,s)||!Long.toString(s.revision).equals(context.assignmentRevision())){fail(o);return;}
-            if(receipt==null&&!batch.allowedActions().contains("ACCEPT"))return;
+            if(batch==null||!Objects.equals(batch.deliveryId(),submission.deliveryId())||!orderedResult(batch,s)||!Long.toString(s.revision).equals(context.assignmentRevision())){fail(o);return false;}
+            if(receipt==null&&!batch.allowedActions().contains("ACCEPT"))return true;
             receipt=reviews.accept(owner,o.task,reviewKey,new ChatDeliveryReviewContract.Accept(batch.deliveryId(),Long.parseLong(context.taskVersion()),Long.parseLong(batch.deliveryVersion()),s.revision,batch.batchSha256()));
         }
         if("COMMITTED".equals(receipt.state()) && "ACCEPT".equals(receipt.decision()) && submission.deliveryId().equals(receipt.deliveryId())) {
             db.update("UPDATE agent_quick_tool_order SET acceptance_status='accepted',accepted_output_id=?,accepted_hash=? WHERE operation_sha=? AND acceptance_status='pending'",s.output,s.hash,o.key);changed(o);
-        } else if(!"PROCESSING".equals(receipt.state()))fail(o);
+        } else if("PROCESSING".equals(receipt.state()))return true;
+        else fail(o);
+        return false;
     }
     static boolean orderedResult(ChatTaskDeliveryReviewReadService.Batch batch, Source s){
         var results=batch.items().stream().filter(item->!"MANIFEST".equals(item.displayRole())).toList();

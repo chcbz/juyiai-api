@@ -4,6 +4,8 @@ import cn.jia.agent.entity.AgentTaskBountyBootstrapClaimDTO;
 import cn.jia.agent.service.*;
 import org.junit.jupiter.api.Test;
 import java.util.*;
+import java.time.Instant;
+import org.springframework.scheduling.TaskScheduler;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -23,6 +25,8 @@ class FixedOrderExecutionTest {
     @Test void projectionAndRecoveryCannotBypassReviewLease(){
         var db=mock(org.springframework.jdbc.core.JdbcTemplate.class);
         var flow=new ToolOrderAutoAcceptance(db,null,null,null,null,null);
+        var scheduler=mock(TaskScheduler.class);
+        flow.setScheduler(scheduler);
         var hint=new ChatBountyAssetProjector.TaskProjectionCommitted("t","c","owner","task");
         flow.onProjection(hint);
         verify(db).query(startsWith(ToolOrderAutoAcceptance.READY),any(org.springframework.jdbc.core.RowMapper.class),
@@ -30,6 +34,7 @@ class FixedOrderExecutionTest {
         flow.review(List.of(new ToolOrderAutoAcceptance.Order("key","task","t","c","owner",null)),100L);
         verify(db).update(contains("next_review_at<=?"),eq(5100L),eq("key"),eq(100L));
         verifyNoMoreInteractions(db);
+        verifyNoInteractions(scheduler);
     }
     @org.junit.jupiter.api.Test void acceptanceMatchesOriginalResultNotManifestOrSibling(){
         var source=new ToolOrderAutoAcceptance.Source("req","step","conv",1,"out","hash","execution","agent");
@@ -105,6 +110,8 @@ class FixedOrderExecutionTest {
         var reviews=mock(ChatTaskDeliveryReviewService.class);
         var actions=mock(TaskResultActionService.class);
         var flow=new ToolOrderAutoAcceptance(db,submissions,batches,reviews,mock(org.springframework.context.ApplicationEventPublisher.class),actions);
+        var scheduler=mock(TaskScheduler.class);
+        flow.setScheduler(scheduler);
         var orders=List.of(new ToolOrderAutoAcceptance.Order("key","task","t","c","me","snapshot"));
         var original=new ToolOrderAutoAcceptance.Source("req","step","conv",1,"out","hash","execution","agent");
         when(db.update(contains("next_review_at<=?"),anyLong(),eq("key"),anyLong())).thenReturn(1);
@@ -129,7 +136,39 @@ class FixedOrderExecutionTest {
         var receipt=mock(ChatDeliveryReviewContract.Receipt.class);
         when(receipt.state()).thenReturn("COMMITTED");when(receipt.decision()).thenReturn("ACCEPT");when(receipt.deliveryId()).thenReturn("d");
         when(reviews.accept(any(),eq("task"),eq("tool-accept-key"),any())).thenReturn(receipt);
-        flow.review(orders,5100L);
+        var wake=org.mockito.ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler).schedule(wake.capture(),eq(Instant.ofEpochMilli(5100)));
+        doReturn(orders).when(db).query(eq(ToolOrderAutoAcceptance.RETRY),any(org.springframework.jdbc.core.RowMapper.class),anyLong(),eq("key"));
+        wake.getValue().run();
+        verifyNoMoreInteractions(scheduler);
         verify(db).update(contains("acceptance_status='accepted'"),eq("out"),eq("hash"),eq("key"));
+    }
+    @Test void idleRecoveryDoesNotScheduleExtraWorkAndFullBatchCatchesUp() throws Exception {
+        assertEquals(15000L,ToolOrderAutoAcceptance.class.getMethod("drain").getAnnotation(org.springframework.scheduling.annotation.Scheduled.class).fixedDelay());
+        var db=mock(org.springframework.jdbc.core.JdbcTemplate.class);
+        var scheduler=mock(TaskScheduler.class);
+        var flow=new ToolOrderAutoAcceptance(db,null,null,null,null,null);
+        flow.setScheduler(scheduler);
+        flow.drain();
+        verifyNoInteractions(scheduler);
+        var full=Collections.nCopies(8,new ToolOrderAutoAcceptance.Order("key","task","t","c","me",null));
+        doReturn(full).when(db).query(contains("LIMIT 8"),any(org.springframework.jdbc.core.RowMapper.class),anyLong());
+        flow.drain();flow.drain();
+        verify(scheduler).schedule(any(Runnable.class),any(Instant.class));
+    }
+    @Test void failedLookupDefersOnlyTheClaimedOrder(){
+        var db=mock(org.springframework.jdbc.core.JdbcTemplate.class);
+        var scheduler=mock(TaskScheduler.class);
+        var flow=new ToolOrderAutoAcceptance(db,null,null,null,mock(org.springframework.context.ApplicationEventPublisher.class),null);
+        flow.setScheduler(scheduler);
+        when(db.update(contains("next_review_at<=?"),anyLong(),eq("key"),anyLong())).thenReturn(1);
+        doThrow(new IllegalStateException()).when(db).query(eq(ToolOrderAutoAcceptance.SOURCE),any(org.springframework.jdbc.core.RowMapper.class),anyString(),anyString(),anyString(),anyString(),anyString());
+        flow.review(List.of(new ToolOrderAutoAcceptance.Order("key","task","t","c","me",null)),100L);
+        verify(db).update(contains("review_attempts"),eq(15100L),eq("key"));
+        var wake=org.mockito.ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler).schedule(wake.capture(),eq(Instant.ofEpochMilli(15100)));
+        wake.getValue().run();
+        verify(db).query(eq(ToolOrderAutoAcceptance.RETRY),any(org.springframework.jdbc.core.RowMapper.class),anyLong(),eq("key"));
+        verifyNoMoreInteractions(scheduler);
     }
 }
