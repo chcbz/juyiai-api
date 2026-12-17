@@ -407,6 +407,39 @@ class ScheduledWorkStoreMySqlTest {
         var leased=store.claimDue("",10,60000).stream().filter(work->work.key().handler().equals("hourly")).findFirst().orElseThrow();
         assertEquals("cron:"+due,leased.key().businessKey());assertTrue(store.succeed(leased));
         assertTrue(jdbc.queryForObject("SELECT next_fire_at FROM task_cron_schedule",Long.class)>mapper.nowMillis());
+        assertFalse(store.succeed(leased));
+        cron.executeScheduled(cronInvocation());
+        assertEquals(0, hourlyRows());
+    }
+    private int hourlyRows() {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM task_scheduled_work WHERE handler='hourly'", Integer.class);
+    }
+    @Test void occurrenceSurvivesRetryRenewalAndConcurrentSignalUntilFinalSuccess() {
+        var cron=cron(); cron.register(cronDefinition()); makeCronOverdue(); cron.executeScheduled(cronInvocation());
+        var first=store.claimDue("",1,60000).getFirst();
+        assertTrue(store.renewFor(first,120000));
+        assertTrue(store.retry(first,mapper.nowMillis()+60000));
+        assertEquals(1,hourlyRows());
+        store.signal(first.key(),0);
+        var second=store.claimDue("",1,60000).getFirst();
+        assertFalse(store.succeed(first));
+        store.signal(second.key(),0);
+        assertTrue(store.succeed(second));
+        assertEquals(1,hourlyRows());
+        var last=store.claimDue("",1,60000).getFirst();
+        assertTrue(store.succeed(last));
+        assertEquals(0,hourlyRows());
+    }
+    @Test void unregisteredUnadvancedAndNonCanonicalKeysKeepTheirFence() {
+        var def=cronDefinition();
+        store.signal(def.occurrence(10),0);
+        assertTrue(store.succeed(store.claimDue("",1,60000).getFirst()));
+        cron().register(def);
+        for (String key : List.of("cron:01", "cron:bad", "cron:9223372036854775807", "reusable")) {
+            store.signal(new ScheduleKey("client","hourly",key,""),0);
+            assertTrue(store.succeed(store.claimDue("",1,60000).getFirst()));
+        }
+        assertEquals(5,hourlyRows());
     }
     @Test void cronCursorAndOccurrenceRollbackWithOuterBusinessTransaction() {
         var cron=cron();cron.register(cronDefinition());long due=makeCronOverdue();

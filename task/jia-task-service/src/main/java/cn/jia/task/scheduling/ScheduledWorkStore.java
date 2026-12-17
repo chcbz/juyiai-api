@@ -112,7 +112,7 @@ public final class ScheduledWorkStore implements ScheduleService {
         return settle(work, (state, now) -> state.renew(work.claim(), now, Math.addExact(now, leaseMillis)));
     }
     public boolean succeed(LeasedWork work) {
-        return settle(work, (state, now) -> state.succeed(work.claim(), now));
+        return settle(work, (state, now) -> state.succeed(work.claim(), now), true);
     }
     public boolean retry(LeasedWork work, long retryAt) {
         return settle(work, (state, now) -> state.retry(work.claim(), now, retryAt));
@@ -123,15 +123,39 @@ public final class ScheduledWorkStore implements ScheduleService {
 
     private boolean settle(LeasedWork work,
             java.util.function.BiFunction<ScheduledWork, Long, Optional<ScheduledWork>> transition) {
+        return settle(work, transition, false);
+    }
+
+    private boolean settle(LeasedWork work,
+            java.util.function.BiFunction<ScheduledWork, Long, Optional<ScheduledWork>> transition,
+            boolean success) {
         requireWorkerBoundary();
         ScheduleAdmission.requireClient(scope, work.key().clientId());
         return Boolean.TRUE.equals(transaction.execute(status -> {
             var row = mapper.lock(scope.businessTenantId(), work.key());
             if (row == null) return false;
             var changed = transition.apply(row.state(), mapper.nowMillis());
-            changed.ifPresent(state -> save(row, state));
-            return changed.isPresent();
+            if (changed.isEmpty()) return false;
+            if (success && changed.get().nextWakeAt() == null
+                    && row.getRequestedRevision() == work.claim().revision() && consumedOccurrence(row)) {
+                if (mapper.retireOccurrence(row) != 1)
+                    throw new OptimisticLockingFailureException("Cron occurrence changed during retirement");
+            } else {
+                save(row, changed.get());
+            }
+            return true;
         }));
+    }
+
+    // Reusable keys retain their revision fence. Only the dispatcher's canonical one-shot
+    // namespace has a durable cursor that replaces the completed queue row.
+    private boolean consumedOccurrence(ScheduledWorkRow row) {
+        String key = row.getBusinessKey();
+        if (!key.startsWith("cron:") || CronScheduleDispatcher.HANDLER.equals(row.getHandler())) return false;
+        long at;
+        try { at = Long.parseLong(key, 5, key.length(), 10); }
+        catch (NumberFormatException invalid) { return false; }
+        return at >= 0 && key.equals("cron:" + at) && mapper.cursorAdvanced(row.getTenantId(), row.key(), at);
     }
 
     private void save(ScheduledWorkRow row, ScheduledWork next) {

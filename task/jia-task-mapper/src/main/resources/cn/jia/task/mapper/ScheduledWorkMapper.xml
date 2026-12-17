@@ -40,6 +40,21 @@
     <select id="lock" resultMap="work">
         SELECT * FROM task_scheduled_work WHERE <include refid="keyWhere"/> FOR UPDATE
     </select>
+    <!-- Non-locking read: dispatch locks the cursor BEFORE the work row. Never invert that order. -->
+    <select id="cursorAdvanced" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM task_cron_schedule
+            WHERE tenant_id = #{tenant} AND client_id = #{key.clientId}
+              AND handler = #{key.handler} AND target_node = #{key.targetNode}
+              AND next_fire_at &gt; #{scheduledAt})
+    </select>
+    <delete id="retireOccurrence">
+        DELETE FROM task_scheduled_work
+        WHERE tenant_id = #{row.tenantId} AND client_id = #{row.clientId} AND handler = #{row.handler}
+          AND business_key = #{row.businessKey} AND target_node = #{row.targetNode}
+          AND version = #{row.version} AND claim_token = #{row.claimToken}
+          AND claim_revision = #{row.claimRevision} AND requested_revision = claim_revision
+          AND due_at IS NULL AND next_wake_at = claim_until
+    </delete>
     <update id="replace">
         UPDATE task_scheduled_work SET version = #{row.version}, requested_revision = #{row.requestedRevision},
             due_at = #{row.dueAt}, claim_token = #{row.claimToken}, claim_revision = #{row.claimRevision},

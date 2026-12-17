@@ -13,6 +13,9 @@ import java.util.List;
 public interface ScheduledWorkMapper {
     void ensure(@Param("tenant") String tenant, @Param("key") ScheduleKey key);
     ScheduledWorkRow lock(@Param("tenant") String tenant, @Param("key") ScheduleKey key);
+    boolean cursorAdvanced(@Param("tenant") String tenant, @Param("key") ScheduleKey key,
+            @Param("scheduledAt") long scheduledAt);
+    int retireOccurrence(@Param("row") ScheduledWorkRow row);
     int replace(@Param("row") ScheduledWorkRow row, @Param("expectedVersion") long expectedVersion);
     List<ScheduledWorkRow> due(@Param("tenant") String tenant, @Param("client") String client,
             @Param("node") String node, @Param("now") long now, @Param("limit") int limit,
