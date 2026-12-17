@@ -53,6 +53,17 @@ public final class ToolScheduleJob implements ScheduledJobHandler {
     }
 
     private void advance(OwnerScope s,String id,Dispatch d,Long next,String state,String outcome,String task) {
+        String decision=switch(outcome) {
+            case "CREATED" -> "CREATED";
+            case "SKIPPED", "EXPIRED" -> "SKIPPED";
+            case "UNBOUND", "UNAVAILABLE" -> "REJECTED";
+            default -> throw new IllegalStateException("Unknown occurrence outcome");
+        };
+        if (decision.equals("CREATED") != (task!=null)) throw new IllegalStateException("Invalid occurrence task");
+        String snapshot=cn.jia.agent.service.SkillCanonicalJson.write(java.util.Map.of(
+                "input",d.input(),"agentId",d.agent(),"code",d.code(),"publicationSha",d.sha(),"revision",d.revision()));
+        rows.recordRun(s,id,d,java.util.UUID.randomUUID().toString(),System.currentTimeMillis(),decision,
+                task==null?outcome:null,task,snapshot,cn.jia.agent.position.PositionSkillService.hash(snapshot));
         if(rows.advance(s,id,d.nextAt(),next,state,outcome,task)!=1) throw new IllegalStateException("Occurrence changed");
     }
 

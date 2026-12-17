@@ -194,6 +194,7 @@ class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
         assertEquals(1,rows.insert(owner,"old","a","a".repeat(64),old,100,10,pin));
         db.execute("ALTER TABLE agent_tool_schedule DROP COLUMN rule_json, DROP COLUMN completed, DROP COLUMN previous_at");
         new ResourceDatabasePopulator(new ClassPathResource("db/agent-tool-schedule-v2-upgrade.sql")).execute(ds);
+        new ResourceDatabasePopulator(new ClassPathResource("db/agent-commission-run-v1.sql")).execute(ds);
         var original=rows.find(owner,"old");
         assertEquals(100L,original.nextAt());assertEquals(1,original.revision());assertNull(original.ruleJson());
         assertNull(rows.find(other,"old"));
@@ -216,6 +217,24 @@ class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
         var dispatch=rows.due("t","c","new",400);
         assertEquals(1,dispatch.completed());assertEquals(200L,dispatch.previousAt());
         assertEquals(20L,dispatch.createdAt());assertEquals(rule,ToolSchedules.decode(dispatch.ruleJson()));
+        String snapshot="{\"input\":\"书\"}";
+        String run=java.util.UUID.randomUUID().toString();
+        Runnable record=()->rows.recordRun(owner,"new",dispatch,run,450,"CREATED",null,"t2",snapshot,hash(snapshot));
+        tx.executeWithoutResult(status->{
+            record.run();
+            assertEquals(1,rows.advance(owner,"new",400,null,"ENDED","CREATED","t2"));
+            status.setRollbackOnly();
+        });
+        assertTrue(rows.history(owner,"new",null).isEmpty());
+        record.run();
+        assertThrows(org.springframework.dao.DuplicateKeyException.class,()->rows.recordRun(owner,"new",dispatch,
+                java.util.UUID.randomUUID().toString(),451,"SKIPPED","EXPIRED",null,snapshot,hash(snapshot)));
+        assertNull(rows.history(owner,"new",null).getFirst().taskId());
+        db.update("INSERT INTO agent_quick_tool_order VALUES ('t','c','me','t2','payer',?,?,'accepted')",pin.code(),pin.sha());
+        var item=rows.history(owner,"new",null).getFirst();
+        assertEquals("t2",item.taskId());assertEquals("ACCEPTED",item.acceptanceStatus());assertEquals("书",item.input());
+        assertTrue(rows.history(other,"new",null).isEmpty());assertNull(rows.source(other,"t2"));
+        assertTrue(rows.history(owner,"new",run).isEmpty());assertEquals(run,rows.source(owner,"t2").runId());
         assertEquals(1,rows.advance(owner,"new",400,null,"ENDED","CREATED","t2"));
         assertEquals(2,rows.find(owner,"new").completed());assertNull(rows.due("t","c","new",500));
     }

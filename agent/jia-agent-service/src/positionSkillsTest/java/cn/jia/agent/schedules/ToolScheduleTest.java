@@ -149,6 +149,8 @@ class ToolScheduleTest {
         when(matters.place(owner,id,due)).thenReturn("task");
         when(rows.advance(eq(owner),eq(id),eq(at),anyLong(),eq("ACTIVE"),eq("CREATED"),eq("task"))).thenReturn(1);
         job.executeScheduled(input); job.executeScheduled(input);
+        verify(rows).recordRun(eq(owner),eq(id),eq(due),anyString(),anyLong(),eq("CREATED"),isNull(),eq("task"),
+                argThat(v->!v.contains("news_friend")),anyString());
         var order=inOrder(scheduler,manager,matters);
         order.verify(matters).place(owner,id,due);
         order.verify(scheduler).reschedule(eq(key),anyLong());
@@ -165,6 +167,8 @@ class ToolScheduleTest {
         job.executeScheduled(new ScheduledInvocation("t",key,1));
         var order=inOrder(manager,rows);
         order.verify(manager).rollback(any());
+        order.verify(rows).recordRun(eq(owner),eq(id),eq(due),anyString(),anyLong(),eq("REJECTED"),eq("UNAVAILABLE"),
+                isNull(),anyString(),anyString());
         order.verify(rows).advance(owner,id,at,null,"PAUSED","UNAVAILABLE",null);
         order.verify(manager).commit(any());
         verifyNoInteractions(scheduler);

@@ -28,6 +28,15 @@ public final class MySchedulesController {
     @GetMapping public ResponseEntity<?> list(Authentication auth) {
         return RunningExecutionEndpoint.ok(schedules.list(scope(auth)));
     }
+    @GetMapping("/plans/{planId}/runs")
+    public ResponseEntity<?> history(Authentication auth,@PathVariable String planId,@RequestParam(required=false) String cursor) {
+        return RunningExecutionEndpoint.ok(schedules.history(scope(auth),planId,cursor));
+    }
+    @GetMapping("/source")
+    public ResponseEntity<?> source(Authentication auth,@RequestParam String taskId) {
+        var source=schedules.source(scope(auth),taskId);
+        return RunningExecutionEndpoint.ok(source==null?Map.of():Map.of("scheduleSource",source));
+    }
     @GetMapping("/tools") public ResponseEntity<?> tools(Authentication auth,@RequestParam String agentId) {
         return RunningExecutionEndpoint.ok(schedules.tools(scope(auth),agentId));
     }

@@ -89,6 +89,23 @@ public class ToolSchedules {
         return new Page(items,rows.reminders(s));
     }
 
+    public record History(List<Occurrence> items,String nextCursor,boolean hasMore) {}
+    public History history(OwnerScope owner,String planId,String cursor) {
+        scope.requireAdmitted(owner.tenantId(),owner.clientId());
+        require(planId.startsWith("t_") && planId.length()==38,404,"RESOURCE_NOT_FOUND");
+        String id=planId.substring(2);
+        require(rows.receipt(owner,id)!=null,404,"RESOURCE_NOT_FOUND");
+        require(cursor==null || cursor.matches("[a-f0-9-]{36}"),400,"INVALID_CURSOR");
+        var page=rows.history(owner,id,cursor);
+        boolean more=page.size()>20;
+        return new History(more?page.subList(0,20):page,more?page.get(19).id():null,more);
+    }
+    public Source source(OwnerScope owner,String taskId) {
+        scope.requireAdmitted(owner.tenantId(),owner.clientId());
+        require(clean(taskId,100),400,"INVALID_TASK");
+        return rows.source(owner,taskId);
+    }
+
     private static final JsonMapper JSON=JsonMapper.builder().build();
     static Map<String,Object> decode(String json) {
         return json==null ? null : JSON.readValue(json,new tools.jackson.core.type.TypeReference<Map<String,Object>>(){});

@@ -84,6 +84,45 @@ public interface ToolScheduleMapper {
             + "revision=revision+1 WHERE " + OWN + " AND id=#{id} AND next_at=#{at} AND state='ACTIVE'")
     int advance(@Param("s") OwnerScope s, @Param("id") String id, @Param("at") long at,
                 @Param("next") Long next, @Param("state") String state, @Param("result") String result,@Param("task") String task);
+    record Occurrence(String id, long scheduledAt, long decidedAt, String decision, String reason,
+                      String taskId, String acceptanceStatus, String input) {}
+    record Source(String planId,String runId,String title,long scheduledAt,boolean deleted) {}
+
+    @Insert("""
+        INSERT INTO agent_commission_run(id,tenant_id,client_id,owner_jiacn,plan_kind,plan_id,plan_revision,
+              trigger_kind,trigger_key,scheduled_at,decided_at,decision,reason,task_id,snapshot_json,snapshot_sha256)
+        VALUES(#{run},#{s.tenantId},#{s.clientId},#{s.ownerJiacn},'LEGACY_TOOL',#{id},#{d.revision},
+              'AUTO',CONCAT('AUTO:',#{d.nextAt}),#{d.nextAt},#{now},#{decision},#{reason},#{task},#{snapshot},#{sha})
+        """)
+    void recordRun(@Param("s") OwnerScope s,@Param("id") String id,@Param("d") Dispatch d,@Param("run") String run,
+                   @Param("now") long now,@Param("decision") String decision,@Param("reason") String reason,
+                   @Param("task") String task,@Param("snapshot") String snapshot,@Param("sha") String sha);
+
+    String FROM_RUN = """
+        FROM agent_commission_run r JOIN agent_tool_schedule t
+          ON t.id=r.plan_id AND t.tenant_id=r.tenant_id AND t.client_id=r.client_id AND t.owner_jiacn=r.owner_jiacn
+        LEFT JOIN agent_quick_tool_order o ON o.tenant_id=BINARY r.tenant_id AND o.client_id=BINARY r.client_id
+          AND o.owner_jiacn=BINARY r.owner_jiacn AND o.task_id=BINARY r.task_id AND o.payer=BINARY t.payer
+          AND o.code=BINARY t.tool_code AND o.publication_sha=BINARY t.publication_sha
+        WHERE r.tenant_id=#{s.tenantId} AND r.client_id=#{s.clientId} AND r.owner_jiacn=#{s.ownerJiacn}
+          AND r.plan_kind='LEGACY_TOOL'
+        """;
+    @Select("""
+        SELECT r.id,r.scheduled_at,r.decided_at,r.decision,r.reason,o.task_id,UPPER(o.acceptance_status),
+               JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.input'))
+        """ + FROM_RUN + """
+          AND r.plan_id=#{id} AND (#{cursor} IS NULL OR (r.decided_at,r.id) <
+              (SELECT c.decided_at,c.id FROM agent_commission_run c WHERE c.id=#{cursor}
+               AND c.plan_id=r.plan_id AND c.plan_kind=r.plan_kind AND c.tenant_id=r.tenant_id
+               AND c.client_id=r.client_id AND c.owner_jiacn=r.owner_jiacn))
+        ORDER BY r.decided_at DESC,r.id DESC LIMIT 21
+        """)
+    List<Occurrence> history(@Param("s") OwnerScope s,@Param("id") String id,@Param("cursor") String cursor);
+
+    @Select("SELECT CONCAT('t_',t.id),r.id,t.tool_title,r.scheduled_at,t.state='DELETED' " + FROM_RUN
+            + " AND r.task_id=#{task} AND o.task_id IS NOT NULL")
+    Source source(@Param("s") OwnerScope s,@Param("task") String task);
+
     // Only ordinary scheduled reminders. Hall work items have period zero; financial plans are not reminders.
     String REMINDERS = " FROM task_plan WHERE tenant_id=#{s.tenantId} AND client_id=#{s.clientId} AND jiacn=#{s.ownerJiacn} "
             + "AND BINARY tenant_id=BINARY #{s.tenantId} AND BINARY client_id=BINARY #{s.clientId} "
