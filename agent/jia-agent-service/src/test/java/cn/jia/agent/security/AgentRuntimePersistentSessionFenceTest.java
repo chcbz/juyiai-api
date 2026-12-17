@@ -370,6 +370,39 @@ class AgentRuntimePersistentSessionFenceTest {
         assertThrows(RuntimeException.class,()->auth.currentRegisteredProof("0","client",AGENT));
     }
 
+    @Test void registeredMutationUsesLockedRowsAndRechecksAuthorityOnEveryCall() {
+        var session = auth.issue(installation, request("host", "boot"), 1000);
+        row.setStatus("busy");
+        var proof = auth.verify(headers(session));
+        auth.bind("socket", proof, () -> true);
+        clearInvocations(installations, rows, accounts, identities);
+        assertEquals("ok", auth.withRegisteredFence(proof, "socket", () -> "ok"));
+        verify(installations).lock(ID);
+        verify(rows).lockInScope("0", "client", AGENT);
+        verifyNoMoreInteractions(installations, rows);
+        verify(accounts).findUniqueByExactJiacn("owner");
+        verify(identities).requireActiveIdentityForBinding("0", "client", "owner", 3L, AGENT);
+        assertThrows(IllegalArgumentException.class, () -> auth.withRegisteredFence(proof, "other", () -> fail()));
+        row.setStatus("offline");
+        assertThrows(IllegalArgumentException.class, () -> auth.withRegisteredFence(proof, "socket", () -> fail()));
+        row.setStatus("online");
+        when(accounts.findUniqueByExactJiacn("owner")).thenReturn(Optional.empty());
+        assertThrows(IllegalArgumentException.class, () -> auth.withRegisteredFence(proof, "socket", () -> fail()));
+    }
+
+    @Test void replacementDuringLockAcquisitionCannotInheritMutationEvenWithSameId() {
+        var session = auth.issue(installation, request("host", "boot"), 1000);
+        row.setStatus("online");
+        var proof = auth.verify(headers(session));
+        auth.bind("socket", proof, () -> true);
+        when(rows.lockInScope("0", "client", AGENT)).thenAnswer(inv -> {
+            auth.disconnect("socket");
+            auth.bind("socket", proof, () -> true);
+            return row;
+        });
+        assertThrows(IllegalArgumentException.class, () -> auth.withRegisteredFence(proof, "socket", () -> fail()));
+    }
+
     @Test void eachRegisteredProofObservationRechecksPersistentRowsOnceAndSeesRevocation() {
         var session=auth.issue(installation,request("host","boot"),1000);row.setStatus("online");
         var proof=auth.verify(headers(session));auth.bind("socket",proof,()->true);

@@ -25,6 +25,12 @@ final class UnifiedRuntimeTestSupport {
                     proof.installationId(), proof.hostId(), proof.sessionGeneration(), true);
         }).when(auth).bind(anyString(), any(AgentRuntimeAuthenticationService.Proof.class), notNull());
 
+        lenient().doAnswer(inv -> {
+            var scope = inv.getArgument(0, AgentRuntimeAuthenticationService.Proof.class).scope();
+            if (!auth.isCurrentBinding(inv.getArgument(1), scope.tenantId(), scope.clientId(), scope.ownerJiacn(),
+                    scope.agentId(), scope.runtimeInstanceId())) throw new IllegalArgumentException("Runtime channel is no longer current");
+            return ((Supplier<?>) inv.getArgument(2)).get();
+        }).when(auth).withRegisteredFence(any(AgentRuntimeAuthenticationService.Proof.class), anyString(), notNull());
         // Match actual proof/callback values only. Stubbing an override must not run
         // the previous answer with Mockito's null matcher placeholders.
         lenient().doAnswer(inv -> ((Supplier<?>) inv.getArgument(2)).get())

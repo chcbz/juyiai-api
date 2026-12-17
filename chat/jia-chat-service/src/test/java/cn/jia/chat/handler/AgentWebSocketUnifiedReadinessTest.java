@@ -176,12 +176,12 @@ class AgentWebSocketUnifiedReadinessTest {
         var proof = UnifiedRuntimeTestSupport.install(a);
         assertTrue(f.handler.isExactAgentConnected("0", "client", "agent-a"));
         doThrow(new IllegalArgumentException("stale generation"))
-                .when(f.auth).withFence(eq(proof), eq(false), any());
+                .when(f.auth).withRegisteredFence(eq(proof), eq("a"), any());
 
         UnifiedRuntimeTestSupport.deliver(f.handler, a, new TextMessage("{\"type\":\"agent.presence\",\"agentId\":\"agent-a\","
                 + "\"runtimeInstanceId\":\"boot\",\"status\":\"online\"}"));
 
-        verify(f.auth).withFence(eq(proof), eq(false), any());
+        verify(f.auth).withRegisteredFence(eq(proof), eq("a"), any());
         verify(f.service, never()).updatePresence(any(), any());
         ArgumentCaptor<TextMessage> rejected = ArgumentCaptor.forClass(TextMessage.class);
         verify(a, atLeastOnce()).sendMessage(rejected.capture());

@@ -3535,6 +3535,13 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
     private <T> T withSessionMutationFence(WebSocketSession session, Supplier<T> action) {
         var proof = sessionProof(session);
         var scope = proof.scope();
+        if (successfullyRegisteredAgentIds(session.getId()).contains(scope.agentId())) {
+            return runtimeAuthentication.withRegisteredFence(proof, session.getId(), () -> {
+                if (!session.isOpen()) throw new IllegalArgumentException("Runtime channel is no longer current");
+                return action.get();
+            });
+        }
+        // Initial presence may race registration while waiting for the persistent locks.
         return runtimeAuthentication.withFence(proof, false, () -> {
             if (!session.isOpen() || successfullyRegisteredAgentIds(session.getId()).contains(scope.agentId())
                     && !runtimeAuthentication.isCurrentBinding(session.getId(), scope.tenantId(), scope.clientId(),

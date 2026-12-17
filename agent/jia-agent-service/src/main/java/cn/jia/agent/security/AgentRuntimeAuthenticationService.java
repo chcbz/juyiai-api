@@ -330,6 +330,20 @@ public class AgentRuntimeAuthenticationService implements cn.jia.agent.service.A
     /** Full-scope fences remain held through the callback's joined business/D06 transaction. */
     @Transactional(rollbackFor = Exception.class)
     public <T> T withFence(Proof proof, boolean registration, Supplier<T> operation) {
+        return fenced(proof, registration, null, operation);
+    }
+
+    /** Registered traffic must retain the exact socket across lock acquisition and validation. */
+    @Transactional(rollbackFor = Exception.class)
+    public <T> T withRegisteredFence(Proof proof, String sessionId, Supplier<T> operation) {
+        if (proof == null) throw denied();
+        var binding = bindings.get(proof.scope());
+        if (binding == null || !binding.sessionId().equals(sessionId) || !binding.proof().equals(proof)
+                || !binding.connected().getAsBoolean()) throw denied();
+        return fenced(proof, false, binding, operation);
+    }
+
+    private <T> T fenced(Proof proof, boolean registration, Binding binding, Supplier<T> operation) {
         if (proof == null) throw denied();
         var scope = proof.scope();
         var installation = installations.lock(proof.installationId());
@@ -342,7 +356,10 @@ public class AgentRuntimeAuthenticationService implements cn.jia.agent.service.A
         } catch (DataAccessException unavailable) { throw unavailable; }
         catch (RuntimeException invalidIdentity) { throw denied(); }
         var row = runtimes.lockInScope(scope.tenantId(), scope.clientId(), scope.agentId());
-        validateRow(proof, installation, row, false);
+        // Registration identity was checked while locking. Registered sockets additionally
+        // require active identity and online/busy status, using the same locked rows.
+        validateRow(proof, installation, row, binding != null);
+        if (binding != null && (!binding.connected().getAsBoolean() || bindings.get(scope) != binding)) throw denied();
         return operation.get();
     }
 
