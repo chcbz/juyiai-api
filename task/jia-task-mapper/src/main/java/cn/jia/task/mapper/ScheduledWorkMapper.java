@@ -11,7 +11,8 @@ import java.util.List;
 // SQL owns this table's process partition; avoid a second parser rewriting locking clauses.
 @InterceptorIgnore(tenantLine = "true")
 public interface ScheduledWorkMapper {
-    void ensure(@Param("tenant") String tenant, @Param("key") ScheduleKey key);
+    void schedule(@Param("tenant") String tenant, @Param("key") ScheduleKey key,
+            @Param("at") long at, @Param("replaceDeadline") boolean replaceDeadline);
     ScheduledWorkRow lock(@Param("tenant") String tenant, @Param("key") ScheduleKey key);
     boolean cursorAdvanced(@Param("tenant") String tenant, @Param("key") ScheduleKey key,
             @Param("scheduledAt") long scheduledAt);

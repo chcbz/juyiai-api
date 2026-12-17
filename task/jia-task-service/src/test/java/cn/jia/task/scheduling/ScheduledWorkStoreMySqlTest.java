@@ -230,6 +230,38 @@ class ScheduledWorkStoreMySqlTest {
             locker.get(5, TimeUnit.SECONDS);
         }
     }
+    @Test void atomicScheduleMatchesStateMachineAcrossClaimAndCancellation() {
+        long future = mapper.nowMillis() + 300_000;
+        var expected = ScheduledWork.empty();
+        store.reschedule(KEY, future);
+        expected = expected.reschedule(future);
+        assertStored(expected);
+        store.signal(KEY, future + 100);
+        assertStored(expected = expected.signal(future + 100));
+        store.signal(KEY, 0);
+        assertStored(expected = expected.signal(0));
+        var leased = store.claimDue("", 1, 60_000).getFirst();
+        expected = expected.acquire(1, leased.claim().expiresAt(), leased.claim().token()).work();
+        store.signal(KEY, future);
+        assertStored(expected = expected.signal(future));
+        store.reschedule(KEY, future + 100);
+        assertStored(expected = expected.reschedule(future + 100));
+        store.signal(KEY, future - 100);
+        assertStored(expected = expected.signal(future - 100));
+        assertTrue(store.succeed(leased));
+        expected = expected.succeed(leased.claim(), mapper.nowMillis()).orElseThrow();
+        assertStored(expected);
+        store.cancel(KEY);
+        store.signal(KEY, future);
+        assertStored(expected.cancel().signal(future));
+    }
+
+    private void assertStored(ScheduledWork expected) {
+        var stored = row();
+        assertEquals(expected, stored.state());
+        assertEquals(expected.nextWakeAt(), stored.getNextWakeAt());
+    }
+
     @Test void concurrentNotificationsCoalesceWithoutLostRevision() throws Exception {
         var start = new CountDownLatch(1);
         try (var executor = Executors.newFixedThreadPool(2)) {

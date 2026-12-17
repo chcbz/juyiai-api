@@ -32,10 +32,22 @@
             <when test="included">AND 1 = 0</when>
         </choose>
     </sql>
-    <insert id="ensure">
-        INSERT INTO task_scheduled_work (tenant_id, client_id, handler, business_key, target_node)
-        VALUES (#{tenant}, #{key.clientId}, #{key.handler}, #{key.businessKey}, #{key.targetNode})
-        ON DUPLICATE KEY UPDATE version = version
+    <!-- Atomic equivalent of ScheduledWork.signal/reschedule. The full partitioned key is
+         the only unique index. Preserve any active lease and its indexed recovery deadline. -->
+    <sql id="requestedDeadline">
+        <choose>
+            <when test="replaceDeadline">#{at}</when>
+            <otherwise>LEAST(COALESCE(due_at, #{at}), #{at})</otherwise>
+        </choose>
+    </sql>
+    <insert id="schedule">
+        INSERT INTO task_scheduled_work (tenant_id, client_id, handler, business_key, target_node,
+            version, requested_revision, due_at, next_wake_at)
+        VALUES (#{tenant}, #{key.clientId}, #{key.handler}, #{key.businessKey}, #{key.targetNode},
+            1, 1, #{at}, #{at})
+        ON DUPLICATE KEY UPDATE version = version + 1, requested_revision = requested_revision + 1,
+            next_wake_at = COALESCE(claim_until, <include refid="requestedDeadline"/>),
+            due_at = <include refid="requestedDeadline"/>
     </insert>
     <select id="lock" resultMap="work">
         SELECT * FROM task_scheduled_work WHERE <include refid="keyWhere"/> FOR UPDATE

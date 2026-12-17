@@ -17,7 +17,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.function.Function;
 
 /**
  * Same-database transactional schedule store; no callback, Redis call or wallet logic under its locks.
@@ -43,17 +42,23 @@ public final class ScheduledWorkStore implements ScheduleService {
     }
 
     /** Joins the caller's business transaction: rollback also rolls back the notification. */
-    public void signal(ScheduleKey key, long at) { change(key, work -> work.signal(at), true); }
-    public void reschedule(ScheduleKey key, long at) { change(key, work -> work.reschedule(at), true); }
-    public void cancel(ScheduleKey key) { change(key, ScheduledWork::cancel, false); }
+    public void signal(ScheduleKey key, long at) { schedule(key, at, false); }
+    public void reschedule(ScheduleKey key, long at) { schedule(key, at, true); }
 
-    private void change(ScheduleKey key, Function<ScheduledWork, ScheduledWork> transition, boolean create) {
+    private void schedule(ScheduleKey key, long at, boolean replaceDeadline) {
         ScheduleAdmission.requireClient(scope, key.clientId());
         transaction.executeWithoutResult(status -> {
-            if (create) mapper.ensure(scope.businessTenantId(), key);
+            mapper.schedule(scope.businessTenantId(), key, at, replaceDeadline);
+            notifyAfterCommit(key);
+        });
+    }
+
+    public void cancel(ScheduleKey key) {
+        ScheduleAdmission.requireClient(scope, key.clientId());
+        transaction.executeWithoutResult(status -> {
             var row = mapper.lock(scope.businessTenantId(), key);
             if (row != null) {
-                var next = transition.apply(row.state());
+                var next = row.state().cancel();
                 save(row, next);
                 if (next.version() != row.getVersion()) notifyAfterCommit(key);
             }
