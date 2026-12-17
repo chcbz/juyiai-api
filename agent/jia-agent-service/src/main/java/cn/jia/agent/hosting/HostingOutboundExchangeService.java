@@ -25,6 +25,8 @@ public final class HostingOutboundExchangeService {
     private static final JsonMapper JSON = JsonMapper.builder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() {};
+    private final HostingExchangeWakeups wakeups = new HostingExchangeWakeups();
+    public HostingExchangeWakeups wakeups() { return wakeups; }
     private final HostingOutboundStore store;
     private final FixedTenantAdmissionPolicy scope;
     private final TransactionTemplate transactions;
@@ -88,7 +90,10 @@ public final class HostingOutboundExchangeService {
         callerTransaction(); scope.requireAdmitted(tenant, client);
         Grant grant = store.lock(tenant, client, authorizationId);
         if (grant == null) throw denied();
-        if ("ACTIVE".equals(grant.status()) && store.revoke(grant, now) != 1) throw conflict();
+        if ("ACTIVE".equals(grant.status())) {
+            if (store.revoke(grant, now) != 1) throw conflict();
+            wakeups.afterCommit(grant);
+        }
     }
     public void enqueue(String tenant, String client, String authorizationId, Map<String, Object> message, long now) {
         callerTransaction(); scope.requireAdmitted(tenant, client);
@@ -100,8 +105,13 @@ public final class HostingOutboundExchangeService {
             return;
         }
         store.enqueue(grant, command.messageId(), json(message), now);
+        wakeups.afterCommit(grant);
     }
     public Reply exchange(String token, Request request, long now) {
+        return checkedExchange(token, request, now).reply();
+    }
+    public record Checked(Reply reply, Grant idleGrant) {}
+    public Checked checkedExchange(String token, Request request, long now) {
         if (request == null) throw denied();
         exact(request.authorizationId(), 100); exact(request.hostId(), 100); exact(request.runtimeInstanceId(), 100);
         byte[] hash = tokenHash(token);
@@ -112,7 +122,7 @@ public final class HostingOutboundExchangeService {
                 requireActive(idle);
                 if (!request.hostId().equals(idle.hostId()) || !request.authorizationId().equals(idle.authorizationId()))
                     throw denied();
-                return new Reply(idle.authorizationId(),idle.hostId(),null,null);
+                return new Checked(new Reply(idle.authorizationId(),idle.hostId(),null,null), idle);
             }
         }
         // Pending work, results and authentication errors retain the locked protocol.
@@ -147,7 +157,7 @@ public final class HostingOutboundExchangeService {
             var next = store.pending(grant);
             Map<String, Object> nextMessage = next == null ? null : parse(next.commandJson());
             if (nextMessage != null) command(grant, nextMessage);
-            return new Reply(grant.authorizationId(), grant.hostId(), acknowledgment, nextMessage);
+            return new Checked(new Reply(grant.authorizationId(), grant.hostId(), acknowledgment, nextMessage), null);
         }); // Only a committed result produces an HTTP ACK. No network wait under SQL locks.
     }
     private static void requireActive(Grant grant) { if (grant == null || !"ACTIVE".equals(grant.status())) throw denied(); }

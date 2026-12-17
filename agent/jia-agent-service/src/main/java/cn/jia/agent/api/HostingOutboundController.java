@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.context.request.async.DeferredResult;
 import java.util.Map;
 import java.util.Set;
 
@@ -22,7 +23,7 @@ public final class HostingOutboundController {
     private final HostingOutboundExchangeService service;
     public HostingOutboundController(HostingOutboundExchangeService service) { this.service = service; }
     @PostMapping(value = HostingOutboundExchangeService.PATH, consumes = "application/json", produces = "application/json")
-    public ResponseEntity<JsonResult<HostingOutboundExchangeService.Reply>> exchange(
+    public Object exchange(
             @RequestBody JsonRequest<Map<String, Object>> envelope, HttpServletRequest servlet) {
         var data = envelope == null ? null : envelope.data();
         if (data == null || !data.keySet().containsAll(Set.of("authorizationId", "hostId", "runtimeInstanceId", "result")))
@@ -34,9 +35,25 @@ public final class HostingOutboundController {
             @SuppressWarnings("unchecked") var typed = (Map<String, Object>) map; result = typed;
         }
         var request = new HostingOutboundExchangeService.Request(text(data, "authorizationId"), text(data, "hostId"), text(data, "runtimeInstanceId"), result);
-        var response = JsonResult.success(service.exchange(HostingOutboundCredentialFilter.credential(servlet), request, System.currentTimeMillis()));
+        boolean wait = result == null && servlet.isAsyncSupported() && "wait=15".equals(servlet.getHeader("Prefer"));
+        long before = wait ? service.wakeups().snapshot() : 0;
+        var checked = service.checkedExchange(HostingOutboundCredentialFilter.credential(servlet), request, System.currentTimeMillis());
+        var response = JsonResult.success(checked.reply());
         response.setRequestId(envelope.requestId());
-        return ResponseEntity.ok().header("Cache-Control", "private, no-store").header(RequestIdFilter.HEADER_NAME, envelope.requestId()).body(response);
+        var builder = ResponseEntity.ok().header("Cache-Control", "private, no-store")
+                .header(RequestIdFilter.HEADER_NAME, envelope.requestId());
+        if (!wait || checked.idleGrant() == null) return builder.body(response);
+        // Never retain a credential or perform SQL in a completion callback.
+        // The empty response only tells the client to check again with fresh authorization.
+        var empty = builder.header("Preference-Applied", "wait=15").body(response);
+        var deferred = new DeferredResult<ResponseEntity<JsonResult<HostingOutboundExchangeService.Reply>>>(15000L, empty);
+        var cancel = service.wakeups().subscribe(before, checked.idleGrant(), () -> deferred.setResult(empty));
+        if (cancel == null) return ResponseEntity.ok().header("Cache-Control", "private, no-store")
+                .header(RequestIdFilter.HEADER_NAME, envelope.requestId()).body(response);
+        deferred.onCompletion(cancel);
+        deferred.onTimeout(cancel);
+        deferred.onError(error -> cancel.run());
+        return deferred;
     }
     @org.springframework.web.bind.annotation.GetMapping(HostingOutboundExchangeService.DIRECTORY_PATH)
     public ResponseEntity<JsonResult<HostingOutboundExchangeService.Directory>> directory(HttpServletRequest servlet) {

@@ -51,4 +51,57 @@ class HostingOutboundIdleTest {
             verify(tx,times(2)).getTransaction(any());
         }
     }
+
+    @Test void authenticatedWaitReturnsOnlyAnEmptyHintAfterCommitAndRequiresFreshExchange() throws Exception {
+        var store = mock(HostingOutboundStore.class);
+        var grant = new HostingOutboundStore.Grant("t","c","a","h","o","agent","CONTROL","ACTIVE");
+        when(store.idleGrant(eq("t"),eq("c"),any(),eq("h"),eq("a"))).thenReturn(grant);
+        when(store.lock("t","c","a")).thenReturn(grant);
+        var manager = new org.springframework.jdbc.datasource.DataSourceTransactionManager(
+                new DriverManagerDataSource("jdbc:h2:mem:signal","sa",""));
+        var tx = new org.springframework.transaction.support.TransactionTemplate(manager);
+        var service = new HostingOutboundExchangeService(store, mock(HostingHostStore.class),
+                new FixedTenantAdmissionPolicy("t","c"),manager);
+        var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(
+                new cn.jia.agent.api.HostingOutboundController(service))
+                .setControllerAdvice(new cn.jia.core.config.ApiEnvelopeAdvice(), new cn.jia.core.config.ApiRequestEnvelopeAdvice())
+                .addFilters(new cn.jia.core.filter.RequestIdFilter(), new cn.jia.agent.security.HostingOutboundCredentialFilter()).build();
+        var post = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(HostingOutboundExchangeService.PATH)
+                .header("Authorization", "RuntimeHosting rth1_"+"a".repeat(64)).header("X-Request-Id","req")
+                .contentType("application/json").content("""
+                {"protocolVersion":1,"requestId":"req","data":{"hostId":"h","authorizationId":"a","runtimeInstanceId":"r","result":null}}
+                """);
+        var legacy = mvc.perform(post).andReturn();
+        assertEquals(200, legacy.getResponse().getStatus());
+        assertFalse(legacy.getRequest().isAsyncStarted());
+        assertNull(legacy.getResponse().getHeader("Preference-Applied"));
+        var pending = mvc.perform(post.header("Prefer","wait=15")).andReturn();
+        assertTrue(pending.getRequest().isAsyncStarted());
+        assertEquals(15000L, pending.getRequest().getAsyncContext().getTimeout());
+        var signals = service.wakeups();
+        long before = signals.snapshot();
+        tx.executeWithoutResult(status -> { signals.afterCommit(grant); status.setRollbackOnly(); });
+        assertEquals(before, signals.snapshot());
+        var other = new HostingOutboundStore.Grant("t","other","a","h","o","agent","CONTROL","ACTIVE");
+        tx.executeWithoutResult(status -> signals.afterCommit(other));
+        assertThrows(IllegalStateException.class, () -> pending.getAsyncResult(0));
+        tx.executeWithoutResult(status -> {
+            service.enqueue("t","c","a",Map.of("protocolVersion",1,"requestId","req","messageType","hosting.inventory",
+                    "messageId","inventory-1","data",Map.of("tenantId","t","clientId","c","ownerJiacn","o","canonicalAgentId","agent")),1);
+            assertThrows(IllegalStateException.class, () -> pending.getAsyncResult(0));
+        });
+        var reply = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch(pending))
+                .andReturn().getResponse();
+        assertEquals(200, reply.getStatus());
+        assertEquals("wait=15", reply.getHeader("Preference-Applied"));
+        assertEquals("req", reply.getHeader("X-Request-Id"));
+        var data = (Map<?,?>)HostingOutboundExchangeService.parse(reply.getContentAsString()).get("data");
+        assertTrue(data.containsKey("command")); assertNull(data.get("command"));
+        verify(store, times(2)).idleGrant(eq("t"),eq("c"),any(),eq("h"),eq("a"));
+        var raced = new java.util.concurrent.atomic.AtomicBoolean();
+        signals.subscribe(before,grant,() -> raced.set(true)); assertTrue(raced.get());
+        var cancel = signals.subscribe(signals.snapshot(),grant,() -> {});
+        assertNotNull(cancel); assertNull(signals.subscribe(signals.snapshot(),grant,() -> {}));
+        cancel.run(); assertNotNull(signals.subscribe(signals.snapshot(),grant,() -> {}));
+    }
 }
