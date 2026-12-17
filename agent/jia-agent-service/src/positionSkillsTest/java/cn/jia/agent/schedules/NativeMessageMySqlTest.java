@@ -88,6 +88,16 @@ class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
         db.update("UPDATE agent_persona_binding SET status=0");
         assertTrue(actions.takeMessage(proof,"install",sha).isEmpty());
         db.update("UPDATE agent_persona_binding SET status=1");
+        db.update("UPDATE agent_identity_registry SET lifecycle_status='INACTIVE'");
+        assertTrue(actions.takeMessage(proof,"install",sha).isEmpty());
+        db.update("UPDATE agent_identity_registry SET lifecycle_status='ACTIVE'");
+        db.update("UPDATE agent_persona_binding SET agent_id='legacy'");
+        assertTrue(actions.takeMessage(proof,"install",sha).isEmpty());
+        db.update("INSERT INTO agent_identity_alias VALUES(1,'t','c','me','legacy','a','LEGACY_AGENT_ID','ACTIVE',1,NULL,'migration')");
+        tx.executeWithoutResult(t->{assertEquals(1,actions.takeMessage(proof,"install",sha).size());t.setRollbackOnly();});
+        db.update("UPDATE agent_identity_alias SET valid_to=2");
+        assertTrue(actions.takeMessage(proof,"install",sha).isEmpty());
+        db.update("UPDATE agent_persona_binding SET agent_id='a'");
         assertThrows(PositionSkillException.class,()->tx.execute(t->actions.takeMessage(proof,"wrong",sha)));
         tx.executeWithoutResult(t->{assertEquals(1,actions.takeMessage(proof,"install",sha).size());t.setRollbackOnly();});
         var ticket=tx.execute(t->actions.takeMessage(proof,"install",sha).getFirst());

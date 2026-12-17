@@ -102,7 +102,7 @@ public class ToolResultActions implements TaskResultActionService {
           AND tenant_id=? AND client_id=? AND owner_jiacn=? AND result_action->>'$.agent'=?
           AND result_action->>'$.protocol'='runtime-v1' AND result_action->>'$.artifact.task'=task_id
           AND CAST(result_action->>'$.deadline' AS UNSIGNED)>?
-          AND EXISTS (SELECT 1
+          AND EXISTS (SELECT /*+ QB_NAME(bound) */ 1
         """+cn.jia.agent.mapper.AgentExternalServicePolicyMapper.BOUND_IDENTITIES+"""
             WHERE BINARY i.tenant_id=BINARY q.tenant_id AND BINARY i.client_id=BINARY q.client_id
               AND BINARY i.owner_jiacn=BINARY q.owner_jiacn AND BINARY i.canonical_agent_id=BINARY (q.result_action->>'$.agent')
@@ -129,7 +129,9 @@ public class ToolResultActions implements TaskResultActionService {
     }
     private Candidate discover(Proof proof,VideoResultSkill.Selection selection) {
         String filter=OWNED+(selection==null?MESSAGE:VIDEO);
-        var candidates=db.queryForList("SELECT operation_sha "+filter+" ORDER BY next_review_at,operation_sha LIMIT 1",
+        // On an empty queue MySQL can otherwise scan all pending orders once per binding.
+        // Only constrain discovery; the ownership predicate and locked recheck remain identical.
+        var candidates=db.queryForList("SELECT /*+ NO_SEMIJOIN(@bound) */ operation_sha "+filter+" ORDER BY next_review_at,operation_sha LIMIT 1",
                 String.class,parameters(proof,selection).toArray());
         return candidates.isEmpty()?null:new Candidate(candidates.getFirst(),filter,selection);
     }
