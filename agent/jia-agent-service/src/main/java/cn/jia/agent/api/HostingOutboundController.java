@@ -3,6 +3,7 @@ package cn.jia.agent.api;
 import cn.jia.agent.hosting.HostingOutboundExchangeService;
 import cn.jia.agent.hosting.HostingRentErrors;
 import cn.jia.agent.security.HostingOutboundCredentialFilter;
+import cn.jia.core.audit.AccessLogContext;
 import cn.jia.core.entity.JsonRequest;
 import cn.jia.core.entity.JsonResult;
 import cn.jia.core.filter.RequestIdFilter;
@@ -43,7 +44,9 @@ public final class HostingOutboundController {
         response.setRequestId(envelope.requestId());
         var builder = ResponseEntity.ok().header("Cache-Control", "private, no-store")
                 .header(RequestIdFilter.HEADER_NAME, envelope.requestId());
-        if (!wait || checked.idleGrant() == null) return builder.body(response);
+        if (checked.idleGrant() == null) return builder.body(response);
+        AccessLogContext.skipIfSuccessful(servlet);
+        if (!wait) return builder.body(response);
         // Never retain a credential or perform SQL in a completion callback.
         // The empty response only tells the client to check again with fresh authorization.
         var empty = builder.header("Preference-Applied", "wait=15").body(response);

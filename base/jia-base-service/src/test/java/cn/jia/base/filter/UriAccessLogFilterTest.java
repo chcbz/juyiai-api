@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import cn.jia.core.audit.AccessLogContext;
 import cn.jia.core.audit.AuditAdmissionException;
 import cn.jia.core.audit.AuditDispatcher;
 import cn.jia.core.common.EsRequestWrapper;
@@ -49,6 +50,60 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class UriAccessLogFilterTest {
+    @Test void skipIsServerOnlyAndOnlyForSuccessfulResponses() throws Exception {
+        for (int status : List.of(200, 204, 302, 401, 403, 500)) {
+            var dispatcher = new RecordingDispatcher();
+            var filter = new UriAccessLogFilter(mock(LogService.class), dispatcher);
+            var request = new MockHttpServletRequest("POST", "/idle");
+            var response = new MockHttpServletResponse();
+            filter.doFilter(request, response, (req, res) -> {
+                AccessLogContext.skipIfSuccessful((HttpServletRequest) req);
+                response.setStatus(status);
+            });
+            assertEquals(status >= 300, dispatcher.queued.get() != null);
+        }
+        var dispatcher = new RecordingDispatcher();
+        var filter = new UriAccessLogFilter(mock(LogService.class), dispatcher);
+        var request = new MockHttpServletRequest("POST", "/idle");
+        request.addHeader("Skip-Access-Log", "true");
+        filter.doFilter(request, new MockHttpServletResponse(), (req, res) -> {});
+        assertNotNull(dispatcher.queued.get());
+    }
+
+    @Test void exceptionAfterIdleHintIsAuditedAndPropagated() {
+        var dispatcher = new RecordingDispatcher();
+        var filter = new UriAccessLogFilter(mock(LogService.class), dispatcher);
+        assertThrows(IOException.class, () -> filter.doFilter(new MockHttpServletRequest("POST", "/idle"),
+                new MockHttpServletResponse(), (req, res) -> {
+                    AccessLogContext.skipIfSuccessful((HttpServletRequest) req);
+                    throw new IOException("failed");
+                }));
+        assertNotNull(dispatcher.queued.get());
+    }
+
+    @Test void asyncIdleWaitUsesFinalStatusAndRecordsFailuresOnce() throws Exception {
+        for (int status : List.of(200, 403, 500)) {
+            var dispatcher = new RecordingDispatcher();
+            var filter = new UriAccessLogFilter(mock(LogService.class), dispatcher);
+            var request = new MockHttpServletRequest("POST", "/idle");
+            request.setAsyncSupported(true);
+            var response = new MockHttpServletResponse();
+            filter.doFilter(request, response, (req, res) -> {
+                AccessLogContext.skipIfSuccessful((HttpServletRequest) req);
+                req.startAsync(req, res);
+            });
+            assertNull(dispatcher.queued.get());
+            var async = (org.springframework.mock.web.MockAsyncContext) request.getAsyncContext();
+            var event = new jakarta.servlet.AsyncEvent(async);
+            for (var listener : async.getListeners()) {
+                if (status == 500) listener.onError(event); else listener.onTimeout(event);
+            }
+            response.setStatus(status);
+            async.complete();
+            assertEquals(status != 200, dispatcher.queued.get() != null);
+        }
+    }
+
     @Test
     void queuesDetachedSanitizedRecordWithoutPersistingOnRequestThread() throws Exception {
         LogService logService = mock(LogService.class);

@@ -2,7 +2,12 @@ package cn.jia.base.filter;
 
 import cn.jia.base.entity.LogEntity;
 import cn.jia.base.service.LogService;
+import cn.jia.core.audit.AccessLogContext;
 import cn.jia.core.audit.AuditAdmissionException;
+import jakarta.servlet.AsyncEvent;
+import jakarta.servlet.AsyncListener;
+import jakarta.servlet.http.HttpServletResponse;
+import java.util.concurrent.atomic.AtomicBoolean;
 import cn.jia.core.audit.AuditDispatcher;
 import cn.jia.core.common.EsRequestWrapper;
 import cn.jia.core.util.HttpUtil;
@@ -50,6 +55,40 @@ public class UriAccessLogFilter implements Filter {
         EsRequestWrapper requestWrapper = new EsRequestWrapper(httpRequest);
         LogEntity sanitizedAudit = logService.captureLog(requestWrapper);
         try {
+            filterChain.doFilter(requestWrapper, response);
+        } catch (IOException | ServletException | RuntimeException | Error failure) {
+            dispatch(sanitizedAudit);
+            throw failure;
+        }
+        if (!AccessLogContext.skipRequested(httpRequest) || !(response instanceof HttpServletResponse http)) {
+            dispatch(sanitizedAudit);
+        } else if (httpRequest.isAsyncStarted()) {
+            // Only opt-in requests need a completion listener. An ordinary SSE
+            // stream must still be audited without waiting for disconnect.
+            var listener = new AsyncListener() {
+                private final AtomicBoolean done = new AtomicBoolean();
+                private void record() {
+                    if (done.compareAndSet(false, true)) dispatch(sanitizedAudit);
+                }
+                @Override public void onComplete(AsyncEvent event) { if (!successful(http)) record(); }
+                @Override public void onError(AsyncEvent event) { record(); }
+                // A long wait may time out normally and dispatch a 200 response.
+                @Override public void onTimeout(AsyncEvent event) { /* final status decides */ }
+                @Override public void onStartAsync(AsyncEvent event) { event.getAsyncContext().addListener(this); }
+            };
+            try { httpRequest.getAsyncContext().addListener(listener); }
+            catch (IllegalStateException alreadyDispatched) { listener.record(); }
+        } else if (!successful(http)) {
+            dispatch(sanitizedAudit);
+        }
+    }
+
+    private static boolean successful(HttpServletResponse response) {
+        return response.getStatus() >= 200 && response.getStatus() < 300;
+    }
+
+    private void dispatch(LogEntity sanitizedAudit) {
+        try {
             auditDispatcher.dispatch(() -> logService.persistLog(sanitizedAudit));
         } catch (AuditAdmissionException rejected) {
             // Access telemetry is not a transaction/ACL/settlement audit. A full or closed
@@ -60,7 +99,6 @@ public class UriAccessLogFilter implements Filter {
                         rejectedCount);
             }
         }
-        filterChain.doFilter(requestWrapper, response);
     }
 
     private static boolean isPowerOfTwo(long value) {

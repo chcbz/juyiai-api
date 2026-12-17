@@ -73,9 +73,11 @@ class HostingOutboundIdleTest {
                 """);
         var legacy = mvc.perform(post).andReturn();
         assertEquals(200, legacy.getResponse().getStatus());
+        assertTrue(cn.jia.core.audit.AccessLogContext.skipRequested(legacy.getRequest()));
         assertFalse(legacy.getRequest().isAsyncStarted());
         assertNull(legacy.getResponse().getHeader("Preference-Applied"));
         var pending = mvc.perform(post.header("Prefer","wait=15")).andReturn();
+        assertTrue(cn.jia.core.audit.AccessLogContext.skipRequested(pending.getRequest()));
         assertTrue(pending.getRequest().isAsyncStarted());
         assertEquals(15000L, pending.getRequest().getAsyncContext().getTimeout());
         var signals = service.wakeups();
