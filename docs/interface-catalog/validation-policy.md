@@ -254,3 +254,8 @@ v1 POST `/internal/agent/executions/messages/take`（installationId、packageSha
 
 - `chat.private-draft.enabled` 控制新增准入和 `privateDraft` 能力声明。`POST /chat/private/context` 使用原协议 1 信封，业务字段仅 `requestId,agentId,conversationId,content,contextRef,intent`；请求键与 `Idempotency-Key` 一致。`contextRef={kind:TOOL_DRAFT,objectId,version,draftSha}`。`intent={kind:DISCUSS}` 无写授权，或 `intent={kind:EDIT_DESCRIPTION,description}` 且正文必须逐字为「将草稿简介修改为：」加同一简介。只接受文本，不从引用、模型或普通发送推断授权。返回请求、会话、代次及 replay，不把受理当执行成功。
 - 对象维度复用 `chat_conversation.conversation_scope_key=subject:TOOL_DRAFT:<code>`，人选另以目标与单人数组核对。新准入锁定本人原稿核对版本及摘要，只冻结当前有效单一制作技能；续发核对锁定的原话头。请求摘要区分真实意图，同键重查校验当前所有权，不按写后版本重算首发证据。普通入口、列表、详情、事件和通用请求/轮次读取不恢复对象会话。`GET /chat/private/context?requestId=…&agentId=…&objectId=…` 再验所有权后仅返回同一轮最终消息，关闭新写不关闭此查询。受限正文不加入普通记忆同步。验证入口 `ChatPrivateNativeAdmissionTest`、`PrivateDraftLimitMySqlTest`；不能据此宣称 Runtime 和生产业务通过。
+
+### 2026-12-17 · 工具可选定时能力
+
+- 沿用 `docs/interface-standard.md` 1.4（e5d48d2688a1d959ae458d9278ee10f41db8e56e）。`POST /agent/my-tools/{code}/draft` 的完整 task 文档可声明 `executionModes:["immediate","scheduled"]`，同时提供 `schedulePersona`，不得含 `resultSkill`。防止把未完成的工具、未知模式或需独立外发授权的操作误作无人值守任务：seed、模式组合不符、缺角色字段或含外发字段返回 400 `INVALID_TOOL_EXECUTION_MODES`。角色非空、自动验收、0 文、文件输出 text/plain 或 text/markdown、非固定执行仍按原定时与执行校验（`INVALID_SCHEDULE_TOOL`、`INVALID_TOOL_EXECUTION` 等）。
+- 作者确认单段文字足以独立执行，不依赖附件或交互；服务端不解释作者脚本来推断此能力。未声明时按旧文档办理。`GET /agent/public-tools` 与 `/agent/my-schedules/...` 沿用原接口，声明不替代身份、ACL、唯一角色匹配、发布版本、周期确认和幂等校验，不改存量文档、回执或订单。回归：`ExecutionQuickToolsTest`、`ToolScheduleTest`。

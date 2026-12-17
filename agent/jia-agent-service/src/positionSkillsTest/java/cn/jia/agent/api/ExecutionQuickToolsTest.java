@@ -130,6 +130,21 @@ class ExecutionQuickToolsTest {
         config.put("language","node");config.put("entry","main.mjs");assertEquals(config,QuickToolContract.program(doc));
         config.put("source","界".repeat(11000));assertThrows(PositionSkillException.class,()->QuickToolContract.document(doc));
     }
+    @Test void dualModeRequiresExplicitFreeTextAgentTermsWithoutResultActions(){
+        var d=new HashMap<String,Object>(Map.of("operation","task","title","读书计划","description","说明","agentId","a","skillKey","s","delivery","结果","inputLabel","输入","priceWen",0,"output","file","files",Map.of("index.html","<p>test</p>","main.js","","style.css","")));
+        d.put("acceptanceMode","auto");d.put("outputMimeType","text/plain");
+        assertFalse(QuickToolContract.document(d).contains("executionModes"));
+        d.put("executionModes",List.of("immediate","scheduled"));
+        assertThrows(PositionSkillException.class,()->QuickToolContract.document(d));
+        d.put("schedulePersona","reader");
+        assertTrue(QuickToolContract.document(d).contains("executionModes"));
+        for(var bad:List.of(Map.of("executionModes",List.of("scheduled","unknown")),Map.of("resultSkill","message-send"),
+                Map.of("priceWen",1),Map.of("acceptanceMode","manual"),Map.of("outputMimeType","application/pdf"),
+                Map.of("execution",Map.of("mode","capability","operation","test","arguments",Map.of("prompt","$input.text"))))) {
+            var changed=new HashMap<>(d);changed.putAll(bad);
+            assertThrows(PositionSkillException.class,()->QuickToolContract.document(changed));
+        }
+    }
     @Test void scheduleIsAnOptionalArmoryTaskCapability(){
         var d=new HashMap<String,Object>(Map.of("operation","task","title","例","description","说明","agentId","a","skillKey","s","delivery","结果","inputLabel","输入","priceWen",0,"output","file","files",Map.of("index.html","<p>test</p>","main.js","","style.css","")));
         d.put("schedulePersona","role");d.put("outputMimeType","text/plain");

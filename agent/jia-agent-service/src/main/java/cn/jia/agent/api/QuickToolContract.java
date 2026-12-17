@@ -32,7 +32,7 @@ final class QuickToolContract {
             "task", Map.of("mode", taskOrders?"fixedTask":"draftOnly", "inputs", List.of("text"), "outputs", OUTPUT,
                 "outputMimeType", Map.of("optional", true, "appliesTo", "file", "default", GENERIC_FILE, "values", FILE_MIME_TYPES),
                 "acceptanceMode", Map.of("default","manual","values",List.of("manual","auto"),"auto","Server accepts the ordered result; preview when ready and enable download only for state.downloadableOutputIds."),
-                "schedule", "Optional schedulePersona (persona code for private chat), 0 wen, auto, text/plain or text/markdown. The host renders one form from title, description and inputLabel, including timing, preview and explicit consent. Do not implement schedule controls, collect credentials or call browser SDK methods. Declare resultSkill=message-send for text delivery or resultSkill=bilibili-publish for owner-authorized video creation, public submission and verified link delivery (requires a runtime-bound account and separate publication consent; never ask for a MID); the host then collects channel (EMAIL/WECHAT) and account for that task step before acceptance. Keep the required files for compatibility (nonblank static index.html, empty style.css and main.js); they do not execute for scheduled tools. Delivery receives input,period,from,until only.",
+                "schedule", "Optional schedulePersona (bound role for scheduled runs), 0 wen, auto, text/plain or text/markdown. For a dual-mode agent tool explicitly add executionModes:[immediate,scheduled] with schedulePersona, no resultSkill and one self-contained text input (no attachment or interactive dependency). Keep the working immediate task UI in files. Scheduled runs receive input,period,from,until; never put timing or consent in authored scripts. Without executionModes, schedulePersona means schedule only. For schedule only, the host renders one form from title, description and inputLabel, including timing, preview and explicit consent. Do not implement schedule controls, collect credentials or call browser SDK methods. Declare resultSkill=message-send for text delivery or resultSkill=bilibili-publish for owner-authorized video creation, public submission and verified link delivery (requires a runtime-bound account and separate publication consent; never ask for a MID); the host then collects channel (EMAIL/WECHAT) and account for that task step before acceptance. Keep the required files for compatibility (nonblank static index.html, empty style.css and main.js); they do not execute for scheduled tools. Delivery receives input,period,from,until only.",
                 "newRound", "On a real click after ready or failed, await juyi.tasks.newRound() to edit again. Does not place or cancel an order. Only a later explicit submit starts a fresh order. Retains confirmed materials from this page session.",
                 "required", List.of("agentId", "skillKey", "inputLabel", "delivery", "output", "priceWen", "files")),
             "wechat", Map.of("fileDownload", "hostBridgeOnly", "downloadMaxBytes", 8*1024*1024,
@@ -106,6 +106,13 @@ final class QuickToolContract {
         validateFiles(doc);
         var actual=new java.util.HashSet<>(doc.keySet());actual.remove("acceptanceMode");actual.remove("outputMimeType");
         if(actual.remove("execution"))fixedExecution(doc);
+        // The dual capability is opt-in. Preserve both legacy document shapes without
+        // inferring permission from the price, executor or contents of the bundle.
+        if(actual.remove("executionModes")) {
+            require(!seed && List.of("immediate","scheduled").equals(doc.get("executionModes"))
+                    && doc.containsKey("schedulePersona") && !doc.containsKey("resultSkill"),
+                    400,"INVALID_TOOL_EXECUTION_MODES");
+        }
         if(actual.remove("schedulePersona")) {
             if(actual.remove("resultSkill"))require("message-send".equals(doc.get("resultSkill")) || "bilibili-publish".equals(doc.get("resultSkill")),400,"INVALID_RESULT_SKILL");
             require(doc.get("schedulePersona") instanceof String persona && !persona.isBlank() && persona.length()<=64
