@@ -26,12 +26,17 @@ public class AgentStatusSchedulingConfiguration implements ApplicationListener<A
 
     public AgentStatusSchedulingConfiguration(AgentStatusMonitor monitor, CronScheduleService schedules,
             FixedTenantAdmissionPolicy scope, @Value("${cyf.task.scheduling.node-id}") String node,
-            @Value("${jia.agent.status.scan-cron:0/10 * * * * *}") String cron) {
+            @Value("${jia.agent.status.scan-cron:}") String configuredCron,
+            @Value("${jia.agent.status.heartbeat-timeout-seconds:60}") long timeoutSeconds) {
         if (node == null || node.isBlank()) throw new IllegalArgumentException("Presence refresh requires a scheduler node identity");
         this.monitor = monitor;
         this.schedules = schedules;
         String client = scope.clientId() == null ? "" : scope.clientId();
-        connections = new CronSchedule(client, CONNECTIONS, node, cron, "UTC", CronSchedule.Misfire.COALESCE);
+        // Connected presence is repaired at half the timeout. Leave at least 10s of slack
+        // before expiry; never slow down offline detection or override an explicit scan cadence.
+        String cron = configuredCron.isEmpty() ? "0/10 * * * * *" : configuredCron;
+        String refresh = configuredCron.isEmpty() && timeoutSeconds >= 60 ? "0/20 * * * * *" : cron;
+        connections = new CronSchedule(client, CONNECTIONS, node, refresh, "UTC", CronSchedule.Misfire.COALESCE);
         timeouts = new CronSchedule(client, TIMEOUTS, "", cron, "UTC", CronSchedule.Misfire.COALESCE);
     }
 

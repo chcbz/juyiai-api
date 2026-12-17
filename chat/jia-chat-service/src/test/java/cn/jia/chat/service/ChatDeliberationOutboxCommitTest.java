@@ -163,7 +163,9 @@ class ChatDeliberationOutboxCommitTest {
             tick();assertEquals(15000L,delays.get(delays.size()-1));
             verify(scheduler,never()).scheduleWithFixedDelay(any(),anyLong(),anyLong(),any());
             verify(scheduler,never()).schedule(any(Runnable.class),anyLong(),any());
-            for(int i=0;i<4;i++){now.addAndGet(15000);tick();}
+            for(long expected : new long[]{30_000,60_000,60_000,60_000}) {
+                now.set(deadlines.getLast()); tick(); assertEquals(expected,delays.getLast());
+            }
             verify(outbox,times(5)).discover(anyLong(),anyInt());
             when(outbox.nextDueAt(now.get())).thenReturn(now.get()+20000);
             tick();assertEquals(5000L,delays.get(delays.size()-1));
@@ -173,10 +175,12 @@ class ChatDeliberationOutboxCommitTest {
             tick();assertEquals(5000L,delays.get(delays.size()-1));
         }
         @Test void burstHintsCoalesceAndEarlierHintReplacesTheRecoveryWake() {
-            tick();int before=deadlines.size();
+            tick();now.set(deadlines.getLast());tick();assertEquals(30_000L,delays.getLast());
+            int before=deadlines.size();
             for(int i=0;i<100;i++)relay.onWorkAvailable(new ChatDeliberationOutboxWakeup(now.get()));
             assertEquals(before+1,deadlines.size());assertEquals(0L,delays.get(delays.size()-1));
-            tick();verify(outbox,times(2)).discover(anyLong(),anyInt());
+            tick();verify(outbox,times(3)).discover(anyLong(),anyInt());
+            assertEquals(15_000L,delays.getLast());
         }
         @Test void persistentFutureDeadlineSurvivesRestartAndIsNotRoundedToCompensation() {
             when(outbox.nextDueAt(1000)).thenReturn(1500L);tick();assertEquals(500L,delays.get(delays.size()-1));

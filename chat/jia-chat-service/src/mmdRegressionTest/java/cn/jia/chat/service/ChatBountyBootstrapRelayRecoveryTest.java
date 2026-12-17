@@ -201,12 +201,16 @@ class ChatBountyBootstrapRelayRecoveryTest {
         when(outbox.isRecoveryIdle()).thenReturn(true);
         tick.run();
         assertEquals(15_000L, delays.getLast());
+        for (long expected : new long[]{30_000, 60_000, 60_000}) {
+            now.addAndGet(delays.getLast()); tick.run(); assertEquals(expected, delays.getLast());
+        }
         verify(outbox, never()).claimNextAvailable(anyString(), anyLong());
         relay.onWorkAvailable(new AgentTaskBountyBootstrapWakeup(now.get()));
         assertEquals(0L, delays.getLast());
         tick.run();
         verify(outbox).claimNextAvailable(anyString(), anyLong());
         assertEquals(5_000L, delays.getLast());
+        now.addAndGet(5_000); tick.run(); assertEquals(15_000L, delays.getLast());
     }
 
     @Test void hintDuringIdleReadWinsAndReadFailureUsesBackoff() {

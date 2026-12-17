@@ -17,7 +17,7 @@ class AgentStatusSchedulingConfigurationTest {
         var monitor=mock(AgentStatusMonitor.class);
         var schedules=mock(CronScheduleService.class);
         var configuration=new AgentStatusSchedulingConfiguration(monitor,schedules,
-                new FixedTenantAdmissionPolicy("blue","client"),"node-a","0/10 * * * * *");
+                new FixedTenantAdmissionPolicy("blue","client"),"node-a","0/10 * * * * *",60);
         configuration.onApplicationEvent(null);
         verify(schedules).register(new CronSchedule("client",AgentStatusSchedulingConfiguration.CONNECTIONS,
                 "node-a","0/10 * * * * *","UTC",CronSchedule.Misfire.COALESCE));
@@ -29,6 +29,17 @@ class AgentStatusSchedulingConfigurationTest {
         verify(monitor,never()).markHeartbeatTimedOutAgentsOffline();
         configuration.agentHeartbeatTimeoutJob().executeScheduled(null);
         verify(monitor).markHeartbeatTimedOutAgentsOffline();
+    }
+    @Test void onlyDefaultRefreshWithEnoughHeartbeatBudgetCanSlowDown() {
+        for (long timeout : new long[]{30,60}) {
+            var schedules = mock(CronScheduleService.class);
+            new AgentStatusSchedulingConfiguration(mock(AgentStatusMonitor.class), schedules,
+                    new FixedTenantAdmissionPolicy("blue","client"), "node-a", "", timeout).onApplicationEvent(null);
+            verify(schedules).register(new CronSchedule("client",AgentStatusSchedulingConfiguration.CONNECTIONS,
+                    "node-a",timeout == 60 ? "0/20 * * * * *" : "0/10 * * * * *","UTC",CronSchedule.Misfire.COALESCE));
+            verify(schedules).register(new CronSchedule("client",AgentStatusSchedulingConfiguration.TIMEOUTS,
+                    "","0/10 * * * * *","UTC",CronSchedule.Misfire.COALESCE));
+        }
     }
     @Test void bothHandlersAreDiscoverableAndOnlyExplicitlyEnabled() {
         for (boolean enabled : new boolean[]{false,true}) {
@@ -50,6 +61,6 @@ class AgentStatusSchedulingConfigurationTest {
     @Test void nodeIdentityIsRequiredForLocalPresence() {
         assertThrows(IllegalArgumentException.class,()->new AgentStatusSchedulingConfiguration(
                 mock(AgentStatusMonitor.class),mock(CronScheduleService.class),
-                new FixedTenantAdmissionPolicy("0",null),"","0/10 * * * * *"));
+                new FixedTenantAdmissionPolicy("0",null),"","0/10 * * * * *",60));
     }
 }

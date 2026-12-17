@@ -119,7 +119,7 @@ public class ChatDeliberationOutboxRelay implements SmartLifecycle, AutoCloseabl
     private volatile ScheduledExecutorService scheduler;
     private volatile ExecutorService deliveryExecutor;
     static final long RECOVERY_SCAN_MILLIS = 5_000L;
-    private static final long IDLE_RECOVERY_MILLIS = 15_000L;
+    private final IdleRecoveryDelay recoveryDelay = new IdleRecoveryDelay();
     private final AtomicBoolean polling = new AtomicBoolean();
     private java.util.function.LongSupplier clock = System::currentTimeMillis;
     private java.util.function.Supplier<ScheduledExecutorService> schedulerFactory = this::newScheduler;
@@ -173,6 +173,7 @@ public class ChatDeliberationOutboxRelay implements SmartLifecycle, AutoCloseabl
             Thread t = new Thread(r, "chat-deliberation-outbox-delivery"); t.setDaemon(true); return t;
         });
         ++wakeGeneration; ready = false;
+        recoveryDelay.reset();
         scheduledAt = requestedAt = Long.MAX_VALUE;
     }
 
@@ -186,6 +187,7 @@ public class ChatDeliberationOutboxRelay implements SmartLifecycle, AutoCloseabl
     @org.springframework.context.event.EventListener
     public synchronized void onWorkAvailable(ChatDeliberationOutboxWakeup hint) {
         if (!running.get() || !ready || scheduler == null) return;
+        recoveryDelay.reset();
         requestedAt = Math.min(requestedAt, Math.max(clock.getAsLong(), hint.availableAt()));
         if (!polling.get()) scheduleWake(scheduler, requestedAt, true);
     }
@@ -226,7 +228,7 @@ public class ChatDeliberationOutboxRelay implements SmartLifecycle, AutoCloseabl
                 if (running.get() && scheduler == owner) {
                     long now = clock.getAsLong();
                     // Only an empty, successful pass can back off. Commit hints still preempt it.
-                    long recovery = idle && requestedAt == Long.MAX_VALUE ? IDLE_RECOVERY_MILLIS : RECOVERY_SCAN_MILLIS;
+                    long recovery = recoveryDelay.afterScan(idle && requestedAt == Long.MAX_VALUE, RECOVERY_SCAN_MILLIS);
                     long at = Math.min(now + recovery, requestedAt);
                     if (next != null) at = Math.min(at, Math.max(now, next));
                     // A transport failure plus repeated hints must not create an immediate retry loop.

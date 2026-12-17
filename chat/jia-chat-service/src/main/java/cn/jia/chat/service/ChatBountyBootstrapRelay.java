@@ -63,7 +63,7 @@ public class ChatBountyBootstrapRelay implements SmartLifecycle, AutoCloseable, 
     private final AtomicBoolean polling = new AtomicBoolean();
     // Same discovery scale as the existing execution relay; only missed notifications wait for it.
     static final long RECOVERY_SCAN_MILLIS = 5_000L;
-    static final long IDLE_SCAN_MILLIS = 15_000L;
+    private final IdleRecoveryDelay recoveryDelay = new IdleRecoveryDelay();
     private boolean idleScan;
     private long scheduledAt = Long.MAX_VALUE;
     private long requestedAt = Long.MAX_VALUE;
@@ -107,6 +107,7 @@ public class ChatBountyBootstrapRelay implements SmartLifecycle, AutoCloseable, 
                 || !running.compareAndSet(false, true)) return;
         ++lifecycleGeneration;
         ready = false;
+        recoveryDelay.reset();
         previousFailure = null;
         sameFailureCount = 0;
         claimRetryNotBefore = 0;
@@ -123,6 +124,7 @@ public class ChatBountyBootstrapRelay implements SmartLifecycle, AutoCloseable, 
     @EventListener
     public synchronized void onWorkAvailable(AgentTaskBountyBootstrapWakeup hint) {
         if (!running.get() || !ready) return;
+        recoveryDelay.reset();
         long at = Math.max(Math.max(clock.getAsLong(), hint.availableAt()), claimRetryNotBefore);
         requestedAt = Math.min(requestedAt, at);
         if (!polling.get()) arm(at, true);
@@ -305,7 +307,8 @@ public class ChatBountyBootstrapRelay implements SmartLifecycle, AutoCloseable, 
                 polling.set(false);
                 if (running.get() && lifecycleGeneration == generation) {
                     long now = clock.getAsLong();
-                    long next = claimedWork ? now : now + (idleScan ? IDLE_SCAN_MILLIS : RECOVERY_SCAN_MILLIS);
+                    long delay = recoveryDelay.afterScan(idleScan && requestedAt == Long.MAX_VALUE, RECOVERY_SCAN_MILLIS);
+                    long next = claimedWork ? now : now + delay;
                     if (contexts.bootstrapReadiness() == Readiness.INITIALIZING) next = now + 500L;
                     next = Math.min(next, requestedAt);
                     if (claimRetryNotBefore > now) next = claimRetryNotBefore;
