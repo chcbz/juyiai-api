@@ -378,6 +378,11 @@ class CommissionMySqlTest extends SkillManagementMySqlFixture {
         assertNull(((Suggested)write(()->proposals.handle(actor,"11","suggest",null))).suggestion());
         db.update("UPDATE chat_turn SET conversation_generation=2");
         var suggested=(ConversationProposals.Suggested)write(()->proposals.handle(actor,"11","suggest",null));
+        db.update("UPDATE chat_turn SET route='EXECUTE',state='FINAL_PERSISTED'");
+        assertEquals(suggested.suggestion(),((Suggested)write(()->proposals.handle(actor,"11","suggest",null))).suggestion());
+        db.update("UPDATE chat_turn SET target_agent_id='other'");
+        assertNull(((Suggested)write(()->proposals.handle(actor,"11","suggest",null))).suggestion());
+        db.update("UPDATE chat_turn SET target_agent_id='agent'");
         assertEquals("08:00",suggested.suggestion().time());assertEquals("3",suggested.suggestion().messageId());
         assertEquals(0,count("chat_action_proposal"));
         var input=new Request("2","1","COMMISSION_CREATE",null,null,null);

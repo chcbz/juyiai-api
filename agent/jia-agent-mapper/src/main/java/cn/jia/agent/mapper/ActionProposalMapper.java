@@ -41,7 +41,7 @@ public interface ActionProposalMapper {
         JOIN chat_turn t ON t.conversation_id=#{chat} AND BINARY t.conversation_id=BINARY #{chat}
           AND BINARY t.tenant_id=BINARY #{s.tenantId} AND BINARY t.client_id=BINARY #{s.clientId} AND BINARY t.owner_jiacn=BINARY #{s.ownerJiacn}
           AND t.conversation_generation=#{generation} AND BINARY t.target_agent_id=BINARY #{agent}
-          AND t.route='CHAT' AND t.state IN ('FINAL_PERSISTED','PUBLISHED')
+          AND t.route IN ('CHAT','EXECUTE') AND t.state IN ('FINAL_PERSISTED','PUBLISHED')
         JOIN chat_message m ON m.id=t.final_message_id AND m.message_type='ASSISTANT'
           AND BINARY m.conversation_id=BINARY t.conversation_id AND BINARY m.tenant_id=BINARY t.tenant_id
           AND BINARY m.client_id=BINARY t.client_id AND BINARY m.jiacn=BINARY t.owner_jiacn

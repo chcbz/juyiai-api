@@ -291,9 +291,25 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
                 }
                 snapshot.put("inputs",inputs);snapshot.put("sourceSnapshotDigest",ChatSkillSnapshotJson.sha(inputs));
                 var declaration=ChatSkillSourceAccessService.object(current.frozenDeclaration().get("nativeExecution"));
+                var fields=new LinkedHashMap<String,Object>();
+                fields.put("answer",Map.of("type","string"));
+                if(draft==null && intent.materialRefs().isEmpty() && !WorkspaceConversationAccessService.reserved(conversation.getConversationScopeKey())) {
+                    fields.put("proposal",Map.of("type","object","additionalProperties",false,
+                            "required",List.of("kind","unit","day","time","instruction"),
+                            "properties",Map.of("kind",Map.of("const","COMMISSION_CREATE"),
+                                    "unit",Map.of("enum",List.of("DAYS","WEEKS","MONTHS","ONCE")),
+                                    "day",Map.of("type","integer"),"time",Map.of("type","string"),"instruction",Map.of("type","string"))));
+                    snapshot.put("instruction",snapshot.get("instruction")+"""
+                            平台支持用户核对后创建定时事项，不代表可对外推送。结合最近对话判断本轮是否明确委托以后定时办理（包括补答时间）。
+                            缺少任务、频率或北京时间时只在 answer 里追问缺项，不擅自补全，不先执行。普通问答、仅讨论、修改已有计划、生成文件或调用业务时只返回 answer。
+                            明确新委托且信息齐全时不执行、不调用业务；在 result_propose 的 data 中同时提交 answer 和 proposal。
+                            proposal 的 kind 为 COMMISSION_CREATE；unit 每天 DAYS、每周 WEEKS、每月 MONTHS、仅明天 ONCE；day 周一到周日为1至7、月为1至31、其余为0；time 为北京时间 HH:mm；instruction 为结合上下文完整独立的每次任务描述，2至500字单行，不含网址、授权或凭据。其他周期不生成提议。
+                            answer 简述待核对安排，不展示内部字段，不声称已创建、已授权或会自动发送。用户核对并确认前不会创建计划。
+                            """);
+                }
                 snapshot.put("outputs",Map.of("mimeTypes",declaration.get("outputMimeTypes"),"multiple",true,"artifactsRequired",false,
                         "dataSchema",Map.of("$schema","https://json-schema.org/draft/2020-12/schema","type","object",
-                                "properties",Map.of("answer",Map.of("type","string")),"required",List.of("answer"),"additionalProperties",false)));
+                                "properties",fields,"required",List.of("answer"),"additionalProperties",false)));
                 String digest=ChatSkillSnapshotJson.sha(snapshot);
                 var request=new ChatRequestEntity().setTenantId(tenantId).setOwnerJiacn(trusted.jiacn()).setClientId(trusted.clientId())
                         .setRequestId(intent.requestId()).setRequestRevision(1L).setClientIntentSha256(intent.sha256()).setRequestDigest(digest)

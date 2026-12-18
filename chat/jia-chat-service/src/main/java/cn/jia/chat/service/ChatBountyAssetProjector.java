@@ -323,6 +323,16 @@ public class ChatBountyAssetProjector {
     private int projectData(Candidate c,ChatDeliberationService.RequestView request,ChatDeliberationService.StepView step,
             ChatConversationEntity live,Map<String,Object> manifest,boolean repair) {
         if(manifest.get("data")==null&&!((List<?>)manifest.get("artifacts")).isEmpty())return 0;
+        // Keep the signed result intact; expose only the answer in events and on replay.
+        Object data=manifest.get("data");
+        ConversationProposal proposal=null;
+        if(step.taskId()==null && "private".equals(live.getConversationScopeType()) && Integer.valueOf(2).equals(manifest.get("schemaVersion"))
+                && data instanceof Map<?,?> result && result.keySet().equals(Set.of("answer","proposal")) && result.get("answer") instanceof String answer) {
+            data=Map.of("answer",answer);
+            if(!answer.isBlank() && request.userMessageId()!=null && !WorkspaceConversationAccessService.reserved(live.getConversationScopeKey())
+                    && List.of().equals(manifest.get("artifacts")) && List.of().equals(manifest.get("inputReceipts"))
+                    && List.of().equals(manifest.get("effectDependencies"))) proposal=ConversationProposal.read(result.get("proposal"));
+        }
         String id="skill-result-"+digest(c.tenantId()+"\n"+c.clientId()+"\n"+c.ownerJiacn()+"\n"+c.executionId()).substring(0,40);
         var existing=jdbc.queryForList("SELECT payload_json FROM chat_conversation_event WHERE BINARY tenant_id=BINARY ? AND BINARY owner_jiacn=BINARY ? AND BINARY client_id=BINARY ? AND BINARY event_id=BINARY ? FOR UPDATE",
                 c.tenantId(),c.ownerJiacn(),c.clientId(),id);
@@ -331,18 +341,22 @@ public class ChatBountyAssetProjector {
             var prior=ChatSkillSnapshotJson.object((String)existing.getFirst().get("payload_json"));
             if(!c.executionId().equals(prior.get("executionId"))||!manifest.get("resultDigest").equals(prior.get("resultDigest"))
                     ||!request.conversationId().equals(prior.get("conversationId"))||!c.requestId().equals(prior.get("requestId"))
-                    ||!ChatSkillSnapshotJson.write(manifest.get("data")).equals(ChatSkillSnapshotJson.write(prior.get("data"))))throw new IllegalStateException("Projected result differs");
+                    ||!ChatSkillSnapshotJson.write(data).equals(ChatSkillSnapshotJson.write(prior.get("data"))))throw new IllegalStateException("Projected result differs");
             finishPrivateTurn(c,request,step,"FINAL_PERSISTED",Long.parseLong((String)prior.get("messageId")),(String)manifest.get("resultDigest"));
             return 0;
         }
         if(repair)throw new IllegalStateException("Result data message missing");
-        Object data=manifest.get("data");
         String text=data==null?"执行结果已登记。":data instanceof Map<?,?> answer&&answer.size()==1&&answer.get("answer") instanceof String value
                 ?value:ChatSkillSnapshotJson.write(data);
         var metadata=new java.util.LinkedHashMap<String,Object>();metadata.put("requestId",c.requestId());metadata.put("stepId",c.stepId());
-        metadata.put("agentId",step.targetAgentId());metadata.put("executionId",c.executionId());metadata.put("resultDigest",manifest.get("resultDigest"));metadata.put("data",manifest.get("data"));
+        metadata.put("agentId",step.targetAgentId());metadata.put("executionId",c.executionId());metadata.put("resultDigest",manifest.get("resultDigest"));metadata.put("data",data);
+        var stored=new java.util.LinkedHashMap<String,Object>(metadata);
+        if(proposal!=null && "COMMISSION_CREATE".equals(proposal.kind())) {
+            stored.put("replyToMessageId",request.userMessageId());
+            stored.put("conversationProposal",proposal);
+        }
         var message=new ChatMessageEntity().setConversationId(request.conversationId()).setMessageType("ASSISTANT").setContent(text)
-                .setMetadata(JsonUtil.toJson(metadata)).setJiacn(c.ownerJiacn()).setSyncStatus(WorkspaceConversationAccessService.reserved(live.getConversationScopeKey()) ? "EXCLUDED" : "PENDING").setConversationType("juyiting").setSenderType("agent").setSenderName("好汉");
+                .setMetadata(JsonUtil.toJson(stored)).setJiacn(c.ownerJiacn()).setSyncStatus(WorkspaceConversationAccessService.reserved(live.getConversationScopeKey()) ? "EXCLUDED" : "PENDING").setConversationType("juyiting").setSenderType("agent").setSenderName("好汉");
         message.init4Creation();if(messages.insertScoped(c.tenantId(),c.clientId(),message)!=1||message.getId()==null)throw new IllegalStateException("Result message persistence failed");
         finishPrivateTurn(c,request,step,"FINAL_PERSISTED",message.getId(),(String)manifest.get("resultDigest"));
         indexReply(c,request,step,message.getId());

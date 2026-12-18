@@ -79,6 +79,18 @@ class ChatPrivateNativeProjectionTest {
         when(messages.insertScoped(eq("0"),eq("client"),any())).thenAnswer(call->{reply=call.getArgument(2);reply.setId(90L);return 1;});
         when(events.insertEvent(any())).thenAnswer(call->{ChatConversationEventEntity event=call.getArgument(0);event.setEventSequence(1L);return 1;});
     }
+    @Test void scheduleSuggestionIsBoundToOriginalUserMessageNotPublishedInEvent() {
+        when(request.userMessageId()).thenReturn("83");
+        manifest.remove("resultDigest");manifest.remove("manifestId");
+        manifest.put("data",Map.of("answer","请核对。","proposal",Map.of("kind","COMMISSION_CREATE","unit","DAYS","day",0,"time","08:30","instruction","整理简报")));
+        manifest.put("resultDigest",ChatSkillSnapshotJson.sha(manifest));manifest.put("manifestId","manifest");
+        assertEquals(1,projector.project(candidate));assertEquals("请核对。",reply.getContent());
+        var stored=ChatSkillSnapshotJson.object(reply.getMetadata());
+        assertEquals("83",stored.get("replyToMessageId"));
+        assertEquals("08:30",ConversationProposal.read(stored.get("conversationProposal")).time());
+        verify(events).insertEvent(argThat(event->!event.getPayloadJson().contains("整理简报") && !event.getPayloadJson().contains("proposal")));
+        verifyNoInteractions(tasks);verify(events,never()).insertOutbox(any());
+    }
     @Test void privateAnswerBecomesOnePlainMessageAndFinalTurnWithoutTaskOrArchive() {
         assertEquals(1,projector.project(candidate));assertEquals("这是处理结果。",reply.getContent());
         verify(inbox).append(new ChatPrivateInbox.Scope("0","owner","client"),42L,1L,"agent","request",90L);

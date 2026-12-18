@@ -196,6 +196,10 @@ class ChatPrivateNativeAdmissionTest {
         var current=ChatSkillSourceAccessService.object(context.get("currentUserMessage"));
         assertEquals(content,current.get("content"));assertFalse(current.containsKey("contentSource"));
         assertTrue(((String)command.snapshot().get("instruction")).length()<8000);
+        var outputs=ChatSkillSourceAccessService.object(command.snapshot().get("outputs"));
+        var schema=ChatSkillSourceAccessService.object(outputs.get("dataSchema"));
+        assertEquals(List.of("answer"),schema.get("required"));
+        assertTrue(ChatSkillSourceAccessService.object(schema.get("properties")).containsKey("proposal"));
     }
     final String code="t_"+"a".repeat(22);
     final Map<String,Object> draft=Map.of("code",code,"revision","7","draftSha","f".repeat(64),"intent","DISCUSS");
