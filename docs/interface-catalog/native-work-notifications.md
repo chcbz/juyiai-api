@@ -155,14 +155,14 @@ operational findings; backoff does not mean those executions are repaired.
 
 提示不是投递指令。Runtime 校验会话并合并在途提示，仍经 `/messages/take`（operation=null）鉴权、锁内重查并领取；
 成功领取后连续排空最多八次，空队列从探测开始 90 秒后随心跳补查。断连换代、安装变化和失败不继承空闲期。
-提示丢失或跨实例时可能延迟到补查，超过订单截止时间不补发。显式发送、未知送达处理、视频在线维护不变。
+提示丢失或跨实例时可能延迟到补查，超过订单截止时间不补发。显式发送、未知送达处理不变。
 回归：NativeMessageMySqlTest、AgentWebSocketNativeBountyExecutionTest、runtime-host.test.mjs、native-message.test.mjs。
 
-## 视频空闲确认（可选，独立于消息唤醒）
+## 已授权成果动作（候选；独立于消息投递）
 
-`agent.presence.videoProbeSha` 为规范 JSON 字符串数组 `[mid,publicationSha,creator.installationId,creator.packageSha256,publisher.installationId,publisher.packageSha256]` 的 SHA-256。仅已注册、健康在线、会话及绑定仍匹配且已确认队列空闲时，`agent.status.updated.videoIdleSha` 才回显同一摘要。首次 HTTP 领取建立绑定，后续空领取提交后记录空闲；心跳不建立新绑定，不授予执行权限。
+注册协商 `resultWorkNotifications: 1`。后端只向匹配主体、所有者、健康实例与会话的订阅者发送 `runtime.work.available`，`notificationVersion: 1`，`lane: RESULT_ACTION`；沿用原身份字段，不携带正文、账号或写授权。原成果绑定事务提交后首次提示，漏送或重连由原订单复查在未领取或 CHECK 到期时再次提示。未到期 CHECK、已领取 RENDER、终态不会因此重新执行。不是新队列，不处理浏览器登录。
 
-Runtime 在原错峰领取时只消费一次当前会话、同 correlationId、摘要一致、成功在线且发送不足 5 秒的确认；无确认、旧端或超时照常领取，不等待回包。新成果绑定提交后使本实例对应空闲记录失效，不另发视频指令。未来的 CHECK 不算空闲，锁内仍按到期时间判断。空闲观察满 90 秒不再确认，在下次心跳补查；90 秒不是送达时限。跨实例、并发提交可能延至补查。回归：NativeMessageMySqlTest、AgentWebSocketSkillExecutionRegistrationTest、native-video.test.mjs、runtime-host.test.mjs。
+设备适配器在注册后通过 v1 POST `/internal/agent/executions/videos/bind`，data 为 `{selection,until}`，selection 同 take，until 为本机授权截止时间（毫秒），返回 data=true。只登记配置，不领取任务。失败仅借现有恢复入口有限重试，修改配置需重新注册。旧空闲摘要字段退役。新 Runtime 收到提示后才发 take，必须重新核对设备、技能与订单，seal 后只允许查原稿。API 先升级，旧 Runtime 不能登记新绑定；未协商不回退心跳领取。此适配器仍调用原有授权宿主，不把普通直连技能升级为投稿权限。回归：NativeMessageMySqlTest、AgentWebSocketSkillExecutionRegistrationTest、native-video.test.mjs、runtime-host.test.mjs。
 
 ## Protocol 6：已受理外部作业的延时恢复（候选，非视频专用）
 

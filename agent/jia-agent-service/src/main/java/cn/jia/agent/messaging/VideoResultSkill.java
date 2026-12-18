@@ -6,6 +6,7 @@ import cn.jia.agent.service.InstalledSkillDescriptorLookup;
 import cn.jia.agent.service.SkillCanonicalJson;
 import cn.jia.agent.service.SkillCapabilityLookup.Scope;
 import java.util.List;
+import cn.jia.agent.security.AgentRuntimeAuthenticationService;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -21,9 +22,10 @@ public class VideoResultSkill {
     private final InstalledSkillDescriptorLookup skills;
     private final SkillManagementMapper managed;
     private final boolean enabled;
+    private final AgentRuntimeAuthenticationService auth;
     public VideoResultSkill(InstalledSkillDescriptorLookup skills,SkillManagementMapper managed,
-            @Value("${jia.agent.native-video.enabled:false}") boolean enabled) {
-        this.skills=skills;this.managed=managed;this.enabled=enabled;
+            AgentRuntimeAuthenticationService auth,@Value("${jia.agent.native-video.enabled:false}") boolean enabled) {
+        this.skills=skills;this.managed=managed;this.enabled=enabled;this.auth=auth;
     }
     public record Pin(String installationId,String packageSha256) {}
     public record Selection(String mid,String publicationSha,Pin creator,Pin publisher) {}
@@ -56,38 +58,43 @@ public class VideoResultSkill {
         }
         return digest(s.tenantId(),s.clientId(),s.ownerJiacn(),s.agentId(),mid,publication,parts);
     }
-    // An authenticated take establishes the account. A heartbeat may only refresh the exact same binding.
-    private record Presence(Selection selection,String installation,String host,String instance,long generation) {
-        static Presence of(Proof proof,Selection selection) {
-            return new Presence(selection,proof.installationId(),proof.hostId(),proof.scope().runtimeInstanceId(),proof.sessionGeneration());
+    // Operator configuration, not browser presence. Only a current registered session can bind it.
+    public record Registration(Selection selection,long until) {}
+    private record Account(Selection selection,String digest,String instance,long generation,long until,long observed) {
+        boolean current(Proof proof) {
+            return proof!=null && instance.equals(proof.scope().runtimeInstanceId()) && generation==proof.sessionGeneration();
         }
-    }
-    private record Account(Presence presence,String digest,long observedAt,Long emptyAt) {
-        Account beat(long now){return new Account(presence,digest,now,emptyAt);}
-        Account invalidate(){return new Account(presence,digest,observedAt,null);}
-        String mid(){return presence.selection().mid();}
-        String publication(){return presence.selection().publicationSha();}
-        boolean expired(long now) { return now-observedAt>=90_000_000_000L; }
     }
     private final ConcurrentHashMap<Scope,Account> accounts=new ConcurrentHashMap<>();
     private static Scope scope(Proof proof) {
         var a=proof.scope();
         return new Scope(a.tenantId(),a.clientId(),a.ownerJiacn(),a.agentId());
     }
+    private Proof registered(Scope s) {
+        try {
+            var p=auth.currentRegisteredProof(s.tenantId(),s.clientId(),s.agentId());
+            return p!=null && scope(p).equals(s)?p:null;
+        } catch(IllegalArgumentException stale){return null;}
+    }
     public String boundMid(Scope scope,String publication) {
         require(enabled,409,"VIDEO_UNAVAILABLE");
         var account=accounts.get(scope);
-        require(account!=null && account.publication().equals(publication) && !account.expired(System.nanoTime())
-                && account.digest().equals(binding(scope,account.mid(),publication,null,null)),409,"VIDEO_ACCOUNT_UNAVAILABLE");
-        return account.mid();
+        require(account!=null && account.until()>System.currentTimeMillis() && account.selection().publicationSha().equals(publication)
+                && account.current(registered(scope)) && account.digest().equals(binding(scope,account.selection().mid(),publication,null,null)),
+                409,"VIDEO_ACCOUNT_UNAVAILABLE");
+        return account.selection().mid();
     }
-    private void rememberAfterCommit(Scope scope,Account account) {
-        if(!TransactionSynchronizationManager.isSynchronizationActive()) return;
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override public void afterCommit() {
-                accounts.merge(scope,account,(old,next)->next.observedAt()-old.observedAt()>0?next:old);
+    public boolean register(Proof proof,Registration request) {
+        var s=scope(proof);
+        require(request!=null && request.until()>System.currentTimeMillis() && proof.equals(registered(s)),403,"VIDEO_UNAVAILABLE");
+        var account=new Account(request.selection(),binding(proof,request.selection()),proof.scope().runtimeInstanceId(),
+                proof.sessionGeneration(),request.until(),System.nanoTime());
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization(){
+            @Override public void afterCommit(){
+                accounts.merge(s,account,(old,next)->next.observed()-old.observed()>0?next:old);
             }
         });
+        return true;
     }
     public String binding(Proof p,Selection selection){
         require(selection!=null,400,"VIDEO_SELECTION_REQUIRED");
@@ -99,53 +106,5 @@ public class VideoResultSkill {
     public void validateSelection(Selection selection) {
         require(selection!=null,400,"VIDEO_SELECTION_REQUIRED");
         require(enabled && mid(selection.mid()) && sha(selection.publicationSha()),403,"VIDEO_UNAVAILABLE");
-    }
-    // Snapshot before discovery: a concurrent commit must invalidate even a late empty probe.
-    public Runnable idleObservation(Proof proof,Selection selection) {
-        var scope=scope(proof);
-        var previous=accounts.get(scope);
-        long now=System.nanoTime();
-        if(previous==null || previous.expired(now) || !previous.presence().equals(Presence.of(proof,selection)))
-            return ()->observe(proof,selection); // first take establishes authority only
-        return ()->{
-            if(!TransactionSynchronizationManager.isSynchronizationActive())return;
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization(){
-                @Override public void afterCommit(){
-                    accounts.computeIfPresent(scope,(key,current)->current==previous
-                            ?new Account(current.presence(),current.digest(),now,now):current);
-                }
-            });
-        };
-    }
-    public void invalidateIdle(Scope scope) {
-        accounts.computeIfPresent(scope,(key,account)->account.invalidate());
-    }
-    public static String selectionDigest(Selection s) {
-        return digest(s.mid(),s.publicationSha(),s.creator().installationId(),s.creator().packageSha256(),
-                s.publisher().installationId(),s.publisher().packageSha256());
-    }
-    // No SQL, no grants and no renewal of an expired account. The empty timestamp never slides.
-    public boolean renewIdle(Proof proof,String selectionSha) {
-        if(!enabled || !sha(selectionSha) || !TransactionSynchronizationManager.isSynchronizationActive())return false;
-        var scope=scope(proof);var account=accounts.get(scope);long now=System.nanoTime();
-        if(account==null || account.expired(now) || account.emptyAt()==null || now-account.emptyAt()>=90_000_000_000L)return false;
-        var selection=account.presence().selection();
-        if(!account.presence().equals(Presence.of(proof,selection)) || !selectionDigest(selection).equals(selectionSha))return false;
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization(){
-            @Override public void afterCommit(){
-                accounts.computeIfPresent(scope,(key,current)->current==account?account.beat(now):current);
-            }
-        });
-        return true;
-    }
-    public String observe(Proof proof,Selection selection) {
-        String digest=binding(proof,selection);
-        rememberAfterCommit(scope(proof),new Account(Presence.of(proof,selection),digest,System.nanoTime(),null));
-        return digest;
-    }
-    @org.springframework.scheduling.annotation.Scheduled(fixedDelay=60000)
-    public void expire(){
-        long now=System.nanoTime();
-        accounts.values().removeIf(account->account.expired(now));
     }
 }

@@ -72,7 +72,9 @@ class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
         when(exec.get(owner,"exec")).thenReturn(new ExecutionView("exec","task","run","conv","worker","OUTPUT_COMMITTED",null,null,1,"text/plain",List.of(),null,"CONVERSATION",null,null,null));
         when(exec.openConversationOutput(owner,"exec","run","out")).thenAnswer(i->new ConversationDownload("exec","out","report.txt","text/plain",artifact.sha(),content.getBytes(UTF_8).length,new ByteArrayInputStream(content.getBytes(UTF_8))));
         new ResourceDatabasePopulator(new ClassPathResource("db/agent-quick-tool-order-v1.sql")).execute(ds);
-        var video=new VideoResultSkill(installed,managed,true);
+        var sessions=mock(AgentRuntimeAuthenticationService.class);
+        when(sessions.currentRegisteredProof("t","c","a")).thenReturn(proof);
+        var video=new VideoResultSkill(installed,managed,sessions,true);
         var hints=new java.util.ArrayList<Object>();
         var actions=new ToolResultActions(exec,skill,video,db,hints::add);
         var hint=new cn.jia.agent.entity.MessageWorkAvailable("t","c","me","a");
@@ -155,24 +157,21 @@ class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
         tx.executeWithoutResult(t->assertTrue(actions.takeVideo(proof,select).isEmpty()));
         clearInvocations(installed);
         tx.executeWithoutResult(t->assertTrue(actions.takeVideo(proof,select).isEmpty()));
-        var videoProbe=VideoResultSkill.selectionDigest(select);
-        tx.executeWithoutResult(t->{
-            assertFalse(video.renewIdle(changed,videoProbe));
-            assertFalse(video.renewIdle(proof,hash("other")));
-            assertTrue(video.renewIdle(proof,videoProbe));
-        });
         verifyNoInteractions(installed);
+        assertThrows(PositionSkillException.class,()->video.boundMid(scope,sha));
+        var registration=new VideoResultSkill.Registration(select,9999999999999L);
+        tx.executeWithoutResult(t->assertTrue(actions.registerDevice(proof,registration)));
         assertEquals("123",video.boundMid(scope,sha));
-        verify(installed).readCurrent(scope);
-        clearInvocations(installed);
-        tx.executeWithoutResult(t->{assertTrue(actions.takeVideo(changed,select).isEmpty());t.setRollbackOnly();});
-        verify(installed).readCurrent(scope);
+        when(sessions.currentRegisteredProof("t","c","a")).thenReturn(changed);
+        assertThrows(PositionSkillException.class,()->video.boundMid(scope,sha));
+        when(sessions.currentRegisteredProof("t","c","a")).thenReturn(proof);
+        assertThrows(PositionSkillException.class,()->tx.execute(t->actions.registerDevice(proof,new VideoResultSkill.Registration(select,1L))));
         var invalid=new VideoResultSkill.Selection("123",sha,new VideoResultSkill.Pin("wrong",sha),select.publisher());
-        assertThrows(PositionSkillException.class,()->tx.execute(t->actions.takeVideo(proof,invalid)));
+        assertThrows(PositionSkillException.class,()->tx.execute(t->actions.registerDevice(proof,new VideoResultSkill.Registration(invalid,9999999999999L))));
         assertThrows(PositionSkillException.class,()->video.boundMid(new Scope("t","c","other","a"),sha));
         assertThrows(PositionSkillException.class,()->video.boundMid(scope,hash("other publication")));
         tx.executeWithoutResult(t->{
-            actions.takeVideo(proof,new VideoResultSkill.Selection("321",sha,select.creator(),select.publisher()));
+            actions.registerDevice(proof,new VideoResultSkill.Registration(new VideoResultSkill.Selection("321",sha,select.creator(),select.publisher()),9999999999999L));
             t.setRollbackOnly();
         });
         assertEquals("123",video.boundMid(scope,sha));
@@ -182,7 +181,10 @@ class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
         db.update(insert,order,sha,sha,"task",intent);
         assertFalse(actions.execute(owner,order,intent.replace("PUBLIC","DRAFT"),artifact));
         assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,order,load.apply(order),artifact));
-        tx.executeWithoutResult(t->assertFalse(video.renewIdle(proof,videoProbe)));
+        var work=new cn.jia.agent.entity.ResultWorkAvailable("t","c","me","a");
+        assertEquals(List.of(hint,work),hints);
+        assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,order,load.apply(order),artifact));
+        assertEquals(List.of(hint,work,work),hints);hints.subList(1,3).clear();
         assertTrue(actions.takeVideo(proof,new VideoResultSkill.Selection("321",sha,select.creator(),select.publisher())).isEmpty());
         clearInvocations(installed);
         var job=tx.execute(t->actions.takeVideo(proof,select).getFirst());
@@ -192,7 +194,6 @@ class NativeMessageMySqlTest extends SkillManagementMySqlFixture {
         assertEquals("CHECK",actions.updateVideo(proof,"seal",seal));
         assertThrows(PositionSkillException.class,()->actions.updateVideo(proof,"seal",seal));
         tx.executeWithoutResult(t->assertTrue(actions.takeVideo(proof,select).isEmpty()));
-        tx.executeWithoutResult(t->assertFalse(video.renewIdle(proof,videoProbe)));
         assertThrows(TaskResultActionService.Pending.class,()->actions.execute(owner,order,load.apply(order),artifact));
         assertTrue(actions.takeMessage(proof,"install",sha).isEmpty());
         db.update("UPDATE agent_quick_tool_order SET result_action=JSON_SET(result_action,'$.receipt.until',0) WHERE operation_sha=?",order);

@@ -244,11 +244,20 @@ class AgentWebSocketSkillExecutionRegistrationTest {
         var runtime = new cn.jia.agent.entity.AgentRuntimeDTO(); runtime.setAgentId(AGENT); runtime.setStatus("online");
         when(f.service.updatePresence(eq(AGENT), any())).thenReturn(runtime);
         doAnswer(call->call.<java.util.function.Supplier<?>>getArgument(2).get()).when(f.auth).withRegisteredFence(any(),anyString(),any());
-        var video=mock(cn.jia.agent.messaging.VideoResultSkill.class); f.handler.setVideoPresence(video);
         String wire = wire(f, Map.of("forged", true)).replace("agent.register", "agent.presence");
         var root=json.readTree(wire); ((tools.jackson.databind.node.ObjectNode)root.get("data")).put("status","online").put("videoProbeSha","a".repeat(64)); wire=json.writeValueAsString(root);
         f.handler.handleTextMessage(f.session, new TextMessage(wire));
-        verify(video).renewIdle(any(),eq("a".repeat(64)));
+        assertTrue(f.frames.stream().noneMatch(frame->frame.contains("videoIdleSha")));
         assertEquals("7", registry.lookup(scope, fence).catalog().catalogRevision());
+    }
+    @Test void resultHintRequiresOwnerAndNegotiation() throws Exception {
+        var f=fixture();f.handler.afterConnectionEstablished(f.session);
+        var hint=new cn.jia.agent.entity.ResultWorkAvailable(TENANT,CLIENT,OWNER,AGENT);
+        register(f,null);f.frames.clear();f.handler.notifyResultWork(hint);assertTrue(f.frames.isEmpty());
+        var root=json.readTree(wire(f,null));((tools.jackson.databind.node.ObjectNode)root.get("data")).put("resultWorkNotifications",1);
+        f.handler.handleTextMessage(f.session,new TextMessage(json.writeValueAsString(root)));f.frames.clear();
+        f.handler.notifyResultWork(new cn.jia.agent.entity.ResultWorkAvailable(TENANT,CLIENT,"other",AGENT));
+        assertTrue(f.frames.isEmpty());f.handler.notifyResultWork(hint);
+        assertEquals(1,f.frames.size());assertTrue(f.frames.getFirst().contains("RESULT_ACTION"));
     }
 }

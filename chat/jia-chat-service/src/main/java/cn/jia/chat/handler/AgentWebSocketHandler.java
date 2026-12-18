@@ -127,8 +127,6 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
         this.runtimeAuthentication = service;
     }
 
-    private cn.jia.agent.messaging.VideoResultSkill videoPresence;
-    @Autowired public void setVideoPresence(cn.jia.agent.messaging.VideoResultSkill value){videoPresence=value;}
     private cn.jia.agent.skill.SkillInstallResultService skillResults;
     @Autowired
     public void setSkillResults(cn.jia.agent.skill.SkillInstallResultService results) { this.skillResults=results; }
@@ -158,6 +156,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
     // Legacy job execution is retired; native maintenance is discovered in the current-turn tool catalog.
     private final Map<String,String> modelSubscriptions = new ConcurrentHashMap<>();
     private final Set<String> positionWorkSessions = ConcurrentHashMap.newKeySet();
+    private final Set<String> resultWorkSessions = ConcurrentHashMap.newKeySet();
     private final Set<String> messageWorkSessions = ConcurrentHashMap.newKeySet();
     private final Set<String> nativeWorkNotificationSessions = ConcurrentHashMap.newKeySet();
     private TypedDeliberationSessionRegistry typedDeliberationSessions;
@@ -510,6 +509,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
         modelSubscriptions.remove(session.getId());
         nativeWorkNotificationSessions.remove(session.getId());
         positionWorkSessions.remove(session.getId());
+        resultWorkSessions.remove(session.getId());
         messageWorkSessions.remove(session.getId());
         sessionAgentIds.remove(session.getId());
         successfullyRegisteredAgentIds.remove(session.getId());
@@ -970,6 +970,8 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
             boolean nativeWorkNotifications=nativeWorkNotificationsEnabled
                     && Integer.valueOf(1).equals(payload.get("nativeWorkNotifications"));
             boolean positionWork=Integer.valueOf(1).equals(payload.get("positionWorkNotifications"));
+            boolean resultWork=Integer.valueOf(1).equals(payload.get("resultWorkNotifications"));
+            if(resultWork) event.put("resultWorkNotifications",1);
             boolean messageWork=Integer.valueOf(1).equals(payload.get("messageWorkNotifications"));
             if(positionWork) event.put("positionWorkNotifications",1);
             if(messageWork) event.put("messageWorkNotifications",1);
@@ -1024,6 +1026,8 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
             sessionReadyCommandTypes.put(session.getId(), readyCommandTypes);
             if(positionWork) positionWorkSessions.add(session.getId());
             else positionWorkSessions.remove(session.getId());
+            if(resultWork) resultWorkSessions.add(session.getId());
+            else resultWorkSessions.remove(session.getId());
             if(messageWork) messageWorkSessions.add(session.getId());
             else messageWorkSessions.remove(session.getId());
             if (nativeWorkNotifications) nativeWorkNotificationSessions.add(session.getId());
@@ -1168,13 +1172,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
             }
             Map<String, Object> event = copyTrace(payload);
             AgentRuntimeDTO agent = withSessionContext(session, () -> withSessionMutationFence(session, () -> {
-                var updated=agentService.updatePresence(agentId,request);
-                if(videoPresence!=null && payload.get("videoProbeSha") instanceof String probe
-                        && Boolean.TRUE.equals(payload.get("durableStateHealthy"))
-                        && AgentConstants.STATUS_ONLINE.equals(updated.getStatus())
-                        && successfullyRegisteredAgentIds(session.getId()).contains(agentId)
-                        && videoPresence.renewIdle(sessionProof(session),probe))event.put("videoIdleSha",probe);
-                return updated;
+                return agentService.updatePresence(agentId,request);
             }));
             if (payload.containsKey("durableStateHealthy")) {
                 sessionDurableStateHealthy.put(session.getId(), Boolean.TRUE.equals(payload.get("durableStateHealthy")));
@@ -3219,6 +3217,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
     private boolean nativeWorkSubscribed(WebSocketSession session,String lane) {
         var subscribers="NATIVE_CONVERSATION".equals(lane)?nativeWorkNotificationSessions:
                 "POSITION_SKILL".equals(lane)?positionWorkSessions:
+                "RESULT_ACTION".equals(lane)?resultWorkSessions:
                 "RESULT_MESSAGE".equals(lane)?messageWorkSessions:Set.<String>of();
         return session!=null && session.isOpen() && subscribers.contains(session.getId())
                 && successfullyRegisteredAgentIds(session.getId()).contains(sessionAgentId(session))
@@ -3252,6 +3251,11 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
     @org.springframework.context.event.EventListener
     public void notifyMessageWork(cn.jia.agent.entity.MessageWorkAvailable change) {
         notifyWork(new cn.jia.agent.entity.NativeConversationWorkAvailable(change.tenantId(),change.clientId(),change.agentId(),"RESULT_MESSAGE"),change.ownerJiacn());
+    }
+    @org.springframework.scheduling.annotation.Async
+    @org.springframework.context.event.EventListener
+    public void notifyResultWork(cn.jia.agent.entity.ResultWorkAvailable change) {
+        notifyWork(new cn.jia.agent.entity.NativeConversationWorkAvailable(change.tenantId(),change.clientId(),change.agentId(),"RESULT_ACTION"),change.ownerJiacn());
     }
     private void notifyWork(cn.jia.agent.entity.NativeConversationWorkAvailable target,String owner) {
         for (var session:sessions.values()) {

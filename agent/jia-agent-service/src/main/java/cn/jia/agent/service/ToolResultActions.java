@@ -93,8 +93,13 @@ public class ToolResultActions implements TaskResultActionService {
                 if(changed==1) {
                     var target=new Scope(owner.tenantId(),owner.clientId(),owner.ownerJiacn(),action.agent());
                     if(MessageSendSkill.KEY.equals(action.skill()))wake(target);
-                    else if(VideoResultSkill.KEY.equals(action.skill()))afterCommit(()->videos.invalidateIdle(target));
+                    else if(VideoResultSkill.KEY.equals(action.skill()))wakeResult(target);
                 }
+            }
+            // Reuse the durable order review for missed notifications and due read-only checks.
+            else if(VideoResultSkill.KEY.equals(action.skill()) && (receipt==null ||
+                    ("CHECK".equals(receipt.phase()) && receipt.until()<=System.currentTimeMillis()))) {
+                wakeResult(new Scope(owner.tenantId(),owner.clientId(),owner.ownerJiacn(),action.agent()));
             }
             throw new Pending();
         } catch(PositionSkillException denied) {
@@ -104,6 +109,13 @@ public class ToolResultActions implements TaskResultActionService {
     }
 
     // Only committed, newly claimable work. An autocommit CAS is already visible here.
+    private void wakeResult(Scope scope) {
+        afterCommit(()->{
+            try {events.publishEvent(new cn.jia.agent.entity.ResultWorkAvailable(
+                    scope.tenantId(),scope.clientId(),scope.ownerJiacn(),scope.agentId()));}
+            catch(RuntimeException failure){log.warn("Result wake failed; order review will retry");}
+        });
+    }
     private void wake(Scope scope) {
         Runnable hint=()->{
             try {events.publishEvent(new cn.jia.agent.entity.MessageWorkAvailable(
@@ -163,12 +175,7 @@ public class ToolResultActions implements TaskResultActionService {
         String filter=OWNED+(selection==null?MESSAGE:VIDEO);
         // On an empty queue MySQL can otherwise scan all pending orders once per binding.
         // Only constrain discovery; the ownership predicate and locked recheck remain identical.
-        // A future CHECK is not an idle queue. Prefer all due candidates, then return
-        // a future one only to keep discovery active. The locked predicate still enforces due time.
-        String discovery=selection==null?filter+" ORDER BY ":OWNED+VIDEO_SCOPE+"""
-             AND (result_action->>'$.receipt.phase' IS NULL OR result_action->>'$.receipt.phase'='CHECK')
-             ORDER BY IF(result_action->>'$.receipt.phase'='CHECK' AND CAST(result_action->>'$.receipt.until' AS UNSIGNED)>?,1,0),
-            """;
+        String discovery=filter+" ORDER BY ";
         var candidates=db.queryForList("SELECT /*+ NO_SEMIJOIN(@bound) */ operation_sha "+discovery+"next_review_at,operation_sha LIMIT 1",
                 String.class,parameters(proof,selection).toArray());
         return candidates.isEmpty()?null:new Candidate(candidates.getFirst(),filter,selection);
@@ -235,15 +242,16 @@ public class ToolResultActions implements TaskResultActionService {
         return new MessageSendSkill.Result(operation,status);
     }
     @Transactional(propagation=Propagation.MANDATORY)
+    public boolean registerDevice(Proof p,VideoResultSkill.Registration request) {
+        return videos.register(p,request);
+    }
+    @Transactional(propagation=Propagation.MANDATORY)
     public List<VideoResultSkill.Job> takeVideo(Proof p,VideoResultSkill.Selection selection) {
         videos.validateSelection(selection);
-        var idle=videos.idleObservation(p,selection);
+
         var candidate=discover(p,selection);
-        if(candidate==null){
-            idle.run();
-            return List.of();
-        }
-        String binding=videos.observe(p,selection);
+        if(candidate==null)return List.of();
+        String binding=videos.binding(p,selection);
         var order=lockOrder(p,candidate);
         if(order==null)return List.of();
         messages.resultBinding(scope(p),null);

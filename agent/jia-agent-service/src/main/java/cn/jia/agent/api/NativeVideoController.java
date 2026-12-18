@@ -17,6 +17,11 @@ public class NativeVideoController {
     private final AgentRuntimeAuthenticationService auth;
     private final ToolResultActions skill;
     public NativeVideoController(AgentRuntimeAuthenticationService auth,ToolResultActions skill){this.auth=auth;this.skill=skill;}
+    @PostMapping("/bind") public ResponseEntity<?> bind(Authentication principal,@RequestBody JsonRequest<VideoResultSkill.Registration> request){
+        var proof=AgentRuntimeAuthenticationService.requireProof(principal);
+        require(request!=null && request.data()!=null,400,"BAD_REQUEST");
+        return RunningExecutionEndpoint.ok(auth.withNativeFence(principal,()->skill.registerDevice(proof,request.data())));
+    }
     @PostMapping("/take") public ResponseEntity<?> take(Authentication principal,@RequestBody JsonRequest<VideoResultSkill.Selection> request){
         var proof=AgentRuntimeAuthenticationService.requireProof(principal);
         require(request!=null && request.data()!=null,400,"BAD_REQUEST");
