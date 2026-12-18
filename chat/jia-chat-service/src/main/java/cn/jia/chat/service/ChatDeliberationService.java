@@ -1059,6 +1059,17 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
             String snapshotId, String contextDigest, String content, Integer outcomeContractVersion,
             String rawInteractionOutcomeJson, String rawInspectionInputReceiptJson, Object rawContextReceipt,
             ServerResolvedAgentSender sender) {
+        return persistFinal(tenantId, ownerJiacn, clientId, conversationId, conversationGeneration, agentId, requestId,
+                turnId, dispatchId, snapshotId, contextDigest, content, outcomeContractVersion, rawInteractionOutcomeJson,
+                rawInspectionInputReceiptJson, rawContextReceipt, null, sender);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public FinalResult persistFinal(String tenantId, String ownerJiacn, String clientId, String conversationId,
+            long conversationGeneration, String agentId, String requestId, String turnId, String dispatchId,
+            String snapshotId, String contextDigest, String content, Integer outcomeContractVersion,
+            String rawInteractionOutcomeJson, String rawInspectionInputReceiptJson, Object rawContextReceipt, Object rawProposal,
+            ServerResolvedAgentSender sender) {
         requireAgentSender(sender, agentId, ownerJiacn, clientId, tenantId, dispatchId);
         String safeContent = requireContent(content);
         ChatTurnEntity visible = requireVisibleTurn(tenantId, ownerJiacn, clientId, turnId);
@@ -1067,23 +1078,23 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
             return inspectionAuthority.withFinalAuthority(visible, () -> persistFinalLocked(tenantId, ownerJiacn,
                     clientId, conversationId, conversationGeneration, agentId, requestId, turnId, dispatchId,
                     snapshotId, contextDigest, safeContent, outcomeContractVersion, rawInteractionOutcomeJson,
-                    rawInspectionInputReceiptJson, rawContextReceipt, sender, visible));
+                    rawInspectionInputReceiptJson, rawContextReceipt, rawProposal, sender, visible));
         }
         if(InteractionRoute.CHAT.name().equals(visible.getRoute())&&materialsAuthority!=null) {
             return materialsAuthority.withFinalAuthority(visible,()->persistFinalLocked(tenantId,ownerJiacn,clientId,conversationId,
                     conversationGeneration,agentId,requestId,turnId,dispatchId,snapshotId,contextDigest,safeContent,outcomeContractVersion,
-                    rawInteractionOutcomeJson,rawInspectionInputReceiptJson,rawContextReceipt,sender,visible));
+                    rawInteractionOutcomeJson,rawInspectionInputReceiptJson,rawContextReceipt,rawProposal,sender,visible));
         }
         if (rawInspectionInputReceiptJson != null) throw invalid("Material receipt requires trusted CHAT authority");
         return persistFinalLocked(tenantId, ownerJiacn, clientId, conversationId, conversationGeneration, agentId,
                 requestId, turnId, dispatchId, snapshotId, contextDigest, safeContent, outcomeContractVersion,
-                rawInteractionOutcomeJson, null, rawContextReceipt, sender, visible);
+                rawInteractionOutcomeJson, null, rawContextReceipt, rawProposal, sender, visible);
     }
 
     private FinalResult persistFinalLocked(String tenantId, String ownerJiacn, String clientId, String conversationId,
             long conversationGeneration, String agentId, String requestId, String turnId, String dispatchId,
             String snapshotId, String contextDigest, String safeContent, Integer outcomeContractVersion,
-            String rawInteractionOutcomeJson, String rawInspectionInputReceiptJson, Object rawContextReceipt,
+            String rawInteractionOutcomeJson, String rawInspectionInputReceiptJson, Object rawContextReceipt, Object rawProposal,
             ServerResolvedAgentSender sender, ChatTurnEntity visible) {
         ChatConversationEntity conversation = requireLockedConversation(tenantId, ownerJiacn, clientId,
                 visible.getConversationId(), visible.getConversationGeneration());
@@ -1160,6 +1171,17 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
         metadata.put("replyToMessageId", Long.toString(request.getUserMessageId()));
         metadata.put("targetAgentId", turn.getTargetAgentId());
         metadata.put("finalDigest", finalDigest);
+        var proposal = ConversationProposal.read(rawProposal);
+        var answer = actionPrepared == null ? null : actionPrepared.validated().interactionOutcome();
+        boolean privateReply = "private".equals(conversation.getConversationScopeType()) && actionPrepared == null
+                && typedPrepared == null && conversation.getTaskId() == null;
+        boolean ordinaryAnswer = answer != null && "ANSWER".equals(answer.kind()) && !Boolean.TRUE.equals(answer.deliverable())
+                && answer.deliveryRelation() == null && "bounty".equals(conversation.getConversationScopeType());
+        if (proposal != null && "CHAT".equals(turn.getRoute()) && finalFacts.get("participantAgentIds") instanceof List<?> ids
+                && ids.equals(List.of(agentId)) && !finalFacts.containsKey("materialsInput") && !finalFacts.containsKey("reviewBasis")
+                && !finalFacts.containsKey("actionContinuation") && (ordinaryAnswer || privateReply && proposal.kind().equals("COMMISSION_CREATE"))) {
+            metadata.put("conversationProposal", proposal);
+        }
         contextReceipt.ifPresent(receipt -> metadata.put("contextReceipt", receipt.wire()));
         if (actionPrepared != null) metadata.put("outcomeId", actionFinals.outcomeId(actionPrepared));
         if (typedPrepared != null) metadata.put("outcomeId", typedDeliberation.outcomeId(typedPrepared));
@@ -1791,6 +1813,10 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
                 input, scope, requestId, requestRevision, route, sender, taskMaterials));
         payload.put("sentAt", Long.toString(occurredAt));
         payload.put("timestamp", Long.toString(occurredAt));
+        if (route == InteractionRoute.CHAT && scope.targetAgentIds().size() == 1
+                && ("private".equals(scope.scopeType()) && scope.taskId() == null || "bounty".equals(scope.scopeType()) && facts.containsKey("typedDeliberation"))) {
+            payload.put("proposalVersion", 1);
+        }
         payload.put("conversationScopeType", scope.scopeType());
         payload.put("conversationScopeKey", scope.scopeKey());
         payload.put("taskId", scope.taskId());

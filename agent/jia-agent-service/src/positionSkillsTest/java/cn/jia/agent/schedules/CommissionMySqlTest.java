@@ -366,6 +366,17 @@ class CommissionMySqlTest extends SkillManagementMySqlFixture {
         db.execute("CREATE TABLE chat_message(id BIGINT PRIMARY KEY,conversation_id VARCHAR(50),tenant_id VARCHAR(50),client_id VARCHAR(50),jiacn VARCHAR(50),conversation_type VARCHAR(20),sender_type VARCHAR(20),message_type VARCHAR(20),content TEXT)");
         for(int i=1;i<4;i++)db.update("INSERT INTO chat_message VALUES (?,'11','0','client','owner','juyiting','user','USER','提交摘要')",i);
         db.update("UPDATE chat_message SET content='以后每天早上八点给我整理行业新闻' WHERE id=3");
+        db.execute("ALTER TABLE chat_message ADD metadata JSON");
+        db.execute("CREATE TABLE chat_turn(conversation_id VARCHAR(50),tenant_id VARCHAR(50),client_id VARCHAR(50),owner_jiacn VARCHAR(50),conversation_generation BIGINT,target_agent_id VARCHAR(50),route VARCHAR(20),state VARCHAR(20),final_message_id BIGINT,created_at BIGINT)");
+        assertNull(((Suggested)write(()->proposals.handle(actor,"11","suggest",null))).suggestion());
+        db.update("UPDATE chat_message SET content='八点吧' WHERE id=3");
+        db.update("INSERT INTO chat_message VALUES (4,'11','0','client','owner','juyiting','agent','ASSISTANT','待核对',?)",
+                """
+                {"replyToMessageId":"3","conversationProposal":{"kind":"COMMISSION_CREATE","unit":"DAYS","day":0,"time":"08:00","instruction":"整理行业新闻"}}
+                """);
+        db.update("INSERT INTO chat_turn VALUES('11','0','client','owner',1,'agent','CHAT','PUBLISHED',4,?)",System.currentTimeMillis());
+        assertNull(((Suggested)write(()->proposals.handle(actor,"11","suggest",null))).suggestion());
+        db.update("UPDATE chat_turn SET conversation_generation=2");
         var suggested=(ConversationProposals.Suggested)write(()->proposals.handle(actor,"11","suggest",null));
         assertEquals("08:00",suggested.suggestion().time());assertEquals("3",suggested.suggestion().messageId());
         assertEquals(0,count("chat_action_proposal"));
@@ -404,13 +415,21 @@ class CommissionMySqlTest extends SkillManagementMySqlFixture {
         assertEquals(result.runId(),plans.source(actor,result.taskId()).runId());
         assertThrows(PositionSkillException.class,()->job.runNow(actor,p.planId(),"other",body));
     }
-    @Test void suggestionsNeverInferPermissionOrAmbiguousSchedules() {
-        for(String v:List.of("不要每天八点整理新闻","每天八点整理新闻吗？","明天8:60通知我","每天八点和九点整理新闻","每天八点发到https://example.com","以后改到八点","每周一二八点做简报","随时整理新闻"))
-            assertNull(ScheduleSuggestion.parse("1",v,false),v);
-        assertEquals("20:30",ScheduleSuggestion.parse("1","每周一晚上八点半整理新闻",false).time());
-        assertEquals(12,ScheduleSuggestion.parse("1","每月12日上午9:30核对进度",false).day());
-        assertEquals("ONCE",ScheduleSuggestion.parse("1","明天08:30整理简报",false).unit());
-        assertEquals("COMMISSION_RESCHEDULE",ScheduleSuggestion.parse("1","以后改到八点",true).kind());
+    @Test void proposalsRejectUntrustedFieldsAndUnboundEdits() {
+        var json = """
+                {"kind":"COMMISSION_CREATE","unit":"WEEKS","day":1,"time":"20:30","instruction":"整理新闻"}
+                """;
+        java.util.function.Function<String,ScheduleSuggestion> read = v -> ScheduleSuggestion.fromFinal(
+                new ActionProposalMapper.Message("1",v,System.currentTimeMillis()),false);
+        assertEquals("20:30",read.apply(json).time());
+        for(String v:List.of("每天八点整理新闻",json.replace("20:30","25:00"),json.replace(":1,",":8,"),
+                json.replace("}",",\"priceWen\":1}"),json.replace("整理新闻","https://example.com"))) assertNull(read.apply(v));
+        var edit = """
+                {"kind":"COMMISSION_RESCHEDULE","unit":"KEEP","day":0,"time":"08:00","instruction":""}
+                """;
+        assertNull(read.apply(edit));
+        assertEquals("08:00",ScheduleSuggestion.fromFinal(new ActionProposalMapper.Message("1",edit,1L),true).time());
+        assertNull(ScheduleSuggestion.fromFinal(new ActionProposalMapper.Message("1",json.replace("WEEKS","ONCE").replace(":1,",":0,"),1L),true));
     }
     @Test void releasedTerminalMayRedoOnceAndOnlyItsOwnerSeesNotice() {
         var plan=create("original");job.executeScheduled(due(plan));

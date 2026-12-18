@@ -69,8 +69,8 @@ public class ConversationProposals {
         if("resolve".equals(action) || "suggest".equals(action)) {
             var items=cards.cards(s,user,chat,generation).stream().map(ConversationProposals::view).toList();
             if("resolve".equals(action))return new Context(Long.toString(generation),agents,editable,items);
-            var latest=cards.latest(s,chat);
-            var hint=latest==null?null:ScheduleSuggestion.parse(latest.id(),latest.text(),editable);
+            var latest=cards.latest(s,chat,generation,agents.getFirst());
+            var hint=latest==null?null:ScheduleSuggestion.fromFinal(latest,editable);
             if(hint!=null && cards.lock(s,user,chat,generation,hint.messageId(),hint.kind())!=null)hint=null;
             if(hint!=null && EDIT.equals(hint.kind())) {
                 var plan=plans.lock(s,user,source.planId());

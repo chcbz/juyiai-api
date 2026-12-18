@@ -32,13 +32,23 @@ public interface ActionProposalMapper {
           AND conversation_type='juyiting' AND sender_type='user' AND message_type='USER' FOR SHARE
         """)
     String message(@Param("s") OwnerScope s,@Param("chat") String chat,@Param("message") long message);
-    record Message(String id,String text) {}
+    record Message(String id, String proposal, Long createdAt) {}
     @Select("""
-        SELECT CAST(id AS CHAR),content FROM chat_message WHERE conversation_id=#{chat} AND BINARY conversation_id=BINARY #{chat}
+        SELECT CAST(u.id AS CHAR), JSON_EXTRACT(m.metadata,'$.conversationProposal'), t.created_at
+        FROM (SELECT id FROM chat_message WHERE conversation_id=#{chat} AND BINARY conversation_id=BINARY #{chat}
           AND BINARY tenant_id=BINARY #{s.tenantId} AND BINARY client_id=BINARY #{s.clientId} AND BINARY jiacn=BINARY #{s.ownerJiacn}
-          AND conversation_type='juyiting' AND sender_type='user' AND message_type='USER' ORDER BY id DESC LIMIT 1
+          AND conversation_type='juyiting' AND sender_type='user' AND message_type='USER' ORDER BY id DESC LIMIT 1) u
+        JOIN chat_turn t ON t.conversation_id=#{chat} AND BINARY t.conversation_id=BINARY #{chat}
+          AND BINARY t.tenant_id=BINARY #{s.tenantId} AND BINARY t.client_id=BINARY #{s.clientId} AND BINARY t.owner_jiacn=BINARY #{s.ownerJiacn}
+          AND t.conversation_generation=#{generation} AND BINARY t.target_agent_id=BINARY #{agent}
+          AND t.route='CHAT' AND t.state IN ('FINAL_PERSISTED','PUBLISHED')
+        JOIN chat_message m ON m.id=t.final_message_id AND m.message_type='ASSISTANT'
+          AND BINARY m.conversation_id=BINARY t.conversation_id AND BINARY m.tenant_id=BINARY t.tenant_id
+          AND BINARY m.client_id=BINARY t.client_id AND BINARY m.jiacn=BINARY t.owner_jiacn
+          AND JSON_UNQUOTE(JSON_EXTRACT(m.metadata,'$.replyToMessageId'))=CAST(u.id AS CHAR)
+        ORDER BY t.created_at DESC,m.id DESC LIMIT 1
         """)
-    Message latest(@Param("s") OwnerScope s,@Param("chat") String chat);
+    Message latest(@Param("s") OwnerScope s,@Param("chat") String chat,@Param("generation") long generation,@Param("agent") String agent);
     // An ordinary task charge is not an escrow-funded bounty. Only the latter is excluded.
     @Select("""
         SELECT t.reward_status FROM agent_task_meta t

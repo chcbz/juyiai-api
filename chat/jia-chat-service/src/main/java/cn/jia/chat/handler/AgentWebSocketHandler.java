@@ -1350,7 +1350,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
                         typedOutcomeContractVersion(payload),
                         strictString(payload.get("__typedRawInteractionOutcomeJson")),
                         strictString(payload.get("__typedRawInspectionInputReceiptJson")),
-                        payload.get("contextReceipt"), sender));
+                        payload.get("contextReceipt"), payload.get("conversationProposal"), sender));
             } catch (RuntimeException rejected) {
                 if (timing != null) timing.persistEndUs = timing.elapsedUs();
                 sendError(session, payload, "CHAT_TURN_FINAL_REJECTED", "Durable chat final was rejected");
