@@ -1193,9 +1193,8 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
                 && typedPrepared == null && conversation.getTaskId() == null;
         boolean ordinaryAnswer = answer != null && "ANSWER".equals(answer.kind()) && !Boolean.TRUE.equals(answer.deliverable())
                 && answer.deliveryRelation() == null && "bounty".equals(conversation.getConversationScopeType());
-        if (proposal != null && "CHAT".equals(turn.getRoute()) && finalFacts.get("participantAgentIds") instanceof List<?> ids
-                && ids.equals(List.of(agentId)) && !finalFacts.containsKey("materialsInput") && !finalFacts.containsKey("reviewBasis")
-                && !finalFacts.containsKey("actionContinuation") && (ordinaryAnswer || privateReply && proposal.kind().equals("COMMISSION_CREATE"))) {
+        if (proposal != null && "CHAT".equals(turn.getRoute()) && proposalScope(finalFacts, agentId)
+                && (ordinaryAnswer || privateReply && proposal.kind().equals("COMMISSION_CREATE"))) {
             metadata.put("conversationProposal", proposal);
         }
         contextReceipt.ifPresent(receipt -> metadata.put("contextReceipt", receipt.wire()));
@@ -1408,6 +1407,13 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
         }
         turn.setState(ChatDeliberationStates.PUBLISHED).setUpdatedAt(now)
                 .setStateVersion(turn.getStateVersion() + 1);
+    }
+
+    static boolean proposalScope(Map<String, Object> facts, String agentId) {
+        // A review-enabled snapshot freezes reviewBasis:null when no delivery is under review.
+        return facts.get("participantAgentIds") instanceof List<?> ids && ids.equals(List.of(agentId))
+                && facts.get("reviewBasis") == null && !facts.containsKey("materialsInput")
+                && !facts.containsKey("actionContinuation");
     }
 
     /** Only definite model-contract rejection is terminal; transport/acceptance uncertainty is not. */

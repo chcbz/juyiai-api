@@ -170,4 +170,20 @@ class ChatPrivateNativeProjectionTest {
         verify(skills,never()).markProjected(any(),anyString(),anyString());
         // Full rollback of the already-inserted message is a separate real transaction test.
     }
+
+    @Test void ordinaryDiscussionWithFrozenNullBasisAllowsOnlySingleAgentTextProposals() {
+        var facts = new HashMap<String, Object>();
+        facts.put("participantAgentIds", List.of("a"));
+        assertTrue(ChatDeliberationService.proposalScope(facts, "a"));
+        facts.put("reviewBasis", null);
+        assertTrue(ChatDeliberationService.proposalScope(facts, "a"));
+        assertFalse(ChatDeliberationService.proposalScope(facts, "b"));
+        for (var key : List.of("reviewBasis", "materialsInput", "actionContinuation")) {
+            facts.put(key, Map.of());
+            assertFalse(ChatDeliberationService.proposalScope(facts, "a"));
+            facts.remove(key);
+        }
+        facts.put("participantAgentIds", List.of("a", "b"));
+        assertFalse(ChatDeliberationService.proposalScope(facts, "a"));
+    }
 }
