@@ -139,6 +139,11 @@ public final class PersonalWorkspaceConversationRuntimeController {
     private static <T> T skillBody(String raw,Set<String> required,Class<T> type) {
         try {
             JsonNode body=STRICT_JSON.readTree(raw);
+            if(type==cn.jia.agent.service.SkillExecutionService.EffectResult.class && body!=null && body.has("resumeAfterSeconds")) {
+                if(!body.get("resumeAfterSeconds").isIntegralNumber() || !body.get("resumeAfterSeconds").canConvertToInt())throw new BadRequest();
+                required=new java.util.HashSet<>(required);
+                required.add("resumeAfterSeconds");
+            }
             if(body==null||!body.isObject()||!fields(body).equals(required))throw new BadRequest();
             if(body.has("fence")) {
                 var fence=body.get("fence");if(fence==null||!fence.isObject()||!fields(fence).equals(FENCE_FIELDS)

@@ -168,6 +168,41 @@ public class SkillExecutionServiceTest {
     @Test void resultUnknownIsNotReportedAsDeterministicFailure(){service.startEffect(runtime,"exec","run","generate",start());service.recordEffect(runtime,"exec","run","generate",effect("UNKNOWN",null,null));assertEquals("RESULT_UNKNOWN",skill.getPhase());assertEquals("QUEUED",execution.getExecutionState());}
     @Test void resultCannotCommitWhileAnEffectIsUnknown(){service.startEffect(runtime,"exec","run","generate",start());service.recordEffect(runtime,"exec","run","generate",effect("UNKNOWN",null,null));assertThrows(Failure.class,()->commit(runtime,dataResult()));}
     @Test void succeededEffectCannotChangeItsReceipt(){service.startEffect(runtime,"exec","run","generate",start());service.recordEffect(runtime,"exec","run","generate",effect("SUCCEEDED","request",HASH));assertThrows(Failure.class,()->service.recordEffect(runtime,"exec","run","generate",effect("SUCCEEDED","changed",HASH)));}
+    @Test void acceptedWireSupportsBothExistingReportsAndExplicitIntegerDelay() {
+        var required=Set.of("executionId","snapshotSha256","fence","effectSha256","providerBindingRevision","status","providerRequestId","resultSha256");
+        var body=new HashMap<String,Object>();
+        body.put("executionId","exec");body.put("snapshotSha256",HASH);body.put("effectSha256",HASH);
+        body.put("fence",Map.of("version","1","token","00000000-0000-0000-0000-000000000001"));
+        body.put("providerBindingRevision",null);body.put("status","ACCEPTED");body.put("providerRequestId","job");body.put("resultSha256",null);
+        Supplier<SkillExecutionService.EffectResult> parse=()->ReflectionTestUtils.invokeMethod(
+                cn.jia.agent.api.PersonalWorkspaceConversationRuntimeController.class,"skillBody",
+                SkillCanonicalJson.write(body),required,SkillExecutionService.EffectResult.class);
+        assertNull(parse.get().resumeAfterSeconds());
+        body.put("resumeAfterSeconds",60);assertEquals(60,parse.get().resumeAfterSeconds());
+        body.put("resumeAfterSeconds","60");assertThrows(RuntimeException.class,parse::get);
+    }
+    @Test void pendingEffectSchedulesOnlyItsExecutionAndCannotReissue() {
+        var scheduler=mock(cn.jia.task.scheduling.ScheduleService.class);
+        service.setEffectScheduler(scheduler);
+        service.startEffect(runtime,"exec","run","generate",start());
+        var key=cn.jia.agent.schedules.SkillEffectWakeJob.key(runtime.clientId(),"exec");
+        for(int delay:List.of(0,86401))assertThrows(Failure.class,()->service.recordEffect(runtime,"exec","run","generate",
+                new SkillExecutionService.EffectResult("exec",skill.getSnapshotSha256(),fence,HASH,null,"ACCEPTED","job",null,delay)));
+        verifyNoInteractions(scheduler);
+        service.recordEffect(runtime,"exec","run","generate",new SkillExecutionService.EffectResult(
+                "exec",skill.getSnapshotSha256(),fence,HASH,null,"ACCEPTED","job",null,60));
+        verify(scheduler).reschedule(eq(key),anyLong());
+        assertNotNull(execution.getConversationProviderStartedAt());
+        assertEquals(fence.version(),execution.getConversationProviderLeaseVersion());
+        verify(pwe).update(execution);
+        assertTrue(skill.getEffectsJson().contains("resumeAt"));
+        var receipt=service.resume(runtime,"exec","run",new SkillExecutionService.Resume("exec",skill.getSnapshotSha256()));
+        assertTrue(receipt.allowedWork().contains("QUERY_EFFECT"));
+        assertFalse(receipt.allowedWork().contains("EXECUTE"));
+        service.recordEffect(runtime,"exec","run","generate",effect("SUCCEEDED","job",HASH));
+        verify(scheduler).cancel(key);
+        assertFalse(skill.getEffectsJson().contains("resumeAt"));
+    }
     @Test void providerRequestIdCannotBeRebound(){service.startEffect(runtime,"exec","run","generate",start());service.recordEffect(runtime,"exec","run","generate",effect("ACCEPTED","request",null));assertThrows(Failure.class,()->service.recordEffect(runtime,"exec","run","generate",effect("SUCCEEDED","other",HASH)));}
     @Test void dataOnlyResultCommitsWithoutFakeAssetAndProjectionCompletesIt(){
         service.startEffect(runtime,"exec","run","generate",start());service.recordEffect(runtime,"exec","run","generate",effect("SUCCEEDED","request",HASH));

@@ -163,3 +163,17 @@ operational findings; backoff does not mean those executions are repaired.
 `agent.presence.videoProbeSha` 为规范 JSON 字符串数组 `[mid,publicationSha,creator.installationId,creator.packageSha256,publisher.installationId,publisher.packageSha256]` 的 SHA-256。仅已注册、健康在线、会话及绑定仍匹配且已确认队列空闲时，`agent.status.updated.videoIdleSha` 才回显同一摘要。首次 HTTP 领取建立绑定，后续空领取提交后记录空闲；心跳不建立新绑定，不授予执行权限。
 
 Runtime 在原错峰领取时只消费一次当前会话、同 correlationId、摘要一致、成功在线且发送不足 5 秒的确认；无确认、旧端或超时照常领取，不等待回包。新成果绑定提交后使本实例对应空闲记录失效，不另发视频指令。未来的 CHECK 不算空闲，锁内仍按到期时间判断。空闲观察满 90 秒不再确认，在下次心跳补查；90 秒不是送达时限。跨实例、并发提交可能延至补查。回归：NativeMessageMySqlTest、AgentWebSocketSkillExecutionRegistrationTest、native-video.test.mjs、runtime-host.test.mjs。
+
+## Protocol 6：已受理外部作业的延时恢复（候选，非视频专用）
+
+沿用 `POST /internal/agent/executions/{executionId}/runs/{runId}/effects/{effectId}/result`，不增加消息类型。可信适配器返回 PENDING 时，Runtime 先把原作业 ID、效果摘要和延时写入当前执行的本地存储，再发送以下 data（公共信封遵循接口规范 1.4）：
+
+```json
+{"executionId":"exec","snapshotSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","fence":{"version":"1","token":"00000000-0000-0000-0000-000000000001"},"effectSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","providerBindingRevision":null,"status":"ACCEPTED","providerRequestId":"job","resultSha256":null,"resumeAfterSeconds":60}
+```
+
+- 延时为可选整数秒，1 至 86400。仅用于包含原作业 ID、无最终结果摘要的 ACCEPTED。省略时沿用原报告语义。外部作业 ID 是不透明索引，不是 URL、访问凭据或用户输入的命令。不得把通用接口用作个人浏览器状态探测。
+- 首次确认异步受理时，原事务记录外部执行已开始和对应租约版本，避免补偿索引反复发现同一笔工作。后端在同一事务登记 `agent.effect-resume` 并保存 `resumeAt`；复查通过后走原 `runtime.work.available`。该通知无执行权，不能触发重新提交。终态回报取消登记。未收到确认不能将挂起当作成功完成。
+- Runtime 停止本次续租，退出执行槽位。`resume` 返回的 `effects` 必须与本地记录、授权及绑定吻合；只调用 `lookup`。断线恢复仍依赖原执行检查点；不支持无检查点的跨机迁移。错过通知时沿用本地恢复调度，不另建周期任务。此版本不提供公网回调入口。
+- 仅在可信适配器实现 `asyncDirect` 后启用。既有同步适配器、离线脚本和模型返回的 JSON 不自动取得该权限。尚未迁移 `resultSkill`，未授权发布、发信或操作浏览器。
+- 验证：SkillExecutionServiceTest、SkillEffectWakeMySqlTest、skill-conversation.test.mjs、skill-execution-store.test.mjs、native-image-tool.test.mjs（测试替身，不实发）。

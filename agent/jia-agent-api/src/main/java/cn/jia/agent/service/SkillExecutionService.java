@@ -78,7 +78,12 @@ public interface SkillExecutionService {
     record EffectStart(String executionId,String snapshotDigest,ConversationFence fence,
             String effectDigest,String providerBindingRevision) { }
     record EffectResult(String executionId,String snapshotDigest,ConversationFence fence,
-            String effectDigest,String providerBindingRevision,String status,String providerRequestId,String resultDigest) { }
+            String effectDigest,String providerBindingRevision,String status,String providerRequestId,String resultDigest,Integer resumeAfterSeconds) {
+        public EffectResult(String executionId,String snapshotDigest,ConversationFence fence,String effectDigest,
+                            String providerBindingRevision,String status,String providerRequestId,String resultDigest) {
+            this(executionId,snapshotDigest,fence,effectDigest,providerBindingRevision,status,providerRequestId,resultDigest,null);
+        }
+    }
     record EffectReceipt(int schemaVersion,String disposition,String status,String providerRequestId,String resultDigest) { }
     EffectReceipt startEffect(RuntimeScope scope,String executionId,String runId,String effectId,EffectStart command);
     EffectReceipt recordEffect(RuntimeScope scope,String executionId,String runId,String effectId,EffectResult command);

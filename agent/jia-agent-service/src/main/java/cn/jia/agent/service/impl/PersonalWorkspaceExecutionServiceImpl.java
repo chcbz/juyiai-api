@@ -116,6 +116,11 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
     @Autowired public void setDispatchCapture(DispatchCaptureBinding source){dispatchCapture=Objects.requireNonNull(source);}
     private QuotedInitialActionAdmission initialActions;
     @Autowired public void setInitialActions(QuotedInitialActionAdmission value){initialActions=Objects.requireNonNull(value);}
+    private cn.jia.task.scheduling.ScheduleService effectScheduler;
+    @Autowired(required=false)
+    public void setEffectScheduler(@org.springframework.context.annotation.Lazy cn.jia.task.scheduling.ScheduleService scheduler) {
+        this.effectScheduler=scheduler;
+    }
     private cn.jia.agent.service.NativeConversationWorkDiscovery workDiscovery;
     @Autowired
     public void setNativeWorkDiscovery(cn.jia.agent.service.NativeConversationWorkDiscovery workDiscovery) {
@@ -1865,6 +1870,9 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
         requireSkillEnabled();nativeAuthentication(scope);id(effectId,"effectId",100);
         if(command==null||command.status()==null||!sha(command.effectDigest())||!Set.of("ACCEPTED","SUCCEEDED","FAILED","UNKNOWN").contains(command.status())
                 ||command.resultDigest()!=null&&!sha(command.resultDigest())||"SUCCEEDED".equals(command.status())&&command.resultDigest()==null)throw failure(Reason.BAD_REQUEST);
+        var delay=command.resumeAfterSeconds();
+        if(delay!=null && (!"ACCEPTED".equals(command.status()) || delay<1 || delay>86400
+                || command.providerRequestId()==null || command.resultDigest()!=null))throw failure(Reason.BAD_REQUEST);
         if(command.providerRequestId()!=null)id(command.providerRequestId(),"providerRequestId",100);
         return nativeMutation(scope,()->withConversationRoot(scope,executionId,runId,true,false,true,execution->{
             requireConversationFence(scope,execution,command.fence(),"FAILED".equals(execution.getExecutionState()));if(!Objects.equals(6,execution.getExecutionProtocolVersion()))throw failure(Reason.NOT_FOUND);
@@ -1877,6 +1885,22 @@ public class PersonalWorkspaceExecutionServiceImpl implements PersonalWorkspaceE
             }
             if("FAILED".equals(execution.getExecutionState()))throw failure(Reason.TASK_CONFLICT);
             if(!Set.of("WAITING_PROVIDER","RESULT_UNKNOWN","RUNNING").contains(skill.getPhase())||effect.get("providerRequestId")!=null&&!Objects.equals(effect.get("providerRequestId"),command.providerRequestId()))throw failure(Reason.TASK_CONFLICT);
+            if(delay!=null) {
+                if(effectScheduler==null)throw failure(Reason.CAPABILITY_UNAVAILABLE);
+                if(!Set.of("START_RECORDED","ACCEPTED").contains(prior) || nativeTurnFailure(skill.getLastErrorCode()))throw failure(Reason.TASK_CONFLICT);
+                long acceptedAt=System.currentTimeMillis();
+                // A confirmed external operation is no longer new inbox work. Both the
+                // compensation index and the initial lease endpoint already honor this pair.
+                if(execution.getConversationProviderStartedAt()==null) {
+                    execution.setConversationProviderStartedAt(acceptedAt).setConversationProviderLeaseVersion(command.fence().version());
+                    executions.update(execution);
+                }
+                long due=acceptedAt+delay*1000L;
+                effect.put("resumeAt",due);
+                effectScheduler.reschedule(cn.jia.agent.schedules.SkillEffectWakeJob.key(scope.clientId(),executionId),due);
+            } else if(effect.remove("resumeAt")!=null) {
+                effectScheduler.cancel(cn.jia.agent.schedules.SkillEffectWakeJob.key(scope.clientId(),executionId));
+            }
             effect.put("status",command.status());effect.put("providerRequestId",command.providerRequestId());effect.put("resultDigest",command.resultDigest());
             String phase=skill.getPhase();long version=skill.getVersion();
             boolean failedTurn=nativeTurnFailure(skill.getLastErrorCode());
