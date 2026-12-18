@@ -77,7 +77,7 @@ public class ToolResultActions implements TaskResultActionService {
             if(receipt!=null) {
                 if(action.artifact()==null)return false;
                 if("ACCEPTED".equals(receipt.phase()))return true;
-                if(!Set.of("RENDER","CHECK","PUBLIC","SENDING").contains(receipt.phase()))return false;
+                if(!Set.of("RENDER","PREPARING","CHECK","PUBLIC","SENDING").contains(receipt.phase()))return false;
                 if("SENDING".equals(receipt.phase()) && receipt.until()<=System.currentTimeMillis())return false;
             }
             if(action.deadline()<=System.currentTimeMillis())return false;
@@ -98,7 +98,7 @@ public class ToolResultActions implements TaskResultActionService {
             }
             // Reuse the durable order review for missed notifications and due read-only checks.
             else if(VideoResultSkill.KEY.equals(action.skill()) && (receipt==null ||
-                    ("CHECK".equals(receipt.phase()) && receipt.until()<=System.currentTimeMillis()))) {
+                    (Set.of("PREPARING","CHECK").contains(receipt.phase()) && receipt.until()<=System.currentTimeMillis()))) {
                 wakeResult(new Scope(owner.tenantId(),owner.clientId(),owner.ownerJiacn(),action.agent()));
             }
             throw new Pending();
@@ -161,6 +161,11 @@ public class ToolResultActions implements TaskResultActionService {
          AND (result_action->>'$.receipt.phase' IS NULL OR
               (result_action->>'$.receipt.phase'='CHECK' AND CAST(result_action->>'$.receipt.until' AS UNSIGNED)<=?))
         """;
+    // Only job-aware callers can rotate the preparation claim. Legacy RENDER is never replayed.
+    private static final String JOBS=VIDEO_SCOPE+"""
+         AND (result_action->>'$.receipt.phase' IS NULL OR
+              (result_action->>'$.receipt.phase' IN ('PREPARING','CHECK') AND CAST(result_action->>'$.receipt.until' AS UNSIGNED)<=?))
+        """;
     // Discovery is only a hint. Authorize before the order lock, then recheck scope,
     // deadline and phase under that lock (including when another consumer won the race).
     private record Candidate(String operation,String filter,VideoResultSkill.Selection selection) {}
@@ -171,8 +176,8 @@ public class ToolResultActions implements TaskResultActionService {
         if(selection!=null)args.addAll(List.of(selection.publicationSha(),selection.mid(),now));
         return args;
     }
-    private Candidate discover(Proof proof,VideoResultSkill.Selection selection) {
-        String filter=OWNED+(selection==null?MESSAGE:VIDEO);
+    private Candidate discover(Proof proof,VideoResultSkill.Selection selection,boolean jobs) {
+        String filter=OWNED+(selection==null?MESSAGE:jobs?JOBS:VIDEO);
         // On an empty queue MySQL can otherwise scan all pending orders once per binding.
         // Only constrain discovery; the ownership predicate and locked recheck remain identical.
         String discovery=filter+" ORDER BY ";
@@ -208,13 +213,13 @@ public class ToolResultActions implements TaskResultActionService {
     }
     /** A negative hint can skip an empty claim. Never authorize or deliver from this read. */
     public boolean hasPendingMessage(Proof proof) {
-        return discover(proof,null)!=null;
+        return discover(proof,null,false)!=null;
     }
 
     @Transactional(propagation=Propagation.MANDATORY)
     public List<MessageSendSkill.Delivery> takeMessage(Proof p,String id,String sha) {
         var s=scope(p);
-        var candidate=discover(p,null);
+        var candidate=discover(p,null,false);
         if(candidate==null)return List.of();
         String binding=messages.resultBinding(s,new MessageSendSkill.Selection(p.installationId(),p.hostId(),id,sha));
         var order=lockOrder(p,candidate);
@@ -247,9 +252,15 @@ public class ToolResultActions implements TaskResultActionService {
     }
     @Transactional(propagation=Propagation.MANDATORY)
     public List<VideoResultSkill.Job> takeVideo(Proof p,VideoResultSkill.Selection selection) {
+        return claimVideo(p,selection,false);
+    }
+    @Transactional(propagation=Propagation.MANDATORY)
+    public List<VideoResultSkill.Job> takeJob(Proof p,VideoResultSkill.Selection selection) {
+        return claimVideo(p,selection,true);
+    }
+    private List<VideoResultSkill.Job> claimVideo(Proof p,VideoResultSkill.Selection selection,boolean jobs) {
         videos.validateSelection(selection);
-
-        var candidate=discover(p,selection);
+        var candidate=discover(p,selection,jobs);
         if(candidate==null)return List.of();
         String binding=videos.binding(p,selection);
         var order=lockOrder(p,candidate);
@@ -260,8 +271,10 @@ public class ToolResultActions implements TaskResultActionService {
         boolean first=prior==null;String nonce=UUID.randomUUID().toString();
         String material=first?null:prior.materialSha;
         String source=first?content(p,a):null;
-        save(order,new Receipt(first?"RENDER":"CHECK",binding,claim(p,order.operation,nonce),System.currentTimeMillis()+60000,material,null));
-        return List.of(new VideoResultSkill.Job(order.operation,first?"QUEUED":"CHECK",a.artifact.sha(),source,a.deadline,material,nonce));
+        String phase=first?(jobs?"PREPARING":"RENDER"):prior.phase;
+        long due=System.currentTimeMillis()+("PREPARING".equals(phase)?15000:60000);
+        save(order,new Receipt(phase,binding,claim(p,order.operation,nonce),due,material,null));
+        return List.of(new VideoResultSkill.Job(order.operation,first?"QUEUED":phase,a.artifact.sha(),source,a.deadline,material,nonce));
     }
     @Transactional(propagation=Propagation.MANDATORY)
     public String updateVideo(Proof p,String verb,VideoResultSkill.Update u) {
@@ -272,7 +285,7 @@ public class ToolResultActions implements TaskResultActionService {
         require((seal || publish || reject) && (reject || u.materialSha()!=null && u.materialSha().matches("[0-9a-f]{64}"))
                 && (publish ? u.bvid()!=null && u.bvid().matches("BV[0-9A-Za-z]{10}"):u.bvid()==null),400,"INVALID_VIDEO_RECEIPT");
         require(r!=null && binding.equals(r.binding) && claim(p,u.operation(),u.claim()).equals(r.claimSha)
-                && (seal || u.materialSha()==null ? "RENDER":"CHECK").equals(r.phase)
+                && (seal || u.materialSha()==null ? Set.of("RENDER","PREPARING").contains(r.phase) : "CHECK".equals(r.phase))
                 && java.util.Objects.equals(r.materialSha,seal?null:u.materialSha()),409,"VIDEO_CLAIM_CHANGED");
         String phase=seal?"CHECK":publish?"PUBLIC":"REJECTED";
         // Preserve the cross-order unique BV index, including publications from the previous protocol.

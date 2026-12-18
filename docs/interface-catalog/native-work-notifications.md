@@ -162,7 +162,9 @@ operational findings; backoff does not mean those executions are repaired.
 
 注册协商 `resultWorkNotifications: 1`。后端只向匹配主体、所有者、健康实例与会话的订阅者发送 `runtime.work.available`，`notificationVersion: 1`，`lane: RESULT_ACTION`；沿用原身份字段，不携带正文、账号或写授权。原成果绑定事务提交后首次提示，漏送或重连由原订单复查在未领取或 CHECK 到期时再次提示。未到期 CHECK、已领取 RENDER、终态不会因此重新执行。不是新队列，不处理浏览器登录。
 
-设备适配器在注册后通过 v1 POST `/internal/agent/executions/videos/bind`，data 为 `{selection,until}`，selection 同 take，until 为本机授权截止时间（毫秒），返回 data=true。只登记配置，不领取任务。失败仅借现有恢复入口有限重试，修改配置需重新注册。旧空闲摘要字段退役。新 Runtime 收到提示后才发 take，必须重新核对设备、技能与订单，seal 后只允许查原稿。API 先升级，旧 Runtime 不能登记新绑定；未协商不回退心跳领取。此适配器仍调用原有授权宿主，不把普通直连技能升级为投稿权限。回归：NativeMessageMySqlTest、AgentWebSocketSkillExecutionRegistrationTest、native-video.test.mjs、runtime-host.test.mjs。
+设备适配器在注册后通过 v1 POST `/internal/agent/executions/videos/bind`，data 为 `{selection,until}`，selection 同 take，until 为本机授权截止时间（毫秒），返回 data=true。只登记配置，不领取任务。失败仅借现有恢复入口有限重试，修改配置需重新注册。旧空闲摘要字段退役。新 Runtime 收到提示后才请求 `/internal/agent/executions/videos/jobs`（v1 POST，data 为 selection），必须重新核对设备、技能与订单，seal 后只允许查原稿。API 先升级，旧 Runtime 不能登记新绑定；未协商不回退心跳领取。此适配器仍调用原有授权宿主，不把普通直连技能升级为投稿权限。回归：NativeMessageMySqlTest、AgentWebSocketSkillExecutionRegistrationTest、native-video.test.mjs、runtime-host.test.mjs。
+
+**授权动作的长作业**：`jobs` 返回 [] 或一条与 take 同结构的工作。首领 `QUEUED` 只发一次正文，持久化 PREPARING；15 秒后可重新领取只读 `PREPARING`（无正文，换 claim，旧 claim 不能 seal）。宿主通过同一 `/v1/jobs/submit` 和 `/v1/jobs/lookup` 返回 PENDING、SUCCEEDED 或 FAILED。制片完成后仍须先验权和 seal，只有成功 seal 的调用方可以提交一次；CHECK 首次 30 秒后、后续 60 秒后可查原稿，不再提交。上述时间是最早可领取时间，不是承诺送达时间。旧 take 不接 PREPARING；历史 RENDER 不猜测、不重放。宿主独立安装，无需新增表。仅共享作业传输和回执语义，成果授权仍归原订单，不从普通直连授予投稿权限。
 
 ## Protocol 6：已受理外部作业的延时恢复（候选，非视频专用）
 

@@ -22,6 +22,11 @@ public class NativeVideoController {
         require(request!=null && request.data()!=null,400,"BAD_REQUEST");
         return RunningExecutionEndpoint.ok(auth.withNativeFence(principal,()->skill.registerDevice(proof,request.data())));
     }
+    @PostMapping("/jobs") public ResponseEntity<?> jobs(Authentication principal,@RequestBody JsonRequest<VideoResultSkill.Selection> request){
+        var proof=AgentRuntimeAuthenticationService.requireProof(principal);
+        require(request!=null && request.data()!=null,400,"BAD_REQUEST");
+        return RunningExecutionEndpoint.ok(auth.withNativeFence(principal,()->skill.takeJob(proof,request.data())));
+    }
     @PostMapping("/take") public ResponseEntity<?> take(Authentication principal,@RequestBody JsonRequest<VideoResultSkill.Selection> request){
         var proof=AgentRuntimeAuthenticationService.requireProof(principal);
         require(request!=null && request.data()!=null,400,"BAD_REQUEST");
