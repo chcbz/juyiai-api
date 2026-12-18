@@ -57,14 +57,15 @@ public class ConversationProposals {
         boolean ordinary = "private".equals(c.scopeType()) && c.taskId()==null
                 || "bounty".equals(c.scopeType()) && c.taskId()!=null;
         require(ordinary && c.targetAgentIds().size()==1 && !WorkspaceConversationAccessService.reserved(c.scopeKey()),404,"RESOURCE_NOT_FOUND");
+        // Match discussion finalization: always lock the persona binding before the task.
+        var agents=c.targetAgentIds().stream().filter(id->rows.binding(s,id)!=null).toList();
+        require(!agents.isEmpty(),404,"RESOURCE_NOT_FOUND");
         Source source=null;
         if(c.taskId()!=null) {
             String state=cards.task(s,c.taskId());
             require(state!=null && Set.of("open","assigned","running","in_progress","reviewing").contains(state),404,"RESOURCE_NOT_FOUND");
             source=plans.source(actor,c.taskId());
         }
-        var agents=c.targetAgentIds().stream().filter(id->rows.binding(s,id)!=null).toList();
-        require(!agents.isEmpty(),404,"RESOURCE_NOT_FOUND");
         boolean editable=source!=null && !source.deleted();
         if("resolve".equals(action) || "suggest".equals(action)) {
             var items=cards.cards(s,user,chat,generation).stream().map(ConversationProposals::view).toList();

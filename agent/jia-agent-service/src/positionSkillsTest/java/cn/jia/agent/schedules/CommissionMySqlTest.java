@@ -346,10 +346,15 @@ class CommissionMySqlTest extends SkillManagementMySqlFixture {
                 "14",new ConversationView("14","private","subject:TOOL_DRAFT:reserved",null,one,2,3));
         when(chat.withLockedAccessible(any(),any(),any())).thenAnswer(call->
                 call.<java.util.function.Function<ConversationView,Object>>getArgument(2).apply(views.get(call.getArgument(1,String.class))));
-        var proposals=new ConversationProposals(chat,cardMapper,rows,plans);
+        var bindings=mock(CommissionMapper.class,org.mockito.AdditionalAnswers.delegatesTo(rows));
+        var cards=mock(ActionProposalMapper.class,org.mockito.AdditionalAnswers.delegatesTo(cardMapper));
+        var proposals=new ConversationProposals(chat,cards,bindings,plans);
         java.util.function.Consumer<String> denied=id->assertEquals(404,assertThrows(PositionSkillException.class,
                 ()->write(()->proposals.handle(actor,id,"resolve",null))).status());
         assertEquals(one,((Context)write(()->proposals.handle(actor,"11","resolve",null))).agents());
+        var locks=org.mockito.Mockito.inOrder(bindings,cards);
+        locks.verify(bindings).binding(any(),eq("agent"));
+        locks.verify(cards).task(any(),eq("t"));
         for(String id:List.of("12","13","14"))denied.accept(id);
         db.update("UPDATE agent_task_meta SET max_agents=2");denied.accept("11");
         db.update("UPDATE agent_task_meta SET max_agents=1,reward_status='completed'");denied.accept("11");
