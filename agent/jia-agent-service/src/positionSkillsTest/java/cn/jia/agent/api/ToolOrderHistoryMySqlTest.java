@@ -82,10 +82,48 @@ class ToolOrderHistoryMySqlTest {
         place(26,me,sha);
         var second=orders.history(me,first.nextCursor());
         assertNull(second.nextCursor());assertTrue(second.serverTime()>1700000000000L);
-        assertEquals(List.of(new ToolOrderHistory.Item(code,"1",sha,"已发布工具","QUEUED",1700000000000L)),second.items());
+        assertEquals(List.of(new ToolOrderHistory.Item(code,"1",sha,"已发布工具","QUEUED",1700000000000L,false)),second.items());
         assertEquals("26",orders.history(me,null).items().getFirst().taskId());
         db.update("UPDATE agent_quick_tool SET published_json=NULL");
         assertTrue(orders.history(me,first.nextCursor()).items().isEmpty());
+    }
+
+    @Test void historicalFilesRequireAcceptanceAndExactAdmissionAndNeverExposeMaterials(){
+        place(1,me,sha);
+        db.update("UPDATE agent_quick_tool SET published_json=NULL");
+        db.update("UPDATE agent_quick_tool_order SET acceptance_status='accepted',accepted_output_id='out',accepted_hash=?","b".repeat(64));
+        assertTrue(orders.history(me,null).items().isEmpty());
+        db.update("""
+            INSERT INTO agent_task_bounty_bootstrap_outbox(bootstrap_id,tenant_id,client_id,owner_jiacn,task_id,
+              source_business_action_id,payload_hash,requirement_revision,requirement_anchor,assignment_revision,
+              target_agent_id,grant_id,grant_version,permitted_operation,reference_summary_json,reference_summary_sha256,
+              status,admitted_conversation_id,admitted_request_id,created_at)
+            VALUES ('boot','t','c','owner','1',?,?,1,'a',1,'agent','grant',1,'EXECUTE','[]',?,'ADMITTED','conv','req',1)
+            """, "ASSIGN_AND_START:fixed-tool-"+"%064x".formatted(1),sha,sha);
+        db.update("INSERT INTO chat_interaction_step VALUES ('1','t','c','owner','conv','req',1,'grant',1,'RESULT_COMMITTED')");
+        var entry=orders.history(me,null).items().getFirst();
+        assertTrue(entry.readOnly());assertEquals("历史成果",entry.title());
+        var detail=orders.detail(me,code,"1");assertTrue(detail.readOnly());assertTrue(detail.inputRefs().isEmpty());
+        assertEquals(new ToolOrderHistory.History("历史成果","conv","out","b".repeat(64)),detail.history());
+        assertThrows(PositionSkillException.class,()->orders.detail(new Actor("other","t","c","owner"),code,"1"));
+        db.update("UPDATE chat_interaction_step SET grant_id='different'");
+        assertNull(orders.detail(me,code,"1").history());assertTrue(orders.history(me,null).items().isEmpty());
+    }
+
+    @Test void originalMaterialRequiresExactActiveLinkAndVersionNotLatest(){
+        place(1,me,sha);
+        db.execute("CREATE TABLE agent_personal_workspace_task_file_link(tenant_id TEXT,client_id TEXT,owner_jiacn TEXT,task_id TEXT,file_id TEXT,file_version INT,link_role TEXT,link_state TEXT)");
+        db.execute("CREATE TABLE agent_personal_workspace_file(tenant_id TEXT,client_id TEXT,owner_jiacn TEXT,file_id TEXT,state TEXT)");
+        db.execute("CREATE TABLE agent_personal_workspace_file_version(tenant_id TEXT,client_id TEXT,owner_jiacn TEXT,file_id TEXT,version INT)");
+        db.update("UPDATE agent_task_creation_operation SET input_refs_json=JSON_ARRAY(JSON_OBJECT('fileId','f','version',2))");
+        db.update("INSERT INTO agent_personal_workspace_task_file_link VALUES ('t','c','owner','1','f',2,'INPUT','ACTIVE')");
+        db.update("INSERT INTO agent_personal_workspace_file VALUES ('t','c','owner','f','ACTIVE')");
+        db.update("INSERT INTO agent_personal_workspace_file_version VALUES ('t','c','owner','f',3),('t','c','another','f',2)");
+        assertTrue(orders.detail(me,code,"1").inputRefs().isEmpty());
+        db.update("INSERT INTO agent_personal_workspace_file_version VALUES ('t','c','owner','f',2)");
+        assertEquals(List.of(new ToolOrderHistory.Input("f","2")),orders.detail(me,code,"1").inputRefs());
+        db.update("UPDATE agent_personal_workspace_task_file_link SET link_state='DETACHED'");
+        assertTrue(orders.detail(me,code,"1").inputRefs().isEmpty());
     }
 
     private Map<String,Object> event(String task){

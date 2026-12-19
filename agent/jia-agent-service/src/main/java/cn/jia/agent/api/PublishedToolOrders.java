@@ -149,6 +149,10 @@ public class PublishedToolOrders {
         return ToolOrderHistory.page(db,actor,before);
     }
     @Transactional(readOnly=true)
+    public ToolOrderHistory.Detail detail(Actor actor,String code,String taskId){
+        return ToolOrderHistory.detail(db,actor,read(actor,code,taskId));
+    }
+    @Transactional(readOnly=true)
     public Receipt read(Actor actor,String code,String taskId){
         var rows=db.query("SELECT publication_sha,price_wen,acceptance_mode,acceptance_status,accepted_output_id FROM agent_quick_tool_order WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND payer=? AND code=? AND task_id=?",(rs,n)->new Receipt(code,taskId,rs.getString(1),rs.getLong(2),rs.getString(3),rs.getString(4),rs.getString(5)),actor.tenantId(),actor.clientId(),actor.ownerJiacn(),actor.actorId(),code,taskId);
         require(rows.size()==1,404,"TOOL_ORDER_NOT_FOUND");return rows.getFirst();

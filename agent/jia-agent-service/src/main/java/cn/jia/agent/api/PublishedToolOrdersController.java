@@ -75,7 +75,7 @@ public final class PublishedToolOrdersController {
         return List.copyOf(refs);
     }
     @GetMapping("/{code}/{taskId}") public ResponseEntity<?> read(Authentication auth,@PathVariable String code,@PathVariable String taskId){
-        return RunningExecutionEndpoint.ok(orders.read(HostingRentHttp.actor(auth),code,taskId));
+        return RunningExecutionEndpoint.ok(orders.detail(HostingRentHttp.actor(auth),code,taskId));
     }
     @ExceptionHandler(AgentTaskCreationOperationService.Failure.class) public ResponseEntity<?> creationError(AgentTaskCreationOperationService.Failure e){
         return switch(e.reason()){

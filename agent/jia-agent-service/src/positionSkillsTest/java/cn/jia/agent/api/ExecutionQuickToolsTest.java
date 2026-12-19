@@ -25,7 +25,7 @@ class ExecutionQuickToolsTest {
         var auth=new org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken(jwt,List.of());
         var actor=new cn.jia.agent.hosting.HostingRentHttp.Actor("payer","t","c","owner");
         var cursor="atco2_"+"a".repeat(32);
-        var item=new ToolOrderHistory.Item("t_"+"a".repeat(22),"42","b".repeat(64),"工具","RUNNING",123L);
+        var item=new ToolOrderHistory.Item("t_"+"a".repeat(22),"42","b".repeat(64),"工具","RUNNING",123L,false);
         when(orders.history(actor,cursor)).thenReturn(new ToolOrderHistory.Page(List.of(item),456L,null));
         String path="/agent/tool-orders";
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path)).andExpect(status().isUnauthorized());
@@ -42,7 +42,8 @@ class ExecutionQuickToolsTest {
         var data=(Map<?,?>)envelope.get("data");
         assertEquals(Set.of("items","serverTime","nextCursor"),data.keySet());assertNull(data.get("nextCursor"));
         var entry=(Map<?,?>)((List<?>)data.get("items")).getFirst();
-        assertEquals(Set.of("code","taskId","publicationSha","title","phase","createdAt"),entry.keySet());
+        assertEquals(Set.of("code","taskId","publicationSha","title","phase","createdAt","readOnly"),entry.keySet());
+        assertEquals(false,entry.get("readOnly"));
         assertEquals("42",entry.get("taskId"));
         assertTrue(((Map<?,?>)QuickToolContract.describe(true).get("task")).get("watch").toString().contains("canLeave"));
     }
