@@ -17,6 +17,36 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class ExecutionQuickToolsTest {
+    @Test void toolHistoryUsesAuthenticatedPayerAndOnlyAcceptsOneCursor() throws Exception {
+        var orders=mock(PublishedToolOrders.class);
+        var mvc=MockMvcBuilders.standaloneSetup(new PublishedToolOrdersController(orders)).build();
+        var jwt=org.springframework.security.oauth2.jwt.Jwt.withTokenValue("fixture").header("alg","none")
+                .subject("payer").claim("tenant_id","t").claim("client_id","c").claim("jiacn","owner").build();
+        var auth=new org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken(jwt,List.of());
+        var actor=new cn.jia.agent.hosting.HostingRentHttp.Actor("payer","t","c","owner");
+        var cursor="atco2_"+"a".repeat(32);
+        var item=new ToolOrderHistory.Item("t_"+"a".repeat(22),"42","b".repeat(64),"工具","RUNNING",123L);
+        when(orders.history(actor,cursor)).thenReturn(new ToolOrderHistory.Page(List.of(item),456L,null));
+        String path="/agent/tool-orders";
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path).principal(auth).param("payer","other"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path).principal(auth).param("before",cursor,cursor))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(orders);
+        var response=mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path).principal(auth).param("before",cursor))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        assertEquals("private, no-store",response.getHeader("Cache-Control"));
+        var envelope=tools.jackson.databind.json.JsonMapper.builder().build().readValue(response.getContentAsByteArray(),Map.class);
+        assertEquals("E0",envelope.get("code"));
+        var data=(Map<?,?>)envelope.get("data");
+        assertEquals(Set.of("items","serverTime","nextCursor"),data.keySet());assertNull(data.get("nextCursor"));
+        var entry=(Map<?,?>)((List<?>)data.get("items")).getFirst();
+        assertEquals(Set.of("code","taskId","publicationSha","title","phase","createdAt"),entry.keySet());
+        assertEquals("42",entry.get("taskId"));
+        assertTrue(((Map<?,?>)QuickToolContract.describe(true).get("task")).get("watch").toString().contains("canLeave"));
+    }
+
     @Test void manualIdeaIsPrivateIdempotentAndNeverExecutableUntilCompleted() throws Exception {
         var repo=mock(QuickToolMapper.class);
         var lifecycle=new QuickToolLifecycle(repo,mock(QuickToolPublicationCheck.class),true);

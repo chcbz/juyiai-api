@@ -17,18 +17,23 @@ import org.springframework.web.bind.annotation.*;
 import static cn.jia.agent.position.PositionSkillException.require;
 
 @RestController
-@RequestMapping("/agent/tool-orders/{code}")
+@RequestMapping("/agent/tool-orders")
 public final class PublishedToolOrdersController {
     private final PublishedToolOrders orders;
     private final ToolSubmissionWindow window=new ToolSubmissionWindow(PublishedToolOrders.SLOTS,PublishedToolOrders.PAGE-PublishedToolOrders.SLOTS,250);
     PublishedToolOrdersController(PublishedToolOrders orders){this.orders=orders;}
-    @PostMapping public ResponseEntity<?> confirm(Authentication auth,@PathVariable String code,
+    @GetMapping public ResponseEntity<?> history(Authentication auth, @RequestParam org.springframework.util.MultiValueMap<String,String> query){
+        var actor=HostingRentHttp.actor(auth);
+        require(query.isEmpty() || (query.size()==1 && query.containsKey("before") && query.get("before").size()==1),400,"INVALID_TOOL_HISTORY_QUERY");
+        return RunningExecutionEndpoint.ok(orders.history(actor,query.getFirst("before")));
+    }
+    @PostMapping("/{code}") public ResponseEntity<?> confirm(Authentication auth,@PathVariable String code,
             @RequestHeader("Idempotency-Key") String key,@RequestBody JsonRequest<Map<String,Object>> request){
         var actor=HostingRentHttp.actor(auth);var d=request==null?null:request.data();
         require(d!=null && fields(d,"publicationSha") && d.get("publicationSha") instanceof String && d.get("text") instanceof String,400,"INVALID_TOOL_CONFIRMATION");
         return submit(actor,code,key,d,"publicationSha",false);
     }
-    @PostMapping("/draft") public ResponseEntity<?> tryDraft(Authentication auth,@PathVariable String code,
+    @PostMapping("/{code}/draft") public ResponseEntity<?> tryDraft(Authentication auth,@PathVariable String code,
             @RequestHeader("Idempotency-Key") String key,@RequestBody JsonRequest<Map<String,Object>> request){
         var actor=HostingRentHttp.actor(auth);var d=request==null?null:request.data();
         require(d!=null && fields(d,"draftSha") && d.get("draftSha") instanceof String && d.get("text") instanceof String,400,"INVALID_TOOL_CONFIRMATION");
@@ -69,7 +74,7 @@ public final class PublishedToolOrdersController {
         }
         return List.copyOf(refs);
     }
-    @GetMapping("/{taskId}") public ResponseEntity<?> read(Authentication auth,@PathVariable String code,@PathVariable String taskId){
+    @GetMapping("/{code}/{taskId}") public ResponseEntity<?> read(Authentication auth,@PathVariable String code,@PathVariable String taskId){
         return RunningExecutionEndpoint.ok(orders.read(HostingRentHttp.actor(auth),code,taskId));
     }
     @ExceptionHandler(AgentTaskCreationOperationService.Failure.class) public ResponseEntity<?> creationError(AgentTaskCreationOperationService.Failure e){

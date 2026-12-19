@@ -60,6 +60,7 @@ public class ToolOrderActivityController {
             var messages=c.wakes.asFlux().onBackpressureLatest().startWith(0L)
                 .concatMap(n->Mono.fromCallable(()->snapshot(actor,code,taskId)).subscribeOn(Schedulers.boundedElastic()),1)
                 .distinctUntilChanged().map(data->{var rev=Long.toString(serial.incrementAndGet());var body=new java.util.HashMap<>(data);body.put("revision",rev);
+                    body.put("serverTime",System.currentTimeMillis()); // Clock changes alone must not generate events.
                     var id="task:"+taskId+":"+rev;return ServerSentEvent.builder(ProtocolMessage.event(rid,"task.activity",id,(Map<String,Object>)body)).event("task.activity").id(id).build();})
                 .takeUntil(frame->List.of("RESULT_READY","ACCEPTED","ACCEPT_FAILED","FAILED","CANCELLED").contains(frame.data().data().get("phase")));
             return messages.publish(shared->Flux.merge(shared,Flux.interval(Duration.ofSeconds(25)).onBackpressureDrop()
@@ -73,15 +74,17 @@ public class ToolOrderActivityController {
               (SELECT LEFT(JSON_UNQUOTE(JSON_EXTRACT(e.payload_json,'$.content')),240) FROM chat_conversation_event e
                 WHERE e.tenant_id=b.tenant_id AND e.client_id=b.client_id AND e.owner_jiacn=b.owner_jiacn AND e.conversation_id=b.admitted_conversation_id
                 AND e.request_id=b.admitted_request_id AND e.event_type='agent_message' AND e.occurred_at>=o.activity_changed_at
-                AND JSON_UNQUOTE(JSON_EXTRACT(e.payload_json,'$.senderType'))='agent' ORDER BY e.event_sequence DESC LIMIT 1)
-            FROM agent_quick_tool_order o
-            LEFT JOIN agent_task_bounty_bootstrap_outbox b ON b.task_id=BINARY o.task_id AND b.tenant_id=BINARY o.tenant_id AND b.client_id=BINARY o.client_id AND b.owner_jiacn=BINARY o.owner_jiacn AND b.source_business_action_id=CONCAT('ASSIGN_AND_START:fixed-tool-',o.operation_sha)
-            LEFT JOIN chat_interaction_step s ON s.task_id=b.task_id AND s.tenant_id=b.tenant_id AND s.client_id=b.client_id AND s.owner_jiacn=b.owner_jiacn AND s.conversation_id=b.admitted_conversation_id AND s.request_id=b.admitted_request_id AND s.assignment_revision=b.assignment_revision AND s.grant_id=b.grant_id AND s.step_number=1
-            WHERE o.tenant_id=? AND o.client_id=? AND o.owner_jiacn=? AND o.payer=? AND o.code=? AND o.task_id=?
-            """,(rs,n)->{
+                 AND JSON_UNQUOTE(JSON_EXTRACT(e.payload_json,'$.senderType'))='agent' ORDER BY e.event_sequence DESC LIMIT 1),
+              c.created_at,o.publication_sha,
+            """ + ToolOrderHistory.SNAPSHOT + " FROM agent_quick_tool_order o LEFT " + ToolOrderHistory.CREATION
+            + ToolOrderHistory.PUBLICATION + ToolOrderHistory.ACTIVITY + ToolOrderHistory.OWNER + " AND o.code=? AND o.task_id=?",(rs,n)->{
             String status=rs.getString(1),state=rs.getString(2),conv=rs.getString(3), phase;
             phase=phase(status,state,conv,rs.getBoolean(4),rs.getString(5));
-            var view=new java.util.HashMap<String,Object>();view.put("taskId",task);view.put("phase",phase);if("RUNNING".equals(phase) && rs.getString(6)!=null)view.put("reply",rs.getString(6));if(conv!=null)view.put("conversationId",conv);return (Map<String,Object>)view;
+            var view=new java.util.HashMap<String,Object>();view.put("taskId",task);view.put("phase",phase);
+            long createdAt=rs.getLong(7);
+            if(createdAt>0)view.put("createdAt",createdAt);
+            view.put("recoverable",createdAt>0 && ToolOrderHistory.currentTitle(rs.getString(8),rs.getString(9))!=null);
+            if("RUNNING".equals(phase) && rs.getString(6)!=null)view.put("reply",rs.getString(6));if(conv!=null)view.put("conversationId",conv);return (Map<String,Object>)view;
         },a.tenantId(),a.clientId(),a.ownerJiacn(),a.actorId(),code,task);
         if(rows.size()!=1)throw new IllegalStateException("Task activity unavailable");return rows.getFirst();
     }
