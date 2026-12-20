@@ -39,7 +39,7 @@ public class PublishedToolOrders {
         @Override public String toString(){return "ActionInput[redacted]";}
     }
     public record Receipt(String code,String taskId,String publicationSha,long priceWen,String acceptanceMode,String acceptanceStatus,String acceptedOutputId) {}
-    private static String digest(Object value){return PositionSkillService.hash(SkillCanonicalJson.write(value));}
+    static String digest(Object value){return PositionSkillService.hash(SkillCanonicalJson.write(value));}
     static String draftSha(String code,long revision,String document){return digest(List.of("tool-draft-v1",code,revision,document));}
     @Transactional(rollbackFor=Exception.class)
     public Receipt confirm(Actor actor,String code,String key,String expected,String text){
@@ -143,6 +143,14 @@ public class PublishedToolOrders {
         var prior=rows.isEmpty()?null:receipt(rows.getFirst(),requestHash(expected,text,attachments,autoConsent,null),code,expected);
         require(prior!=null,429,"TOOL_QUEUE_BUSY");
         return prior;
+    }
+    @Transactional(readOnly=true)
+    public ToolOrderHistory.Page history(Actor actor,String before){
+        return ToolOrderHistory.page(db,actor,before);
+    }
+    @Transactional(readOnly=true)
+    public ToolOrderHistory.Detail detail(Actor actor,String code,String taskId){
+        return ToolOrderHistory.detail(db,actor,read(actor,code,taskId));
     }
     @Transactional(readOnly=true)
     public Receipt read(Actor actor,String code,String taskId){
