@@ -94,7 +94,7 @@ class NativeCaptureEvidenceTest {
         String id="11111111-1111-4111-8111-111111111111", cap=NativeCaptureEvidence.captureIdentity("exec","run"),rid=NativeCaptureEvidence.digest(List.of("USAGE_RECORD_V2",cap,"CAPTURE_FINAL",List.of()));
         var binding=new cn.jia.economy.usage.UsageCostService.Binding(task.scope(),"owner","task","NATIVE_PROVIDER_CALL","exec:"+id);
         var start=new HashMap<String,Object>(Map.of("schemaVersion",1,"invocationId",id,"protocol","openai-images-v1","operation","generate","channel","g","tier","s","requestedModel","im","priceVersion","v1","phase","STARTED"));start.put("evidence",null);
-        var evidence=Map.of("providerRequestId","request1","usage",Map.of("input_tokens_details",Map.of("text_tokens",3,"image_tokens",0),"input_tokens",3,"output_tokens",12,"total_tokens",15));
+        var evidence=Map.of("providerRequestId","request1","responseModel","provider-internal","usage",Map.of("input_tokens_details",Map.of("text_tokens",3,"image_tokens",0),"input_tokens",3,"output_tokens",12,"total_tokens",15));
         var end=new HashMap<>(start);end.put("evidence",evidence);end.put("phase","TERMINAL");
         var invocation=new HashMap<String,Object>(Map.of("invocationId",id,"operation","generate","childRouteSha256","a".repeat(64),"startedSha256",NativeCaptureEvidence.digest(start),"terminalSha256",NativeCaptureEvidence.digest(end)));
         var o=Map.of("closeState","DRAINED","reasonCodes",List.of(),"imageInvocation",invocation);var e=Map.of("executionId","exec","runId","run","kind","CAPTURE_FINAL","captureId",cap,"recordId",rid,"sourceRevision","1","observation",o);

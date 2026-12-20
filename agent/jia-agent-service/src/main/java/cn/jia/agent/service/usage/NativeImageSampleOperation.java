@@ -31,7 +31,7 @@ final class NativeImageSampleOperation {
             ||!"openai-images-v1".equals(t.path("protocol").asText())||!op.equals(t.path("operation").asText())||!id.equals(t.path("invocationId").asText()))return null;
         for(var k:List.of("schemaVersion","protocol","invocationId","operation","requestedModel","channel","tier","priceVersion"))if(!s.path(k).equals(t.path(k)))return null;
         var e=t.path("evidence");if(!e.path("providerRequestId").isString()||e.path("providerRequestId").asText().isBlank())return null;
-        var model=t.path("requestedModel").asText();if(e.hasNonNull("responseModel")&&!model.equals(e.path("responseModel").asText()))return null;
+        var model=t.path("requestedModel").asText();
         var qty=ImageUsageNormalizer.normalize(t.path("channel").asText(),model,t.path("tier").asText(),e);
         if(qty==null||!qty.equals(end.normalizedUsage()))return null;
         if(i.has("costRouteReference")){

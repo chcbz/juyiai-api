@@ -5,6 +5,7 @@ import cn.jia.agent.service.PersonalWorkspaceExecutionService;
 import cn.jia.economy.pricing.ModelPriceCatalog;
 import cn.jia.economy.pricing.ModelTokenPrice;
 import cn.jia.economy.usage.UsageCostService;
+import cn.jia.economy.usage.TokenUsageCost;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.ObjectMapper;
@@ -44,6 +45,31 @@ class NativeProviderUsageCostRecorderTest {
         when(costs.observation(any(),eq("terminal"))).thenReturn(Optional.of(saved));
         recorder.record(scope,"exec", "run",evidence("call",NativeExecutionUsageCostRecorder.Phase.TERMINAL));
         verify(costs,times(2)).record(saved);verifyNoInteractions(prices);
+    }
+    @Test void imageGenerationAndEditUseRequestPriceAndKeepResponseIdentityForAudit() {
+        authorize();
+        var json = new ObjectMapper();
+        for (String operation : new String[]{"generate", "edit"}) {
+            var binding = new UsageCostService.Binding(new cn.jia.economy.service.EconomyScope("0", "client"),
+                    "owner", "task", "NATIVE_PROVIDER_CALL", "exec:" + operation);
+            var start = new UsageCostService.Observation(binding, "started", 0, "{}", null, price, 1);
+            when(costs.observation(binding, "started")).thenReturn(Optional.of(start));
+            var payload = json.createObjectNode().put("responseModel", "provider-internal");
+            payload.set("usage", evidence(operation, NativeExecutionUsageCostRecorder.Phase.TERMINAL).evidence().get("usage"));
+            recorder.record(scope, "exec", "run", new NativeProviderUsageCostRecorder.Evidence(1, operation,
+                    "openai-images-v1", "gpt", "standard", "v1", "image", operation,
+                    NativeExecutionUsageCostRecorder.Phase.TERMINAL, 1234, payload));
+        }
+        var capture = ArgumentCaptor.forClass(UsageCostService.Observation.class);
+        verify(costs, times(2)).record(capture.capture());
+        for (var saved : capture.getAllValues()) {
+            assertEquals("provider-internal", json.readTree(saved.rawUsageJson()).path("evidence").path("responseModel").asText());
+            assertEquals("image", saved.normalizedUsage().model());
+            var result = TokenUsageCost.assess(saved.normalizedUsage(), saved.price());
+            assertEquals(TokenUsageCost.Status.PRICED, result.status());
+            assertEquals(new BigDecimal("0.000030"), result.costYuan());
+        }
+        verifyNoInteractions(prices);
     }
     @Test void startedNullPriceIsRetainedRatherThanBackfilled() {
         authorize();

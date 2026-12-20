@@ -46,10 +46,9 @@ public final class NativeProviderUsageCostRecorder {
         if (start.isPresent()) price = start.get().price();
         else price = prices.findVersion(binding.scope(), evidence.channel(), evidence.requestedModel(),
                 evidence.tier(), evidence.priceVersion()).orElse(null);
-        var responseModel = evidence.evidence() == null ? null : evidence.evidence().get("responseModel");
-        String model = responseModel != null && responseModel.isTextual() ? responseModel.asText() : evidence.requestedModel();
+        // The response model is raw audit evidence, not the identity of the requested tariff.
         var usage = !started && "openai-images-v1".equals(evidence.protocol())
-                ? ImageUsageNormalizer.normalize(evidence.channel(), model, evidence.tier(), evidence.evidence()) : null;
+                ? ImageUsageNormalizer.normalize(evidence.channel(), evidence.requestedModel(), evidence.tier(), evidence.evidence()) : null;
         return costs.record(new UsageCostService.Observation(binding, receiptId, started ? 0 : 1, raw, usage, price, evidence.observedAt()));
     }
 }
