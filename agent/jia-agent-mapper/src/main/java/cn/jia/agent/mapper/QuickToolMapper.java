@@ -10,6 +10,14 @@ public interface QuickToolMapper {
     String OWN="tenant_id=#{s.tenant} AND client_id=#{s.client} AND owner_jiacn=#{s.owner}";
     String CURRENT="SELECT code,revision,CAST(draft_json AS CHAR) AS document,(published_json IS NOT NULL) AS published,listed FROM agent_quick_tool WHERE "+OWN;
     @Select("SELECT code,JSON_UNQUOTE(JSON_EXTRACT(published_json,'$.title')) AS title FROM agent_quick_tool WHERE listed=true AND published_json IS NOT NULL ORDER BY changed_at DESC,code LIMIT 100") List<Item> catalog();
+    record CatalogRow(String code,String title,long changedAt) {}
+    @Select("""
+        SELECT code,JSON_UNQUOTE(JSON_EXTRACT(published_json,'$.title')) AS title,changed_at AS changedAt
+        FROM agent_quick_tool WHERE listed=true AND published_json IS NOT NULL
+          AND (changed_at < #{stamp} OR (changed_at = #{stamp} AND code > #{after}))
+        ORDER BY changed_at DESC,code LIMIT #{limit}
+        """)
+    List<CatalogRow> catalogPage(@Param("stamp") long stamp,@Param("after") String after,@Param("limit") int limit);
     @Select("SELECT CAST(published_json AS CHAR) FROM agent_quick_tool WHERE code=#{code} AND published_json IS NOT NULL") String published(@Param("code") String code);
     record Scheduled(String code,String document) {}
     String SCHEDULED="SELECT code,CAST(JSON_REMOVE(published_json,'$.files') AS CHAR) AS document FROM agent_quick_tool "

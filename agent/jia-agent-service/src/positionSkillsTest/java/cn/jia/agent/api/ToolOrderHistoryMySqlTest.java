@@ -57,6 +57,25 @@ class ToolOrderHistoryMySqlTest {
     }
     @AfterEach void cleanup(){if(name!=null && name.matches("toh_[a-f0-9]{32}"))admin.execute("DROP DATABASE "+name);}
 
+    @Test void catalogCrossesOneHundredEvenWhenTimestampsTie() {
+        var env=new org.apache.ibatis.mapping.Environment("catalog",new org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory(),db.getDataSource());
+        var config=new org.apache.ibatis.session.Configuration(env);
+        var type=cn.jia.agent.mapper.QuickToolMapper.class;
+        config.addMapper(type);
+        for(int i=0;i<103;i++)db.update("""
+            INSERT INTO agent_quick_tool(code,tenant_id,client_id,owner_jiacn,revision,draft_json,published_json,changed_at,listed)
+            VALUES (?,'t','c','author',1,'{}',JSON_OBJECT('title',?),?,?)
+            ""","t_%022d".formatted(i),"Tool "+i,i<60?20:10,i!=50);
+        try(var sql=new org.apache.ibatis.session.SqlSessionFactoryBuilder().build(config).openSession()){
+            var mapper=sql.getMapper(type);
+            var first=mapper.catalogPage(Long.MAX_VALUE,"",51);
+            var second=mapper.catalogPage(first.get(49).changedAt(),first.get(49).code(),51);
+            var last=mapper.catalogPage(second.get(49).changedAt(),second.get(49).code(),51);
+            assertEquals(51,first.size());assertEquals("Tool 51",second.get(0).title());
+            assertEquals(2,last.size());assertEquals("Tool 102",last.get(1).title());
+        }
+    }
+
     private void place(int n,Actor actor,String version){
         String key="%064x".formatted(n),task=""+n;
         db.update("""

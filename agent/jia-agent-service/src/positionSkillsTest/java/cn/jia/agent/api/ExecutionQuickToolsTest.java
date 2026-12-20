@@ -17,6 +17,23 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class ExecutionQuickToolsTest {
+    @Test void publicCatalogPagesUseLastVisibleRowAndKeepLegacyArray() throws Exception {
+        var tools=mock(QuickToolMapper.class);
+        var mvc=MockMvcBuilders.standaloneSetup(new PublicQuickToolsController(tools)).build();
+        String a="t_"+"a".repeat(22),b="t_"+"b".repeat(22),path="/agent/public-tools";
+        when(tools.catalogPage(Long.MAX_VALUE,"",2)).thenReturn(List.of(
+            new QuickToolMapper.CatalogRow(a,"one",123),new QuickToolMapper.CatalogRow(b,"two",123)));
+        when(tools.catalogPage(123,a,2)).thenReturn(List.of(new QuickToolMapper.CatalogRow(b,"two",123)));
+        var get=org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path);
+        var json=new com.fasterxml.jackson.databind.ObjectMapper();
+        assertTrue(json.readTree(mvc.perform(get).andReturn().getResponse().getContentAsByteArray()).path("data").isArray());
+        var first=json.readTree(mvc.perform(get.param("pageSize","1")).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray()).path("data");
+        assertEquals("123:"+a,first.path("nextCursor").asText());assertEquals(1,first.path("items").size());
+        var last=json.readTree(mvc.perform(get.param("cursor","123:"+a)).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray()).path("data");
+        assertFalse(last.path("hasMore").asBoolean());assertEquals(b,last.path("items").get(0).path("code").asText());
+        mvc.perform(get.param("cursor","bad")).andExpect(status().isBadRequest());
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path).param("pageSize","51")).andExpect(status().isBadRequest());
+    }
     @Test void toolHistoryUsesAuthenticatedPayerAndOnlyAcceptsOneCursor() throws Exception {
         var orders=mock(PublishedToolOrders.class);
         var mvc=MockMvcBuilders.standaloneSetup(new PublishedToolOrdersController(orders)).build();
