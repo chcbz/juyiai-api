@@ -1195,7 +1195,7 @@ class HostingRentRenewalMySqlTest {
         });
         schedules.signal(new ScheduleKey("client", "slow-external-fixture", "blocked", ""), 0);
         var runner = new cn.jia.task.scheduling.ScheduledJobRunner(schedules, registry, policy, "", 1, 1, 1, 60000, 1000,
-                () -> { firstCompleted.countDown(); allCompleted.countDown(); });
+                target -> { if ("".equals(target)) { firstCompleted.countDown(); allCompleted.countDown(); } });
         try {
             runner.tick(); assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS));
             schedules.signal(key, 0);
