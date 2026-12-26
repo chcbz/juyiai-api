@@ -28,6 +28,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.math.BigDecimal;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -253,8 +254,13 @@ class UsageCostServiceMySqlTest {
         }
         assertEquals(3, count("economy_usage_attempt"));
         assertEquals(0, service.summary(SCOPE, "other-owner", "task").attempts());
-        // There is deliberately no wallet or business task table in this fixture.
-        assertEquals(3, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", Integer.class));
+        // Only the ledger and capture schemas are allowed, never wallet or task lifecycle tables.
+        var tables = jdbc.queryForList("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", String.class);
+        assertEquals(Set.of("economy_usage_attempt", "economy_usage_revision", "economy_task_cost",
+                "economy_usage_capture", "economy_usage_capture_record", "economy_usage_response_origin",
+                "economy_usage_capture_receipt", "economy_usage_capture_dispatch_group", "economy_task_cost_sample",
+                "economy_task_cost_sample_member", "economy_task_cost_sample_revision", "economy_task_membership_receipt",
+                "economy_task_membership_received_run"), Set.copyOf(tables));
     }
 
     @Test void finalSummaryWriteFailureRollsBackAttemptAndRevisionTogether() {
