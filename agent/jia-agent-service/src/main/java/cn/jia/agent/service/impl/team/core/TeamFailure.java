@@ -1,7 +1,7 @@
 package cn.jia.agent.service.impl.team.core;
 
 /** Safe to project: never attach the JSON body, binding, wallet or a private file locator. */
-public final class TeamFailure extends RuntimeException {
+public final class TeamFailure extends cn.jia.agent.team.TeamPortException {
     private final String code;
     public TeamFailure(String code) { super(code); this.code = code; }
     public String code() { return code; }

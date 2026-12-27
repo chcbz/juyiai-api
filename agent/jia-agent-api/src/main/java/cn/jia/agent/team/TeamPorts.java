@@ -16,6 +16,9 @@ public final class TeamPorts {
         @Override default Part part() { return Part.DISPATCH; }
         void recover(TeamState.Current current, List<String> failedNodeIds);
         boolean recoverable(TeamState.Current current);
+        /** Join CLOSE for retained outputs, instruction projections and superseding delivery;
+         * persist the successor generation or throw. Never dispatch the raw instruction wholesale. */
+        void revise(TeamState.Current current, TeamAccess.Revision revision);
     }
     public interface Chat extends Provider {
         @Override default Part part() { return Part.CHAT; }

@@ -181,6 +181,10 @@ public class TeamStore {
     public String delivery(TeamScope s,long generation) {
         return one("SELECT basis_json FROM agent_team_basis WHERE "+S+" AND final_guard=?",(r,i)->r.getString(1),args(s,generation));
     }
+    public String ownerThread(TeamScope s) {
+        return one("SELECT ref_id FROM agent_team_intent WHERE "+S+" AND kind='INIT' AND completed_at IS NOT NULL ORDER BY event_version DESC LIMIT 1",
+                (r,i)->r.getString(1),args(s));
+    }
     public String initializedThread(TeamScope s,String planId,long generation) {
         return one("SELECT ref_id FROM agent_team_intent WHERE "+S+" AND plan_id=? AND generation=? AND kind='INIT' AND completed_at IS NOT NULL",
                 (r,i)->r.getString(1),args(s,planId,generation));

@@ -116,6 +116,8 @@ public class TeamAuthority implements TeamAccess {
                 return null;
             }
             active(c);
+            String existing=store.ownerThread(s);
+            if (existing!=null && !existing.equals(threadId)) throw stale();
             var lead=c.frozen().target(c.frozen().plan().lead().slot());
             if (!canonical(lead).equals(store.target(s,planId,lead))) throw stale();
             candidates.inFlight(s,c.frozen().plan().template(),lead);
@@ -156,6 +158,46 @@ public class TeamAuthority implements TeamAccess {
             store.basis(s,generation,"QUESTION",q.questionId(),q.basisDigest(),canonical(q),now);
             advance(s,r,r.controls(r.paused(),r.initialized(),r.replacementEnabled(),"QUESTION",now),"QUESTION",q.questionId());
             return null;
+        });
+    }
+    /** Neither recovery nor revision may silently change the roster, allocation or original hold. */
+    public Run rebased(Current before,List<String> targets) {
+        var s=before.scope(); var r=before.run(); var next=store.run(s);
+        if (next==null || !r.planId().equals(next.planId()) || next.generation()!=Math.incrementExact(r.generation())
+                || next.controlVersion()<=r.controlVersion() || next.eventVersion()<=r.eventVersion()
+                || next.assignmentRevision()!=r.assignmentRevision() || !next.reserveTransactionId().equals(r.reserveTransactionId())
+                || !next.holdState().equals("HELD") || next.allocationRevision()!=r.allocationRevision()
+                || !next.allocationDigest().equals(r.allocationDigest())) throw unavailable();
+        var refs=store.refs(s,next.generation());
+        if (!before.refs().stream().map(NodeRef::nodeId).toList().equals(refs.stream().map(NodeRef::nodeId).toList())) throw unavailable();
+        for (var ref:refs) if (targets.contains(ref.nodeId()) && (ref.reusedFromGeneration()!=0 || !ref.adoptedVersion().isEmpty()
+                || before.ref(ref.nodeId()).workItemId().equals(ref.workItemId()))) throw unavailable();
+        return next;
+    }
+    @Override public RevisionReceipt revise(TeamScope s,String payer,String thread,String message,Revision a) {
+        require(TeamPlan.id(payer) && TeamPlan.id(thread) && TeamPlan.id(message) && a!=null && TeamPlan.id(a.planId())
+                && a.generation()>0 && a.controlVersion()>0 && a.deliveryRef()!=null && !a.targetNodeIds().isEmpty()
+                && a.targetNodeIds().size()<=24 && a.targetNodeIds().stream().distinct().count()==a.targetNodeIds().size()
+                && a.instruction()!=null && !a.instruction().isBlank() && a.instruction().codePointCount(0,a.instruction().length())<=500);
+        return locked(s,(root,c)->{
+            if (!c.frozen().payerUserId().equals(payer) || !thread.equals(store.ownerThread(s))) throw missing();
+            String action="TEAM_REVISION_V1", hash=digest(List.of(thread,message,a));
+            var prior=store.operation(s,payer,action,message);
+            if (prior!=null) {
+                if (!prior.hash().equals(hash)) throw new TeamFailure("KEY_REUSED");
+                return read(prior.response(),RevisionReceipt.class);
+            }
+            var r=c.run();
+            if (!r.initialized() || r.generation()!=a.generation() || r.controlVersion()!=a.controlVersion()
+                    || !r.planId().equals(a.planId()) || !"reviewing".equals(root.getRewardStatus())
+                    || delivery(s,r.generation()).filter(a.deliveryRef()::equals).isEmpty()) throw stale();
+            require(c.refs().stream().map(NodeRef::nodeId).toList().containsAll(a.targetNodeIds()));
+            active(c);
+            policy.provider(TeamPorts.Dispatch.class).revise(c,a);
+            var next=rebased(c,a.targetNodeIds());
+            var receipt=new RevisionReceipt(TeamPlans.id("op_"),next.planId(),next.generation(),next.controlVersion());
+            store.receipt(s,payer,action,message,new TeamStore.Operation(receipt.operationId(),hash,canonical(receipt),"{}"),System.currentTimeMillis());
+            return receipt;
         });
     }
     @Override public void submitted(TeamScope s,String planId,long generation,Delivery d) {

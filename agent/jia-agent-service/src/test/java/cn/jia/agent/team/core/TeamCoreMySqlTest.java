@@ -38,6 +38,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
     private final AtomicBoolean detached=new AtomicBoolean();
     private final Map<String,AgentTaskWorkItemEntity> items=new ConcurrentHashMap<>();
     private final AtomicLong policyRevision=new AtomicLong(3);
+    private final AtomicInteger memberLimit=new AtomicInteger(3);
     private final AtomicBoolean interrupt=new AtomicBoolean();
     private final List<String> locks=Collections.synchronizedList(new ArrayList<>());
 
@@ -56,6 +57,8 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         db.execute("CREATE TABLE probe(kind VARCHAR(50),ref_id VARCHAR(100),PRIMARY KEY(kind,ref_id))");
         for (String id:List.of("a","b")) db.update("INSERT INTO agent_team_capability VALUES ('0','client',?,?,?,'campaign:1',?,'v1',?,1,1,1,10,0,?)",
                 "owner-"+id,id,binding(id),id.equals("b")?"copy":"story",HASH,Long.MAX_VALUE);
+        for (String id:List.of("a","b","c")) db.update("INSERT INTO agent_team_capability VALUES ('0','client',?,?,?,'campaign-trio:1',?,'v1',?,1,1,1,10,0,?)",
+                "owner-"+id,id,binding(id),Map.of("a","story","b","copy","c","faq").get(id),HASH,Long.MAX_VALUE);
         var meta=mock(AgentTaskMetaDao.class);
         when(meta.findByTaskIdForUpdateInOwnerScope(anyString(),anyString(),anyString(),anyString())).thenAnswer(invocation->{
             var rows=db.query("SELECT * FROM agent_task_meta WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND task_id=? FOR UPDATE",(rs,i)->{
@@ -74,6 +77,8 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
             return new TaskAssigneeAuthorityService.Target("0","client","owner-"+id,id,binding(id),policyRevision.get());
         });
         var external=mock(AgentExternalServicePolicyService.class);
+        when(external.candidates(eq(S.owner()),eq("task"),isNull(),anyInt())).thenReturn(new AgentExternalServicePolicyService.Candidates(
+                List.of("a","b","c").stream().map(id->new AgentTaskTargetSummaryDTO(id,id,null,false,"ready")).toList(),null));
         when(external.quoteTargets(eq(S.owner()),eq("task"),anyList(),anyBoolean())).thenAnswer(call->{
             List<String> ids=call.getArgument(2);
             return ids.stream().map(id->new AgentExternalServicePolicyService.QuoteTarget(id,"owner-"+id,binding(id),policyRevision.get())).toList();
@@ -90,7 +95,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         });
         var candidates=new TeamCandidates(external,guards,identities,mock(AgentHostingWorkAdmission.class),ready,mock(AgentRuntimeDao.class),store);
         var policy=mock(TeamPolicy.class);
-        when(policy.newOrder(S)).thenReturn(new TeamPolicy.Rules("r1","fee1",3,2,50,2,600,List.of(2,3),List.of("campaign:1"),true));
+        when(policy.newOrder(S)).thenAnswer(call->new TeamPolicy.Rules("r1","fee1",memberLimit.get(),2,50,2,600,List.of(2,3),List.of("campaign:1","campaign-trio:1"),true));
         var chat=mock(TeamPorts.Chat.class);
         when(chat.bind(eq(S),anyString(),eq(1L),anyString(),any())).thenAnswer(call->{
             db.update("INSERT INTO probe VALUES ('thread','one')"); return "owner-thread";
@@ -104,6 +109,12 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
             List<TeamBilling.Member> members=call.getArgument(4);
             return new TeamBilling.Quote("quote",call.getArgument(3),"fee1",500,call.getArgument(5),List.of(
                     new TeamBilling.Line(members.getFirst(),"o1",101,5,96),new TeamBilling.Line(members.getLast(),"o2",59,2,57)),160,7,HASH);
+        });
+        when(money.quote(eq(S.billing()),eq(PAYER),eq("campaign-trio:1"),anyString(),anyList(),anyLong())).thenAnswer(call->{
+            List<TeamBilling.Member> members=call.getArgument(4);
+            return new TeamBilling.Quote("trio",call.getArgument(3),"fee1",500,call.getArgument(5),List.of(
+                    new TeamBilling.Line(members.getFirst(),"copy",101,5,96),new TeamBilling.Line(members.get(1),"faq",40,2,38),
+                    new TeamBilling.Line(members.getLast(),"story",59,2,57)),200,9,HASH);
         });
         when(money.hold(eq(S.billing()),eq(PAYER),eq("quote"),anyString())).thenAnswer(call->{
             db.update("INSERT INTO probe VALUES ('HELD','one')");
@@ -152,7 +163,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         recovery=new TeamRecovery(store,access,mandates,policy);
         tasks=new TeamTasks(access,store,policy,materials,operations,new TeamPreviews(policy,candidates,materials,plans,signing),mandates,work);
     }
-    private static long binding(String id) { return id.equals("a")?1:2; }
+    private static long binding(String id) { return id.equals("a")?1:id.equals("b")?2:3; }
     private static Map<String,Object> preview() {
         return Map.of("taskVersion","7","requirementRevision","1","goals",List.of("shots","social"),"mode","MANUAL",
                 "preferences",List.of(Map.of("slot","copy","agentId","b"),Map.of("slot","story","agentId","a")),
@@ -176,6 +187,25 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         return tasks.post(S,PAYER,"MANDATE","mandate-consent-"+limit,"",m);
     }
     private int count(String kind) { return db.queryForObject("SELECT COUNT(*) FROM probe WHERE kind=?",Integer.class,kind); }
+    @Test void faqCannotBeDroppedOrUpsoldWhenLiveCapacityChanges() {
+        var options=tasks.options(S,PAYER);
+        assertEquals(false,options.get("activePlan")); assertEquals("fee1",options.get("feeRevision"));
+        assertEquals(1,((List<?>)options.get("files")).size());
+        var request=new HashMap<>(preview()); request.remove("preferences"); request.put("mode","RECOMMENDED");
+        var two=tasks.post(S,PAYER,"PREVIEW","recommended-0001","",request);
+        assertEquals("160",two.get("totalWen"));
+        request.put("goals",List.of("social","shots","faq")); memberLimit.set(2);
+        var refused=tasks.post(S,PAYER,"PREVIEW","recommended-0002","",request);
+        assertEquals(false,refused.get("available")); assertFalse(refused.containsKey("plan"));
+        memberLimit.set(3);
+        var three=tasks.post(S,PAYER,"PREVIEW","recommended-0003","",request);
+        assertEquals("200",three.get("totalWen"));
+        var plan=TeamJson.read(TeamJson.canonical(three.get("plan")),TeamPlan.class);
+        assertEquals("campaign-trio:1",plan.template()); assertEquals(3,plan.participants().size()); assertEquals(2,plan.parallelism());
+        request.put("preferences",List.of(Map.of("slot","copy","agentId","a")));
+        assertEquals(false,tasks.post(S,PAYER,"PREVIEW","recommended-0004","",request).get("available"));
+        assertEquals(0,count("work")); assertEquals(0,count("HELD"));
+    }
     @Test void interruptedHoldRollsBackThenSameKeyCommitsOnce() {
         var command=confirmBody(); assertEquals(0,count("HELD"));
         interrupt.set(true);

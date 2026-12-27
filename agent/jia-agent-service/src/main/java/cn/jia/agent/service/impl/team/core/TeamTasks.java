@@ -134,8 +134,7 @@ public class TeamTasks {
                         .map(NodeRef::nodeId).sorted().toList();
                 if (!failed.equals(names(m,"targetNodeIds"))) throw stale();
                 dispatch.recover(c,failed);
-                next=store.run(s);
-                if (next==null || next.generation()!=r.generation()+1 || next.controlVersion()<=r.controlVersion() || next.eventVersion()<=r.eventVersion()) throw unavailable();
+                next=authority.rebased(c,failed);
             }
             case "ANSWER" -> {
                 var q=authority.pending(s,r.generation()).orElseThrow(()->new TeamFailure("DECISION_STALE"));
