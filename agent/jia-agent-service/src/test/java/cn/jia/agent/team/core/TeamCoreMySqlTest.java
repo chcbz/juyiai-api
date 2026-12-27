@@ -1,0 +1,197 @@
+package cn.jia.agent.team.core;
+
+import cn.jia.agent.config.TeamPlanSchemaInitializer;
+import cn.jia.agent.dao.*;
+import cn.jia.agent.dao.impl.team.TeamStore;
+import cn.jia.agent.entity.*;
+import cn.jia.agent.service.*;
+import cn.jia.agent.service.funding.FundedBountyLegacyGuard;
+import cn.jia.agent.service.impl.AgentLegacyTaskCompatibilityService;
+import cn.jia.agent.service.impl.AgentTaskMutationTransactionImpl;
+import cn.jia.agent.service.impl.team.core.*;
+import cn.jia.agent.skill.SkillManagementMySqlFixture;
+import cn.jia.agent.team.*;
+import cn.jia.economy.task.TeamBilling;
+import org.junit.jupiter.api.*;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+/** Private mysqld only. Real S row lock, DDL, repositories, codec, match, receipts and T1;
+ * legacy writes and Economy use transactional test probes, not real wallets or provider calls. */
+class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
+    private static final String HASH="a".repeat(64), PAYER="authenticated-user";
+    private static final TeamScope S=new TeamScope("0","client","buyer","task");
+    private static final String PREVIEW="preview-request-001", CONFIRM="confirm-request-001";
+    private JdbcTemplate db;
+    private TeamTasks tasks;
+    private TeamOperations operations;
+    private TeamMandates mandates;
+    private TeamStore store;
+    private TeamAuthority access;
+    private final AtomicLong policyRevision=new AtomicLong(3);
+    private final AtomicBoolean interrupt=new AtomicBoolean();
+    private final List<String> locks=Collections.synchronizedList(new ArrayList<>());
+
+    @BeforeEach void setup() throws Exception {
+        String schema="team_"+UUID.randomUUID().toString().replace("-","");
+        admin.execute("CREATE DATABASE "+schema+" CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin");
+        var source=source(schema);
+        db=new JdbcTemplate(source);
+        var initializer=new TeamPlanSchemaInitializer(db);
+        initializer.afterPropertiesSet(); initializer.afterPropertiesSet();
+        store=new TeamStore(db);
+        db.execute("CREATE TABLE agent_task_meta(tenant_id VARCHAR(50),client_id VARCHAR(50),owner_jiacn VARCHAR(50),task_id VARCHAR(100) PRIMARY KEY,"
+                +"task_version BIGINT,reward_status VARCHAR(20),collaboration_mode VARCHAR(20),assigned_agent_id VARCHAR(100),coordinator_agent_id VARCHAR(100),max_agents INT,assigned_at BIGINT,update_time BIGINT)");
+        db.update("INSERT INTO agent_task_meta VALUES ('0','client','buyer','task',7,'open','single',NULL,NULL,1,NULL,NULL)");
+        db.execute("CREATE TABLE agent_task_execution_grant(tenant_id VARCHAR(50),client_id VARCHAR(50),owner_jiacn VARCHAR(50),task_id VARCHAR(100) PRIMARY KEY,policy_revision VARCHAR(50))");
+        db.execute("CREATE TABLE probe(kind VARCHAR(50),ref_id VARCHAR(100),PRIMARY KEY(kind,ref_id))");
+        for (String id:List.of("a","b")) db.update("INSERT INTO agent_team_capability VALUES ('0','client',?,?,?,'campaign:1',?,'v1',?,1,1,1,10,0,?)",
+                "owner-"+id,id,binding(id),id.equals("b")?"copy":"story",HASH,Long.MAX_VALUE);
+        var meta=mock(AgentTaskMetaDao.class);
+        when(meta.findByTaskIdForUpdateInOwnerScope(anyString(),anyString(),anyString(),anyString())).thenAnswer(invocation->{
+            var rows=db.query("SELECT * FROM agent_task_meta WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND task_id=? FOR UPDATE",(rs,i)->{
+                var root=new AgentTaskMetaEntity(); root.setTenantId("0"); root.setClientId("client");
+                return root.setOwnerJiacn("buyer").setTaskId("task").setTaskVersion(rs.getLong("task_version")).setCurrentEventVersion(0L)
+                        .setRiskLevel("low").setReviewRequired(false).setCollaborationMode(rs.getString("collaboration_mode"))
+                        .setRewardStatus(rs.getString("reward_status")).setAssignedAgentId(rs.getString("assigned_agent_id"))
+                        .setCoordinatorAgentId(rs.getString("coordinator_agent_id"));
+            },invocation.getArguments());
+            return rows.isEmpty()?null:rows.getFirst();
+        });
+        var tx=new AgentTaskMutationTransactionImpl(meta,new DataSourceTransactionManager(source));
+        var guards=mock(TaskAssigneeAuthorityService.class);
+        when(guards.lockForAssignment(eq("0"),eq("client"),eq("buyer"),anyString())).thenAnswer(call->{
+            String id=call.getArgument(3); locks.add(id);
+            return new TaskAssigneeAuthorityService.Target("0","client","owner-"+id,id,binding(id),policyRevision.get());
+        });
+        var external=mock(AgentExternalServicePolicyService.class);
+        when(external.quoteTargets(eq(S.owner()),eq("task"),anyList(),anyBoolean())).thenAnswer(call->{
+            List<String> ids=call.getArgument(2);
+            return ids.stream().map(id->new AgentExternalServicePolicyService.QuoteTarget(id,"owner-"+id,binding(id),policyRevision.get())).toList();
+        });
+        var ready=mock(TaskDeliberationRuntimeLookup.class); when(ready.ready(any())).thenReturn(true);
+        var candidates=new TeamCandidates(external,guards,mock(AgentIdentityService.class),mock(AgentHostingWorkAdmission.class),ready,mock(AgentRuntimeDao.class),store);
+        var policy=mock(TeamPolicy.class);
+        when(policy.newOrder(S)).thenReturn(new TeamPolicy.Rules("r1","fee1",3,2,50,2,600,List.of(2,3),List.of("campaign:1"),true));
+        var money=mock(TeamBilling.class); when(policy.billing()).thenReturn(money);
+        when(money.quote(eq(S.billing()),eq(PAYER),eq("campaign:1"),anyString(),anyList(),anyLong())).thenAnswer(call->{
+            List<TeamBilling.Member> members=call.getArgument(4);
+            return new TeamBilling.Quote("quote",call.getArgument(3),"fee1",500,call.getArgument(5),List.of(
+                    new TeamBilling.Line(members.getFirst(),"o1",101,5,96),new TeamBilling.Line(members.getLast(),"o2",59,2,57)),160,7,HASH);
+        });
+        when(money.hold(eq(S.billing()),eq(PAYER),eq("quote"),anyString())).thenAnswer(call->{
+            db.update("INSERT INTO probe VALUES ('HELD','one')");
+            if (interrupt.get()) throw new IllegalStateException("fault after reserve");
+            return new TeamBilling.Receipt("reserve",1,HASH,160,TeamBilling.State.HELD,null);
+        });
+        var requirements=mock(AgentTaskRequirementSnapshotService.class);
+        when(requirements.readCurrentWithinLockedTask(eq(S.owner()),eq("task"),any())).thenAnswer(call->new AgentTaskRequirementSnapshotService.CurrentSnapshot(
+                "task",((AgentTaskMetaEntity)call.getArgument(2)).getTaskVersion(),1,"title","text",HASH,"CREATE"));
+        when(requirements.freezeCurrent(S.owner(),"task",1)).thenReturn(new AgentTaskRequirementSnapshotService.Snapshot("0","client","buyer","task",1,"title","text",HASH,"CREATE"));
+        var catalogue=mock(AgentTaskExecutionGrantService.class);
+        when(catalogue.snapshotTaskInputsWithinLockedTask(S.owner(),"task")).thenReturn(new AgentTaskExecutionGrantService.InputCatalogue(HASH,
+                List.of(new AgentTaskExecutionGrantService.AuthorizedInput("file",1,"INPUT","text/plain",7,HASH))));
+        var materials=new TeamMaterials(catalogue,requirements,mock(PersonalWorkspaceDao.class));
+        var grants=mock(AgentTaskExecutionGrantDao.class);
+        doAnswer(call->{
+            AgentTaskExecutionGrantEntity grant=call.getArgument(0);
+            assertEquals("[]",grant.getInputScopeJson()); assertEquals("[]",grant.getPermittedOperationsJson());
+            assertEquals("owner-b",grant.getExecutorOwnerJiacn());
+            db.update("INSERT INTO agent_task_execution_grant VALUES ('0','client','buyer','task',?)",grant.getPolicyRevision()); return null;
+        }).when(grants).insert(any());
+        var work=mock(AgentTaskWorkItemDao.class);
+        when(work.insert(eq("0"),eq("client"),eq("buyer"),any())).thenAnswer(call->{
+            AgentTaskWorkItemDTO item=call.getArgument(3);
+            assertEquals(TeamState.WORK_TYPE,item.getWorkType()); assertEquals("pending",item.getStatus());
+            return db.update("INSERT INTO probe VALUES ('work',?)",item.getWorkItemId());
+        });
+        var members=mock(AgentTaskMemberDao.class);
+        var plans=new TeamPlans(policy,store);
+        access=new TeamAuthority(tx,store,plans,candidates,policy,materials,grants,work,members);
+        var signing=new TeamSigning(store,policy,materials,candidates,grants,members,work,mock(AgentLegacyTaskCompatibilityService.class),mock(FundedBountyLegacyGuard.class));
+        operations=new TeamOperations(access,store,materials,candidates);
+        mandates=new TeamMandates(store,policy,materials,candidates,access,operations,plans,signing);
+        tasks=new TeamTasks(access,store,policy,materials,operations,new TeamPreviews(policy,candidates,materials,plans,signing),mandates,work);
+    }
+    private static long binding(String id) { return id.equals("a")?1:2; }
+    private static Map<String,Object> preview() {
+        return Map.of("taskVersion","7","requirementRevision","1","goals",List.of("shots","social"),"mode","MANUAL",
+                "preferences",List.of(Map.of("slot","copy","agentId","b"),Map.of("slot","story","agentId","a")),
+                "sources",List.of(Map.of("slot","brief","fileId","file","version","1","sha256",HASH)),
+                "replacementPolicy",Map.of("enabled",false,"alternates",List.of(),"lockedSlots",List.of("copy"),"maxChanges",0,"expiresAtMs","0"));
+    }
+    private Map<String,Object> confirmBody() {
+        var view=tasks.post(S,PAYER,"PREVIEW",PREVIEW,"",preview());
+        assertEquals(true,view.get("available")); assertEquals("160",view.get("totalWen"));
+        var body=new HashMap<>(view);
+        body.keySet().retainAll(Set.of("taskVersion","requirementRevision","planId","planDigest","quoteId","assignments"));
+        return body;
+    }
+    private Map<String,Object> authorize(long limit) {
+        var m=new HashMap<>(preview()); m.remove("preferences"); m.remove("mode");
+        m.put("templateIds",List.of("campaign:1")); m.put("maxTotalWen",String.valueOf(limit)); m.put("leadId","b");
+        m.put("feeRevision","fee1"); m.put("maxMembers",2); m.put("expiresAtMs",String.valueOf(System.currentTimeMillis()+600000));
+        m.put("allowedCandidates",List.of(Map.of("template","campaign:1","slot","copy","agentId","b"),Map.of("template","campaign:1","slot","story","agentId","a")));
+        var preview=tasks.post(S,PAYER,"MANDATE_PREVIEW","mandate-preview-"+limit,"",m);
+        m.put("scopeDigest",preview.get("scopeDigest"));
+        return tasks.post(S,PAYER,"MANDATE","mandate-consent-"+limit,"",m);
+    }
+    private int count(String kind) { return db.queryForObject("SELECT COUNT(*) FROM probe WHERE kind=?",Integer.class,kind); }
+    @Test void interruptedHoldRollsBackThenSameKeyCommitsOnce() {
+        var command=confirmBody(); assertEquals(0,count("HELD"));
+        interrupt.set(true);
+        assertThrows(IllegalStateException.class,()->tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",command));
+        assertEquals(0,count("work")); assertEquals(0,count("HELD")); assertFalse(store.marked(S));
+        assertEquals(List.of("a","b"),locks);
+        interrupt.set(false);
+        var ok=tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",command);
+        assertEquals(ok,tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",command));
+        assertEquals(ok,operations.lookup(S,PAYER,"CONFIRM",CONFIRM));
+        assertEquals(3,count("work")); assertEquals(1,count("HELD")); assertTrue(store.marked(S));
+        command.put("quoteId","different");
+        assertEquals("KEY_REUSED",assertThrows(TeamFailure.class,()->tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",command)).code());
+        assertThrows(TeamFailure.class,()->operations.lookup(new TeamScope("0","other","buyer","task"),PAYER,"CONFIRM",CONFIRM));
+        assertThrows(TeamFailure.class,()->operations.lookup(new TeamScope("0","client","owner-b","task"),PAYER,"CONFIRM",CONFIRM));
+        access.locked(S,(root,c)->{
+            assertEquals("b",root.getAssignedAgentId()); assertFalse(c.run().initialized()); assertEquals(3,c.refs().size());
+            var next=c.run().controls(true,false,false,"INITIALIZING",1);
+            store.advance(S,1,next); assertEquals(next,store.run(S)); return true;
+        });
+    }
+    @Test void switchReopenedDoesNotRestorePreviewOrVisibleReceipt() {
+        var command=confirmBody(); policyRevision.addAndGet(2);
+        assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",command)).code());
+        assertThrows(TeamFailure.class,()->operations.lookup(S,PAYER,"PREVIEW",PREVIEW));
+        assertEquals(0,count("HELD")); assertEquals(0,count("work"));
+    }
+    @Test void oneWenOverAndRevokedMandateNeverCharge() {
+        String first=(String)authorize(159).get("mandateId");
+        assertEquals("BUDGET_EXCEEDED",assertThrows(TeamFailure.class,()->mandates.recruit(S,first,1)).code());
+        String second=(String)authorize(160).get("mandateId");
+        assertEquals("SUPERSEDED",tasks.mandate(S,PAYER,first).get("status"));
+        tasks.post(S,PAYER,"REVOKE","revoke-mandate-001",second,Map.of("mandateVersion","1"));
+        assertThrows(TeamFailure.class,()->mandates.recruit(S,second,1));
+        assertEquals(0,count("HELD")); assertEquals(0,count("work"));
+    }
+    @Test void competingDelegatedAndDirectT1HaveOneWinner() throws Exception {
+        String id=(String)authorize(160).get("mandateId"); var direct=confirmBody();
+        var start=new CountDownLatch(1);
+        try (var pool=Executors.newFixedThreadPool(2)) {
+            var first=pool.submit(()->{start.await(); return mandates.recruit(S,id,1);});
+            var second=pool.submit(()->{start.await(); return tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",direct);});
+            start.countDown(); int winners=0;
+            for (var f:List.of(first,second)) try {
+                assertEquals("COMMITTED",f.get(15,TimeUnit.SECONDS).get("state")); winners++;
+            } catch (ExecutionException rejected) { assertInstanceOf(TeamFailure.class,rejected.getCause()); }
+            assertEquals(1,winners); assertEquals(1,count("HELD")); assertEquals(3,count("work"));
+        }
+        var m=tasks.mandate(S,PAYER,id);
+        if (m.get("status").equals("CONSUMED")) assertEquals(m.get("operationId"),mandates.recruit(S,id,1).get("operationId"));
+        else assertEquals("SUPERSEDED",m.get("status"));
+    }
+}
