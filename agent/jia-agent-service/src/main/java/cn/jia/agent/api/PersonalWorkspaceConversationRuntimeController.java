@@ -1,6 +1,11 @@
 package cn.jia.agent.api;
 
 import cn.jia.core.entity.JsonRequest;
+import cn.jia.agent.service.impl.team.core.TeamFailure;
+import cn.jia.agent.service.impl.team.core.TeamJson;
+import cn.jia.agent.service.impl.team.nativeexec.TeamNativeService;
+import java.util.Map;
+import java.util.Collections;
 
 import cn.jia.agent.security.AgentRuntimeAuthentication;
 import cn.jia.agent.security.AgentRuntimeAuthenticationService;
@@ -52,7 +57,81 @@ public final class PersonalWorkspaceConversationRuntimeController {
         this.runtimeAuthentication=Objects.requireNonNull(runtimeAuthentication,"runtimeAuthentication");
     }
 
-    @GetMapping(value="/commands",produces=MediaType.APPLICATION_JSON_VALUE)
+    private static final String TEAM="Team-Protocol=team-node-1", RUN="/{executionId}/runs/{runId}";
+    private TeamNativeService team;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    public void setTeamNative(TeamNativeService team) { this.team=team; }
+
+    private AgentRuntimeAuthenticationService.Proof teamProof(HttpServletRequest request,Authentication authentication,boolean write) {
+        if (team==null || request.getHeader("Origin")!=null || request.getQueryString()!=null
+                || !List.of("team-node-1").equals(Collections.list(request.getHeaders("Team-Protocol")))
+                || !List.of("127.0.0.1","::1","0:0:0:0:0:0:0:1").contains(request.getRemoteAddr())) throw TeamFailure.missing();
+        if (write) {
+            var keys=Collections.list(request.getHeaders("Idempotency-Key"));
+            if (keys.size()!=1 || !keys.getFirst().matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,99}")) throw new BadRequest();
+        }
+        return AgentRuntimeAuthenticationService.requireProof(authentication);
+    }
+    @SuppressWarnings("unchecked")
+    private static Map<String,Object> teamBody(HttpServletRequest request,boolean manifest) throws IOException {
+        byte[] bytes=cn.jia.core.config.ApiJsonInput.readData(request,131072,false);
+        String raw=new String(bytes,StandardCharsets.UTF_8);
+        if (!manifest) return TeamJson.object(raw);
+        // Schema 2 includes a mandatory literal null for data. No other null is valid.
+        try {
+            Map<String,Object> value=TeamJson.read(raw,Map.class);
+            if (value==null) throw new BadRequest();
+            return value;
+        } catch (TeamFailure invalid) { throw new BadRequest(); }
+    }
+    @GetMapping(headers=TEAM,value="/commands",produces=MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<cn.jia.core.entity.JsonResult<ConversationQueue>> teamCommands(HttpServletRequest request,Authentication auth) {
+        var proof=teamProof(request,auth,false);
+        return cn.jia.core.config.ApiJsonResponses.success(ok(new ConversationQueue(team.commands(proof))));
+    }
+    @PostMapping(headers=TEAM,value={RUN+"/lease",RUN+"/lease/renew",RUN+"/inputs",RUN+"/failure",
+            RUN+"/team/context",RUN+"/team/admission",RUN+"/team/consume",RUN+"/team/receipt",RUN+"/result-commits/{manifestId}"},
+            consumes=MediaType.APPLICATION_JSON_VALUE,produces=MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<cn.jia.core.entity.JsonResult<Object>> teamExecution(@PathVariable String executionId,@PathVariable String runId,
+            @PathVariable(required=false) String manifestId,HttpServletRequest request,Authentication auth) throws IOException {
+        String uri=request.getRequestURI();
+        String action=manifestId==null?uri.substring(uri.lastIndexOf('/')+1):"commit";
+        var proof=teamProof(request,auth,!"receipt".equals(action));
+        return cn.jia.core.config.ApiJsonResponses.success(ok(team.post(proof,executionId,runId,action,manifestId,teamBody(request,manifestId!=null))));
+    }
+    @PostMapping(headers=TEAM,value=RUN+"/inputs/{inputRef}/content",consumes=MediaType.APPLICATION_JSON_VALUE)
+    public void teamContent(@PathVariable String executionId,@PathVariable String runId,@PathVariable String inputRef,
+            HttpServletRequest request,Authentication auth,jakarta.servlet.http.HttpServletResponse response) throws IOException {
+        var proof=teamProof(request,auth,false);
+        byte[] content=team.content(proof,executionId,runId,inputRef,teamBody(request,false));
+        response.setHeader(HttpHeaders.CACHE_CONTROL,CACHE_CONTROL);
+        response.setHeader("X-Content-Type-Options","nosniff");
+        response.setContentType(MediaType.APPLICATION_OCTET_STREAM_VALUE);
+        response.setContentLength(content.length);
+        response.getOutputStream().write(content);
+    }
+    @PostMapping(headers=TEAM,value=RUN+"/outputs/{outputId}/content",consumes=MediaType.MULTIPART_FORM_DATA_VALUE,
+            produces=MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<cn.jia.core.entity.JsonResult<Map<String,String>>> teamUpload(@PathVariable String executionId,
+            @PathVariable String runId,@PathVariable String outputId,org.springframework.web.multipart.MultipartHttpServletRequest request,
+            Authentication auth) throws IOException {
+        var proof=teamProof(request,auth,true);
+        if (!request.getParameterMap().keySet().equals(Set.of("version","token","sha256","byteLength"))
+                || request.getParameterMap().values().stream().anyMatch(v->v.length!=1)
+                || !request.getFileMap().keySet().equals(Set.of("file")) || request.getFiles("file").size()!=1) throw new BadRequest();
+        var file=request.getFile("file");
+        if (file==null || file.isEmpty() || file.getSize()>32768 || !Long.toString(file.getSize()).equals(request.getParameter("byteLength")))
+            throw new BadRequest();
+        Map<String,Object> fence=Map.of("version",request.getParameter("version"),"token",request.getParameter("token"));
+        return cn.jia.core.config.ApiJsonResponses.success(created(team.upload(proof,executionId,runId,outputId,fence,
+                file.getOriginalFilename(),file.getContentType(),file.getBytes(),request.getParameter("sha256"))));
+    }
+    @ExceptionHandler(TeamFailure.class)
+    public ResponseEntity<cn.jia.core.entity.JsonResult<Void>> teamError(TeamFailure failure) {
+        return error(HttpStatus.valueOf(failure.status()),failure.status()==409?"STALE_EXECUTION":failure.code());
+    }
+
+    @GetMapping(headers="!Team-Protocol",value="/commands",produces=MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<cn.jia.core.entity.JsonResult<ConversationQueue>> commands(HttpServletRequest request,Authentication authentication) {
         noQuery(request);
         var queue=new ConversationQueue(executions.runtimeConversationCommandViews(scope(authentication),16).stream()
@@ -60,7 +139,7 @@ public final class PersonalWorkspaceConversationRuntimeController {
         return cn.jia.core.config.ApiJsonResponses.success(ok(runtimeAuthentication.withNativeFence(authentication,()->queue)));
     }
 
-    @PostMapping(value="/{executionId}/runs/{runId}/lease",consumes=MediaType.APPLICATION_JSON_VALUE,
+    @PostMapping(headers="!Team-Protocol",value="/{executionId}/runs/{runId}/lease",consumes=MediaType.APPLICATION_JSON_VALUE,
             produces=MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<cn.jia.core.entity.JsonResult<LeaseResponse>> claim(@PathVariable String executionId,
             @PathVariable String runId,@RequestBody JsonRequest<ClaimRequest> protocolRequest,HttpServletRequest request,
@@ -72,7 +151,7 @@ public final class PersonalWorkspaceConversationRuntimeController {
                 executions.claimConversationStart(scope(authentication),executionId,runId,claim.commandId(),claim.messageId()))), LeaseResponse::from);
     }
 
-    @PostMapping(value="/{executionId}/runs/{runId}/lease/renew",consumes=MediaType.APPLICATION_JSON_VALUE,
+    @PostMapping(headers="!Team-Protocol",value="/{executionId}/runs/{runId}/lease/renew",consumes=MediaType.APPLICATION_JSON_VALUE,
             produces=MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<cn.jia.core.entity.JsonResult<LeaseResponse>> renew(@PathVariable String executionId,
             @PathVariable String runId,@RequestBody JsonRequest<FenceRequest> protocolRequest,HttpServletRequest servletRequest,
@@ -83,7 +162,7 @@ public final class PersonalWorkspaceConversationRuntimeController {
                 executions.renewConversationLease(scope(authentication),executionId,runId,fence(request)))), LeaseResponse::from);
     }
 
-    @PostMapping(value="/{executionId}/runs/{runId}/inputs",consumes=MediaType.APPLICATION_JSON_VALUE,
+    @PostMapping(headers="!Team-Protocol",value="/{executionId}/runs/{runId}/inputs",consumes=MediaType.APPLICATION_JSON_VALUE,
             produces=MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<cn.jia.core.entity.JsonResult<InputsResponse>> inputs(
             @PathVariable String executionId,@PathVariable String runId,@RequestBody JsonRequest<FenceRequest> protocolRequest,
@@ -94,7 +173,7 @@ public final class PersonalWorkspaceConversationRuntimeController {
         return cn.jia.core.config.ApiJsonResponses.success(ok(runtimeAuthentication.withNativeFence(authentication,()->inputs)), InputsResponse::from);
     }
 
-    @PostMapping(value="/{executionId}/runs/{runId}/inputs/{inputRef}/content",
+    @PostMapping(headers="!Team-Protocol",value="/{executionId}/runs/{runId}/inputs/{inputRef}/content",
             consumes=MediaType.APPLICATION_JSON_VALUE)
     public void inputContent(@PathVariable String executionId,@PathVariable String runId,
             @PathVariable String inputRef,@RequestBody cn.jia.core.entity.JsonRequest<FenceRequest> protocolRequest,
@@ -112,7 +191,7 @@ public final class PersonalWorkspaceConversationRuntimeController {
         }
     }
 
-    @PostMapping(value="/{executionId}/runs/{runId}/outputs/{outputId}/content",
+    @PostMapping(headers="!Team-Protocol",value="/{executionId}/runs/{runId}/outputs/{outputId}/content",
             consumes=MediaType.MULTIPART_FORM_DATA_VALUE,produces=MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<cn.jia.core.entity.JsonResult<NativeOutputWire.StagedOutputResponse>> stage(@PathVariable String executionId,
             @PathVariable String runId,@PathVariable String outputId,@RequestParam("file") MultipartFile file,
@@ -171,37 +250,37 @@ public final class PersonalWorkspaceConversationRuntimeController {
             return STRICT_JSON.treeToValue(projected,type);
         }catch(RuntimeException invalid){throw new BadRequest();}
     }
-    @PostMapping(value="/{executionId}/runs/{runId}/activity",consumes=MediaType.APPLICATION_JSON_VALUE,produces=MediaType.APPLICATION_JSON_VALUE)
+    @PostMapping(headers="!Team-Protocol",value="/{executionId}/runs/{runId}/activity",consumes=MediaType.APPLICATION_JSON_VALUE,produces=MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<cn.jia.core.entity.JsonResult<Boolean>> activity(@PathVariable String executionId,@PathVariable String runId,@cn.jia.core.annotation.ApiJsonData @RequestBody String raw,HttpServletRequest request,Authentication authentication){
         noQuery(request);var a=skillBody(raw,Set.of("snapshotSha256","fence","sequence","waiting"),cn.jia.agent.service.SkillExecutionService.Activity.class);
         return cn.jia.core.config.ApiJsonResponses.success(ok(skillCall(()->runtimeAuthentication.withNativeFence(authentication,()->skills().observeActivity(scope(authentication),executionId,runId,a)))));
     }
-    @PostMapping(value="/{executionId}/runs/{runId}/effects/{effectId}/start",consumes=MediaType.APPLICATION_JSON_VALUE,produces=MediaType.APPLICATION_JSON_VALUE)
+    @PostMapping(headers="!Team-Protocol",value="/{executionId}/runs/{runId}/effects/{effectId}/start",consumes=MediaType.APPLICATION_JSON_VALUE,produces=MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<cn.jia.core.entity.JsonResult<EffectReceiptResponse>> skillEffectStart(
             @PathVariable String executionId,@PathVariable String runId,@PathVariable String effectId,@cn.jia.core.annotation.ApiJsonData @RequestBody String raw,HttpServletRequest request,Authentication authentication) {
         noQuery(request);var command=skillBody(raw,Set.of("executionId","snapshotSha256","fence","effectSha256","providerBindingRevision"),cn.jia.agent.service.SkillExecutionService.EffectStart.class);
         return cn.jia.core.config.ApiJsonResponses.success(ok(skillCall(()->runtimeAuthentication.withNativeFence(authentication,()->skills().startEffect(scope(authentication),executionId,runId,effectId,command)))), EffectReceiptResponse::from);
     }
-    @PostMapping(value="/{executionId}/runs/{runId}/effects/{effectId}/result",consumes=MediaType.APPLICATION_JSON_VALUE,produces=MediaType.APPLICATION_JSON_VALUE)
+    @PostMapping(headers="!Team-Protocol",value="/{executionId}/runs/{runId}/effects/{effectId}/result",consumes=MediaType.APPLICATION_JSON_VALUE,produces=MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<cn.jia.core.entity.JsonResult<EffectReceiptResponse>> skillEffectResult(
             @PathVariable String executionId,@PathVariable String runId,@PathVariable String effectId,@cn.jia.core.annotation.ApiJsonData @RequestBody String raw,HttpServletRequest request,Authentication authentication) {
         noQuery(request);var command=skillBody(raw,Set.of("executionId","snapshotSha256","fence","effectSha256","providerBindingRevision","status","providerRequestId","resultSha256"),cn.jia.agent.service.SkillExecutionService.EffectResult.class);
         return cn.jia.core.config.ApiJsonResponses.success(ok(skillCall(()->runtimeAuthentication.withNativeFence(authentication,()->skills().recordEffect(scope(authentication),executionId,runId,effectId,command)))), EffectReceiptResponse::from);
     }
-    @PostMapping(value="/{executionId}/runs/{runId}/resume",consumes=MediaType.APPLICATION_JSON_VALUE,produces=MediaType.APPLICATION_JSON_VALUE)
+    @PostMapping(headers="!Team-Protocol",value="/{executionId}/runs/{runId}/resume",consumes=MediaType.APPLICATION_JSON_VALUE,produces=MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<cn.jia.core.entity.JsonResult<ResumeResponse>> skillResume(
             @PathVariable String executionId,@PathVariable String runId,@cn.jia.core.annotation.ApiJsonData @RequestBody String raw,HttpServletRequest request,Authentication authentication) {
         noQuery(request);var command=skillBody(raw,Set.of("executionId","snapshotSha256"),cn.jia.agent.service.SkillExecutionService.Resume.class);
         return cn.jia.core.config.ApiJsonResponses.success(ok(skillCall(()->runtimeAuthentication.withNativeFence(authentication,()->skills().resume(scope(authentication),executionId,runId,command)))), ResumeResponse::from);
     }
-    @PostMapping(value="/{executionId}/runs/{runId}/result-commits/{manifestId}",consumes=MediaType.APPLICATION_JSON_VALUE,produces=MediaType.APPLICATION_JSON_VALUE)
+    @PostMapping(headers="!Team-Protocol",value="/{executionId}/runs/{runId}/result-commits/{manifestId}",consumes=MediaType.APPLICATION_JSON_VALUE,produces=MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<cn.jia.core.entity.JsonResult<ResultReceiptResponse>> skillResultCommit(
             @PathVariable String executionId,@PathVariable String runId,@PathVariable String manifestId,@cn.jia.core.annotation.ApiJsonData @RequestBody String raw,HttpServletRequest request,Authentication authentication) {
         noQuery(request);var command=skillBody(raw,Set.of("fence","snapshotSha256","data","artifacts","inputReceipts","effectDependencies"),cn.jia.agent.service.SkillExecutionService.ResultCommit.class);
         return cn.jia.core.config.ApiJsonResponses.success(ok(skillCall(()->skills().commitResult(scope(authentication),executionId,runId,manifestId,command))), ResultReceiptResponse::from);
     }
 
-    @PostMapping(value="/{executionId}/runs/{runId}/failure",consumes=MediaType.APPLICATION_JSON_VALUE,
+    @PostMapping(headers="!Team-Protocol",value="/{executionId}/runs/{runId}/failure",consumes=MediaType.APPLICATION_JSON_VALUE,
             produces=MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<cn.jia.core.entity.JsonResult<PersonalWorkspaceExecutionService.RuntimeFailure>> failure(@PathVariable String executionId,
             @PathVariable String runId,@RequestBody JsonRequest<FailRequest> protocolRequest,HttpServletRequest request,

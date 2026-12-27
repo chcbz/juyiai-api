@@ -1,0 +1,114 @@
+package cn.jia.agent.service.impl.team.nativeexec;
+
+import cn.jia.agent.config.TeamPlanSchemaInitializer;
+import cn.jia.agent.dao.*;
+import cn.jia.agent.dao.impl.team.TeamStore;
+import cn.jia.agent.entity.*;
+import cn.jia.agent.security.*;
+import cn.jia.agent.service.*;
+import cn.jia.agent.service.impl.team.core.*;
+import cn.jia.agent.service.impl.team.dispatch.*;
+import cn.jia.agent.skill.SkillManagementMySqlFixture;
+import cn.jia.agent.team.*;
+import cn.jia.agent.team.TeamState.*;
+import cn.jia.economy.task.TeamBilling;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.transaction.support.TransactionTemplate;
+import java.util.*;
+import java.util.function.*;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static cn.jia.agent.service.impl.team.nativeexec.NativeWire.*;
+import static cn.jia.agent.service.impl.team.core.TeamJson.*;
+
+class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
+    @Test void realInboxSingleConsumptionAndSeal() throws Exception {
+        admin.execute("CREATE DATABASE native_test"); var ds=source("native_test"); var db=new JdbcTemplate(ds);
+        new TeamPlanSchemaInitializer(db).afterPropertiesSet();
+        var tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
+        var auth=mock(AgentRuntimeAuthenticationService.class); var authority=mock(TeamAuthority.class);
+        var work=mock(AgentTaskWorkItemDao.class); var members=mock(AgentTaskMemberDao.class);
+        var teams=mock(TeamStore.class); var usage=mock(TeamBilling.Usage.class);
+        var workspace=mock(PersonalWorkspaceDao.class); var storage=mock(PersonalWorkspaceStorage.class);
+        var executions=mock(PersonalWorkspaceExecutionDao.class); var runtimes=mock(AgentRuntimeDao.class);
+        var beans=new DefaultListableBeanFactory(); beans.registerSingleton("usage",usage);
+        beans.registerSingleton("projection",(TeamExchange.Projection)(c,n)->List.of());
+        var env=new MockEnvironment().withProperty("cyf.team.native-isolated-enabled","true").withProperty("cyf.team.dispatch-enabled","true")
+                .withProperty("cyf.team.native-max-cost-micros","1000");
+        var service=new TeamNativeService(db,authority,teams,work,members,mock(AgentTaskMetaDao.class),runtimes,auth,workspace,storage,executions,
+                beans.getBeanProvider(TeamBilling.Usage.class),beans.getBeanProvider(TeamExchange.Projection.class),
+                beans.getBeanProvider(NativeConversationWorkDiscovery.class),env);
+        var s=new TeamScope("tenant","client","buyer","task"); var actor=new Executor("tenant","client","vendor","actor",9L);
+        String route=TeamNativeService.routeDigest("installation","host");
+        var target=new Target("base",actor,1,PROTOCOL,route,"name",false);
+        var proof=new AgentRuntimeAuthenticationService.Proof(new AgentRuntimeAuthentication.Scope("tenant","client","vendor","actor","boot"),
+                "installation","host",2,"not-a-secret",5,1);
+        byte[] bytes="14:00".getBytes(UTF_8); var source=new TeamPlan.Source("base","file","1",hash(bytes),bytes.length);
+        var plan=new TeamPlan("plan-1","notice:1",1,List.of(),List.of(source),List.of(new TeamPlan.Node("base","base","WORK",List.of("base"),List.of(),List.of("card"))));
+        var frozen=new Frozen("plan","digest",plan,"MANUAL","policy","payer",1,1,"req","cat","binding","authority",Map.of(),List.of(target),List.of(),null,"");
+        var run=new Run("plan",1,1,"grant",1,1,1,false,true,false,0,1,"reserve",1,"allocation","HELD","",0);
+        var current=new Current(s,run,frozen,List.of(new NodeRef("base","work","",0)));
+        var root=new AgentTaskMetaEntity().setRewardStatus("running");
+        when(authority.locked(eq(s),any())).thenAnswer(i->tx.execute(status->i.<BiFunction<AgentTaskMetaEntity,Current,Object>>getArgument(1).apply(root,current)));
+        when(authority.requireTarget(eq(s),eq("plan"),eq(1L),eq("base"),eq("work"),eq(actor),anyBoolean())).thenReturn(target);
+        when(teams.capability(eq(actor),eq("notice:1"),eq("base"),anyLong(),anyBoolean())).thenReturn(new TeamStore.Capability(PROTOCOL,route,false,1,1));
+        when(auth.withFence(eq(proof),eq(false),any())).thenAnswer(i->i.<Supplier<Object>>getArgument(2).get());
+        when(auth.currentRegisteredProof("tenant","client","actor")).thenReturn(proof);
+        when(runtimes.findInScope("tenant","client","actor")).thenReturn(new AgentRuntimeEntity().setAgentId("actor").setOwnerJiacn("vendor").setBindingId(9L));
+        when(usage.available(s.billing(),false,1000L)).thenReturn(true); when(usage.consume(s.billing(),"execution")).thenReturn(true);
+        when(workspace.findVersion("tenant","client","buyer","file",1)).thenReturn(new PersonalWorkspaceVersionEntity().setStorageUri("private")
+                .setContentMimeType("text/plain").setContentHash(hash(bytes)).setByteLength((long)bytes.length));
+        when(storage.read(any(),eq("private"),eq(hash(bytes)),eq((long)bytes.length),eq("text/plain")))
+                .thenReturn(new PersonalWorkspaceStorage.StoredContent(bytes,hash(bytes),bytes.length,"text/plain"));
+        long until=System.currentTimeMillis()+60000;
+        var w=new AgentTaskWorkItemEntity().setStatus("claimed").setAttemptCount(1).setVersion(3L).setLeaseToken("tl_private").setLeaseUntil(until).setAssigneeAgentId("actor");
+        when(work.findByTaskAndWorkItemId("tenant","client","buyer","task","work")).thenReturn(w);
+        when(members.findByTaskAndAgentForUpdate("tenant","client","buyer","task","actor")).thenReturn(new AgentTaskMemberEntity().setMemberStatus("working"));
+        when(work.updateActiveLeaseByVersion(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyLong(),anyLong(),anyLong(),any()))
+                .thenAnswer(i->{ var d=i.<AgentTaskWorkItemDTO>getArgument(11); w.setLeaseUntil(d.getLeaseUntil()).setStatus(d.getStatus()).setVersion(w.getVersion()+1); return 1; });
+        tx.executeWithoutResult(st->service.enqueue(current,new DispatchPorts.Claim("base","work",1,"execution","run",until)));
+        assertTrue(new NativeAttempts(db).inbox("tenant","client","actor","buyer").isEmpty());
+        var cmd=service.commands(proof).getFirst();
+        BiFunction<String,Map<String,Object>,Map<String,Object>> call=(a,m)->map(service.post(proof,"execution","run",a,"",m));
+        var lease=call.apply("lease",Map.of("commandId",cmd.get("commandId"),"messageId",cmd.get("messageId")));
+        Map<String,Object> fence=Map.of("version",lease.get("version"),"token",lease.get("token"));
+        assertTrue(service.commands(proof).isEmpty()); call.apply("renew",fence);
+        var ctx=call.apply("context",fence); var binding=Map.of("bindingDigest",ctx.get("bindingDigest"),"nativeEpoch",ctx.get("nativeEpoch"),"workEpoch",ctx.get("workEpoch"));
+        var admission=new HashMap<>(binding); admission.put("fence",fence); admission.put("inputDigest",ctx.get("inputDigest")); admission.put("mountedRefs",ctx.get("inputManifest"));
+        assertThrows(TeamFailure.class,()->call.apply("admission",admission));
+        assertArrayEquals(bytes,service.content(proof,"execution","run","base",fence));
+        var permit=call.apply("admission",admission); var consume=new HashMap<>(binding); consume.put("fence",fence); consume.put("admissionId",permit.get("admissionId"));
+        assertEquals("STARTED",call.apply("consume",consume).get("disposition"));
+        assertThrows(TeamFailure.class,()->call.apply("consume",consume)); verify(usage).consume(s.billing(),"execution");
+        verify(executions).appendMember(any(),isNull());
+        assertEquals("STARTED",call.apply("receipt",binding).get("disposition"));
+        var b=new NativeAttempts.Binding(); b.digest=(String)ctx.get("bindingDigest"); b.admission=(String)permit.get("admissionId");
+        var artifacts=new ArrayList<Map<String,String>>();
+        BiConsumer<String,String> upload=(name,text)->{
+            byte[] file=text.getBytes(UTF_8); String id=outputId(b,name);
+            service.upload(proof,"execution","run",id,fence,name,"application/json",file,hash(file));
+            artifacts.add(Map.of("outputId",id,"sha256",hash(file),"byteLength",""+file.length));
+        };
+        upload.accept("card.json",canonical(List.of(Map.of("fieldId","time","refId","base","kind","BASE","startByte",0,"endByte",5,"value","14:00"))));
+        var output=new HashMap<>(artifacts.getFirst()); output.put("port","card");
+        upload.accept(EVIDENCE,canonical(Map.of("outputs",List.of(output),"bindingDigest",b.digest,"inputDigest",ctx.get("inputDigest"),
+                "decisionDigest",ctx.get("decisionDigest"),"admissionId",b.admission,"usedRefs",ctx.get("inputManifest"),
+                "fieldMap",List.of(Map.of("fieldId","time","sourceRefIds",List.of("base"),"reason","base","decision","KEEP")))));
+        var receipts=List.of(Map.of("inputRef","base","carrier","local-file","delivery","DELIVERED","sha256",hash(bytes)));
+        var commit=new HashMap<String,Object>(); commit.put("fence",fence); commit.put("data",null); commit.put("snapshotSha256",ctx.get("inputDigest"));
+        commit.put("artifacts",artifacts); commit.put("inputReceipts",receipts); commit.put("effectDependencies",List.of());
+        Object staged=service.post(proof,"execution","run","commit",manifest(artifacts,receipts),commit);
+        assertEquals(staged,call.apply("receipt",binding));
+        tx.executeWithoutResult(st->{
+            assertEquals(map(staged).get("receiptId"),service.sealed(current,"execution").receiptId());
+            service.cancel(current); assertTrue(new NativeAttempts(db).active(s).isEmpty());
+        });
+        verify(usage).reconcile(s.billing(),"execution",0,false);
+        assertThrows(TeamFailure.class,()->call.apply("renew",fence));
+    }
+}
