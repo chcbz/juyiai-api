@@ -54,7 +54,7 @@ class TeamReplacementTest {
         assertFalse(SwapRules.authorized(current(true,2,"MANUAL",List.of(),alt),alt,1));
         assertFalse(SwapRules.authorized(current(true,0,"MANUAL",List.of("story"),alt),alt,1));
         var other=actor("story","d",4);
-        assertEquals(List.of(new SwapRules.Access("story","d","brief","7","READ")),SwapRules.access(c,List.of(other),1));
+        assertEquals(List.of(new SwapRules.Access("story","d","file","7","READ")),SwapRules.access(c,List.of(other),1));
         assertEquals(false,SwapRules.successor(c,List.of(c.frozen().target("copy"),other),true,2,1).rules().get("enabled"));
     }
     @Test void delegatedLeadCannotAutomaticallyInheritDrafts() {

@@ -43,12 +43,28 @@ public class TeamReplacement implements DispatchPorts.Swap {
     @Override public boolean ready(TeamScope s) { return graph!=null && policy.dispatchEnabled(); }
     private record Checkpoint(Current c,AgentTaskMetaEntity root,SwapRows.Failure failure,TeamPolicy.Rules rules,
                               TeamTemplates.Template template,TeamMaterials.Facts facts) {}
+    /** The immutable plan digest commits to the authority digest, not to an unchecked copy of the alternates. */
+    private void validateAuthority(Current c) {
+        var f=c.frozen(); var s=c.scope(); var r=c.run();
+        String source="";
+        if (r.changes()>0) {
+            source=rows.authoritySource(c);
+        } else if ("DELEGATED".equals(f.mode())) {
+            var mandate=store.mandate(s,f.mandateId());
+            if (mandate==null || !"CONSUMED".equals(mandate.status()) || !f.planId().equals(mandate.planId())
+                    || !f.payerUserId().equals(mandate.payer())) throw stale();
+            source=mandate.digest();
+        }
+        if (!f.authorityDigest().equals(TeamPlans.authority(f.payerUserId(),f.catalogueDigest(),f.plan(),
+                f.replacementPolicy(),f.alternates(),source))) throw stale();
+    }
     private Checkpoint inspect(Current c,AgentTaskMetaEntity root) {
         var s=c.scope(); var r=c.run(); var f=c.frozen(); var p=f.plan();
         check(r.initialized() && !r.paused() && "HELD".equals(r.holdState()) && "blocked".equals(root.getRewardStatus())
                 && "FAILED".equals(r.blockedReason()) && authority.pending(s,r.generation()).isEmpty()
                 && authority.delivery(s,r.generation()).isEmpty() && TeamPlan.id(store.initializedThread(s,r.planId(),r.generation())));
         authority.active(c);
+        validateAuthority(c);
         if (!f.quote().allocationDigest().equals(r.allocationDigest())) throw new TeamFailure("ALLOCATION_STALE");
         var rules=policy.newOrder(s);
         check(rules.templates().contains(p.template()) && p.participants().size()<=rules.maxMembers()
@@ -77,9 +93,8 @@ public class TeamReplacement implements DispatchPorts.Swap {
         for (var agent:ids) {
             var old=locked.get(agent);
             if (old!=null) {
-                if (!cp.failure().slots().contains(old.slot())) {
-                    candidates.inFlight(s,p.template(),old); team.put(old.slot(),old);
-                }
+                candidates.inFlight(s,p.template(),old);
+                if (!cp.failure().slots().contains(old.slot())) team.put(old.slot(),old);
             } else {
                 var one=List.of(picks.get(agent));
                 var t=candidates.pool(s,cp.template(),one,0,true).targets(one).getFirst();
@@ -207,6 +222,7 @@ public class TeamReplacement implements DispatchPorts.Swap {
         var audit=Map.of("from",r.planId(),"to",next.planId(),"automatic",automatic,"failed",cp.failure().failed(),"changes",proposal.access(),
                 "operationId",op,"priorAllocation",r.allocationDigest(),"allocation",held.allocationDigest(),"reserve",held.reserveTransactionId());
         store.basis(s,r.generation(),"SWAP_COMMITTED",change,hash,canonical(audit),now);
+        store.basis(s,updated.generation(),"SWAP_AUTHORITY",next.planId(),next.authorityDigest(),canonical(proposal.scopeDigest()),now);
         authority.advance(s,r,updated,"REPLACED",change);
         store.intent(s,updated,"INIT",next.plan().lead().agentId(),now);
         return Map.of("planId",next.planId(),"generation",Long.toString(updated.generation()),"controlVersion",Long.toString(updated.controlVersion()),

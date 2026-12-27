@@ -108,6 +108,21 @@ class TeamReplacementMySqlTest extends SkillManagementMySqlFixture {
         order.verify(grants).supersedeActiveForTask(anyString(),anyString(),anyString(),anyString(),anyLong());
         order.verify(billing).reassign(any(),anyString(),eq(1L),anyString(),anyString(),anyString());
     }
+    @Test void ownerConfirmsOnlyOriginalDigestAndCanLookUpLostResponse() {
+        var m=Map.<String,Object>of("planId",c.run().planId(),"generation","1","controlVersion","2","assignmentRevision","7",
+                "targets",List.of(Map.of("slot","story","agentId","c")));
+        assertThrows(TeamFailure.class,()->service.post(s,"another","SWAP_PREVIEW","preview-000000001",m));
+        var p=service.post(s,"payer","SWAP_PREVIEW","preview-000000001",m);
+        var confirm=new HashMap<>(m); confirm.remove("targets"); confirm.put("changeId",p.get("changeId"));
+        confirm.put("changeDigest","0".repeat(64));
+        assertThrows(TeamFailure.class,()->service.post(s,"payer","SWAP_CONFIRM","confirm-000000001",confirm));
+        verifyNoInteractions(graph,grants);
+        confirm.put("changeDigest",p.get("changeDigest"));
+        var receipt=service.post(s,"payer","SWAP_CONFIRM","confirm-000000001",confirm);
+        assertEquals("2",receipt.get("allocationRevision")); assertEquals("COMMITTED",receipt.get("state"));
+        assertEquals(receipt,service.post(s,"payer","SWAP_CONFIRM","confirm-000000001",confirm));
+        verify(billing,times(1)).reassign(any(),anyString(),eq(1L),anyString(),anyString(),anyString());
+    }
     @Test void previewCannotCommitAfterHistoricalContributionOrUnknownExecution() {
         var m=Map.<String,Object>of("planId",c.run().planId(),"generation","1","controlVersion","2","assignmentRevision","7",
                 "targets",List.of(Map.of("slot","story","agentId","c")));

@@ -48,12 +48,12 @@ final class SwapRules {
             if (authorized(c,t,now)) continue;
             for (var n:plan.nodes()) if (n.slot().equals(t.slot())) {
                 for (var src:plan.sources()) if (n.sources().contains(src.slot()))
-                    result.add(new Access(t.slot(),t.executor().agentId(),src.slot(),src.version(),"READ"));
+                    result.add(new Access(t.slot(),t.executor().agentId(),src.fileId(),src.version(),"READ"));
                 for (var e:n.upstream()) {
                     var ref=c.ref(e.nodeId());
                     // Existing artifacts use the exact adoption version; future handoffs are plan edges, not file handles.
                     result.add(new Access(t.slot(),t.executor().agentId(),e.nodeId()+":"+e.port(),
-                            ref.adoptedVersion().isEmpty()?Long.toString(Math.incrementExact(c.run().generation())):ref.adoptedVersion(),"RECEIVE"));
+                            ref.adoptedVersion().isEmpty()?"1":ref.adoptedVersion(),"RECEIVE"));
                 }
             }
         }

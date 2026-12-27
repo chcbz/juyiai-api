@@ -25,6 +25,16 @@ final class SwapRows {
         args.addAll(Arrays.asList(tail));
         return !db.query("SELECT 1 FROM "+sql+" LIMIT 1 FOR UPDATE",(r,i)->1,args.toArray()).isEmpty();
     }
+    String authoritySource(Current c) {
+        var s=c.scope();
+        // A failed-work recovery can advance generation without changing this assignment.
+        var sources=db.query("SELECT basis_json FROM agent_team_basis WHERE "+S
+                        +" AND kind='SWAP_AUTHORITY' AND ref_id=? AND generation<=? AND digest=? FOR SHARE",
+                (r,i)->r.getString(1),s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),
+                c.run().planId(),c.run().generation(),c.frozen().authorityDigest());
+        if (sources.size()!=1) throw stale();
+        return cn.jia.agent.service.impl.team.core.TeamJson.read(sources.getFirst(),String.class);
+    }
     record Failure(List<String> failed,List<String> slots,Set<String> changed,boolean contribution) {}
     Failure inspect(Current c) {
         if (!TransactionSynchronizationManager.isActualTransactionActive()
