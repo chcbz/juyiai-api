@@ -260,6 +260,7 @@ public class TaskBillingServiceImpl implements TaskBillingService {
         EconomyTaskQuoteEntity quote = mapper.findQuote(task.scope().tenantId(), task.scope().clientId(),
                 task.ownerJiacn(), task.taskId(), quoteId);
         if (quote == null) throw new TaskBillingException(QUOTE_NOT_FOUND);
+        if (quote.getQuoteId().startsWith("tq_team_")) throw new TaskBillingException(CHARGE_CONFLICT);
         requireSnapshot(quote);
         // The task owner is a business identity, not the wallet principal. Check the immutable
         // payer before any write (and before returning an existing reservation).
@@ -396,7 +397,11 @@ public class TaskBillingServiceImpl implements TaskBillingService {
     }
 
     private EconomyTaskChargeEntity lock(Task task) {
-        return mapper.lockCharge(task.scope().tenantId(), task.scope().clientId(), task.ownerJiacn(), task.taskId());
+        var charge = mapper.lockCharge(task.scope().tenantId(), task.scope().clientId(), task.ownerJiacn(), task.taskId());
+        // Same unique task charge as TeamBilling. Never settle a split hold as an ordinary TASK_FEE.
+        if (charge != null && charge.getQuoteId() != null && charge.getQuoteId().startsWith("tq_team_"))
+            throw new TaskBillingException(CHARGE_CONFLICT);
+        return charge;
     }
 
     private static EconomyAccountKey payer(EconomyTaskChargeEntity row) {
