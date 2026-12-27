@@ -1,6 +1,7 @@
 package cn.jia.agent.dao.impl.team;
 
 import cn.jia.agent.team.TeamScope;
+import cn.jia.agent.team.TeamWakeups.*;
 import cn.jia.agent.team.TeamState.*;
 import jakarta.inject.Named;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -99,13 +100,43 @@ public class TeamStore {
                 id==null?args(s):args(s,id));
     }
     public void authorize(TeamScope s,Mandate m) {
-        change("INSERT INTO agent_team_mandate ("+KEYS+"mandate_id,mandate_version,mandate_status,payer_id,scope_digest,request_json,expires_at,plan_id,operation_id) VALUES (?,?,?,?,?,1,'ACTIVE',?,?,?,?,'','')",
-                args(s,m.id(),m.payer(),m.digest(),m.request(),m.expiresAt()));
+        change("INSERT INTO agent_team_mandate ("+KEYS+"mandate_id,mandate_version,mandate_status,payer_id,scope_digest,request_json,expires_at,plan_id,operation_id,recruit_at) VALUES (?,?,?,?,?,1,'ACTIVE',?,?,?,?,'','',?)",
+                args(s,m.id(),m.payer(),m.digest(),m.request(),m.expiresAt(),System.currentTimeMillis()));
     }
     public void finish(TeamScope s,Mandate m,String status,String planId,String opId) {
         change("UPDATE agent_team_mandate SET mandate_status=?,mandate_version=mandate_version+1,plan_id=?,operation_id=? WHERE "+S
                         +" AND mandate_id=? AND mandate_version=? AND mandate_status='ACTIVE'",
                 status,planId,opId,s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),m.id(),m.version());
+    }
+    /** Read-only scan: the task root, not these rows, is the first lock at consumption. */
+    public List<Due> due(String tenant,String client,Kind kind,int limit,long now) {
+        String sql=switch(kind) {
+            case RECRUIT -> "SELECT owner_jiacn,task_id,mandate_id,mandate_version,recruit_at FROM agent_team_mandate "
+                    +"WHERE tenant_id=? AND client_id=? AND mandate_status='ACTIVE' AND recruit_at<=? "
+                    +"ORDER BY recruit_at,owner_jiacn,task_id LIMIT ?";
+            case INIT -> "SELECT i.owner_jiacn,i.task_id,i.plan_id,i.generation,i.next_wake_at FROM agent_team_intent i "
+                    +"JOIN agent_team_run r USING (tenant_id,client_id,owner_jiacn,task_id,plan_id,generation) "
+                    +"WHERE i.tenant_id=? AND i.client_id=? AND i.kind='INIT' AND i.completed_at IS NULL AND i.next_wake_at<=? "
+                    +"AND r.initialized=0 AND r.hold_state='HELD' AND r.blocked_reason<>'GRANT_REVOKED' "
+                    +"ORDER BY i.next_wake_at,i.owner_jiacn,i.task_id LIMIT ?";
+        };
+        return db.query(sql,(r,i)->new Due(kind,new TeamScope(tenant,client,r.getString(1),r.getString(2)),
+                r.getString(3),r.getLong(4),r.getLong(5)),tenant,client,now,limit);
+    }
+    public boolean pending(Due d) {
+        String sql=switch(d.kind()) {
+            case RECRUIT -> "SELECT recruit_at FROM agent_team_mandate WHERE "+S+" AND mandate_id=? AND mandate_version=? AND mandate_status='ACTIVE' FOR UPDATE";
+            case INIT -> "SELECT next_wake_at FROM agent_team_intent WHERE "+S+" AND plan_id=? AND generation=? AND kind='INIT' AND completed_at IS NULL FOR UPDATE";
+        };
+        return Objects.equals(d.at(),one(sql,(r,i)->r.getLong(1),args(d.scope(),d.ref(),d.version())));
+    }
+    public void defer(Due d,long next) {
+        String sql=switch(d.kind()) {
+            case RECRUIT -> "UPDATE agent_team_mandate SET recruit_at=? WHERE "+S+" AND mandate_id=? AND mandate_version=? AND mandate_status='ACTIVE' AND recruit_at=?";
+            case INIT -> "UPDATE agent_team_intent SET next_wake_at=? WHERE "+S+" AND plan_id=? AND generation=? AND kind='INIT' AND completed_at IS NULL AND next_wake_at=?";
+        };
+        var s=d.scope();
+        change(sql,next,s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),d.ref(),d.version(),d.at());
     }
     public record Capability(String revision,String routeDigest,boolean recruiter,int quality,int queue) {}
     public Capability capability(Executor e,String template,String slot,long now,boolean lock) {

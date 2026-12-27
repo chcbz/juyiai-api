@@ -19,6 +19,9 @@ public final class TeamPorts {
     }
     public interface Chat extends Provider {
         @Override default Part part() { return Part.CHAT; }
+        /** Create/rebind the one owner thread in this transaction, no invocation or broadcast.
+         * Return its persisted ID. The caller invokes Initialization.initialized, not this method. */
+        String bind(TeamScope scope,String planId,long generation,String grantId,TeamState.Executor lead);
         String answer(TeamState.Current current, String questionId, String basisDigest, Map<String,String> choices);
     }
     /** Called by Chat/dispatch after durable thread binding. No plan content or execution permission. */

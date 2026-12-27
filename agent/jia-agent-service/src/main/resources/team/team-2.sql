@@ -99,12 +99,13 @@ CREATE TABLE IF NOT EXISTS agent_team_mandate (
  payer_id VARCHAR(100) NOT NULL,
  scope_digest CHAR(64) NOT NULL,
  request_json MEDIUMTEXT NOT NULL,
+ recruit_at BIGINT NOT NULL,
  expires_at BIGINT NOT NULL,
  plan_id VARCHAR(100) NOT NULL,
  operation_id VARCHAR(100) NOT NULL,
  PRIMARY KEY (tenant_id,client_id,owner_jiacn,task_id,mandate_id),
  UNIQUE KEY uk_active (tenant_id,client_id,owner_jiacn,active_guard),
- KEY ix_active (tenant_id,client_id,mandate_status,expires_at,owner_jiacn,task_id)
+ KEY ix_active (tenant_id,client_id,mandate_status,recruit_at,owner_jiacn,task_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 CREATE TABLE IF NOT EXISTS agent_team_intent (

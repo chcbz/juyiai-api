@@ -104,7 +104,9 @@ public class TeamAuthority implements TeamAccess {
                 return null;
             }
             active(c);
-            candidates.inFlight(s,c.frozen().plan().template(),c.frozen().target(c.frozen().plan().lead().slot()));
+            var lead=c.frozen().target(c.frozen().plan().lead().slot());
+            if (!canonical(lead).equals(store.target(s,planId,lead))) throw stale();
+            candidates.inFlight(s,c.frozen().plan().template(),lead);
             long now=System.currentTimeMillis();
             store.initialize(s,planId,generation,threadId,now);
             advance(s,r,r.controls(r.paused(),true,r.replacementEnabled(),"",now),"READY",threadId);

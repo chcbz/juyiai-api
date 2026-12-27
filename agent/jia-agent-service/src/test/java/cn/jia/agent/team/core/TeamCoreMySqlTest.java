@@ -33,6 +33,9 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
     private TeamMandates mandates;
     private TeamStore store;
     private TeamAuthority access;
+    private TeamRecovery recovery;
+    private final AtomicReference<AgentTaskExecutionGrantEntity> parent=new AtomicReference<>();
+    private final AtomicBoolean detached=new AtomicBoolean();
     private final AtomicLong policyRevision=new AtomicLong(3);
     private final AtomicBoolean interrupt=new AtomicBoolean();
     private final List<String> locks=Collections.synchronizedList(new ArrayList<>());
@@ -75,9 +78,23 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
             return ids.stream().map(id->new AgentExternalServicePolicyService.QuoteTarget(id,"owner-"+id,binding(id),policyRevision.get())).toList();
         });
         var ready=mock(TaskDeliberationRuntimeLookup.class); when(ready.ready(any())).thenReturn(true);
-        var candidates=new TeamCandidates(external,guards,mock(AgentIdentityService.class),mock(AgentHostingWorkAdmission.class),ready,mock(AgentRuntimeDao.class),store);
+        var identities=mock(AgentIdentityService.class);
+        when(identities.lockActiveCanonicalAgentIdsInScope(eq("0"),eq("client"),anyString(),anyList()))
+                .thenAnswer(call->detached.get()?List.of():call.getArgument(3));
+        when(identities.requireActiveIdentityForBinding(eq("0"),eq("client"),anyString(),anyLong(),anyString())).thenAnswer(call->{
+            String agent=call.getArgument(4);
+            var identity=new AgentIdentityRegistryEntity().setOwnerJiacn("owner-"+agent).setCanonicalAgentId(agent)
+                    .setBindingId(binding(agent)).setLifecycleStatus("ACTIVE");
+            identity.setTenantId("0"); identity.setClientId("client"); return identity;
+        });
+        var candidates=new TeamCandidates(external,guards,identities,mock(AgentHostingWorkAdmission.class),ready,mock(AgentRuntimeDao.class),store);
         var policy=mock(TeamPolicy.class);
         when(policy.newOrder(S)).thenReturn(new TeamPolicy.Rules("r1","fee1",3,2,50,2,600,List.of(2,3),List.of("campaign:1"),true));
+        var chat=mock(TeamPorts.Chat.class);
+        when(chat.bind(eq(S),anyString(),eq(1L),anyString(),any())).thenAnswer(call->{
+            db.update("INSERT INTO probe VALUES ('thread','one')"); return "owner-thread";
+        });
+        when(policy.provider(TeamPorts.Chat.class)).thenReturn(chat);
         var money=mock(TeamBilling.class); when(policy.billing()).thenReturn(money);
         when(money.quote(eq(S.billing()),eq(PAYER),eq("campaign:1"),anyString(),anyList(),anyLong())).thenAnswer(call->{
             List<TeamBilling.Member> members=call.getArgument(4);
@@ -104,10 +121,11 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         when(workspace.findFile("0","client","buyer","file")).thenReturn(file);
         var materials=new TeamMaterials(catalogue,requirements,workspace,mock(PersonalWorkspaceTaskLinkDao.class));
         var grants=mock(AgentTaskExecutionGrantDao.class);
+        when(grants.findByGrantForUpdate(eq("0"),eq("client"),eq("buyer"),eq("task"),anyString())).thenAnswer(call->parent.get());
         doAnswer(call->{
             AgentTaskExecutionGrantEntity grant=call.getArgument(0);
             assertEquals("[]",grant.getInputScopeJson()); assertEquals("[]",grant.getPermittedOperationsJson());
-            assertEquals("owner-b",grant.getExecutorOwnerJiacn());
+            assertEquals("owner-b",grant.getExecutorOwnerJiacn()); parent.set(grant);
             db.update("INSERT INTO agent_task_execution_grant VALUES ('0','client','buyer','task',?)",grant.getPolicyRevision()); return null;
         }).when(grants).insert(any());
         var work=mock(AgentTaskWorkItemDao.class);
@@ -122,6 +140,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         var signing=new TeamSigning(store,policy,materials,candidates,grants,members,work,mock(AgentLegacyTaskCompatibilityService.class),mock(FundedBountyLegacyGuard.class));
         operations=new TeamOperations(access,store,materials,candidates);
         mandates=new TeamMandates(store,policy,materials,candidates,access,operations,plans,signing);
+        recovery=new TeamRecovery(store,access,mandates,policy);
         tasks=new TeamTasks(access,store,policy,materials,operations,new TeamPreviews(policy,candidates,materials,plans,signing),mandates,work);
     }
     private static long binding(String id) { return id.equals("a")?1:2; }
@@ -183,6 +202,29 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         tasks.post(S,PAYER,"REVOKE","revoke-mandate-001",second,Map.of("mandateVersion","1"));
         assertThrows(TeamFailure.class,()->mandates.recruit(S,second,1));
         assertEquals(0,count("HELD")); assertEquals(0,count("work"));
+    }
+    @Test void recoveryIsPartitionedReplaySafeAndCannotRebindAfterIdentityLoss() {
+        authorize(160);
+        var recruit=TeamWakeups.Kind.RECRUIT; var init=TeamWakeups.Kind.INIT;
+        assertTrue(recovery.due("0","other",recruit,10).isEmpty());
+        var hint=recovery.due("0","client",recruit,10).getFirst();
+        assertEquals(TeamWakeups.Outcome.SIGNED,recovery.process(hint));
+        assertEquals(TeamWakeups.Outcome.SUPERSEDED,recovery.process(hint));
+        assertEquals(1,count("HELD"));
+        var pending=recovery.due("0","client",init,10).getFirst();
+        detached.set(true);
+        assertThrows(TeamFailure.class,()->recovery.process(pending));
+        assertEquals(0,count("thread"));
+        assertTrue(recovery.due("0","client",init,10).isEmpty());
+        db.update("UPDATE agent_team_intent SET next_wake_at=1 WHERE kind='INIT'");
+        detached.set(false); policyRevision.incrementAndGet(); // closing new business does not revoke a signed order
+        var retry=recovery.due("0","client",init,10).getFirst();
+        assertEquals(TeamWakeups.Outcome.INITIALIZED,recovery.process(retry));
+        assertEquals(TeamWakeups.Outcome.SUPERSEDED,recovery.process(retry));
+        assertEquals(1,count("thread"));
+        access.locked(S,(root,c)->{assertTrue(c.run().initialized()); assertEquals(2,c.run().controlVersion()); return true;});
+        parent.get().setState("REVOKED");
+        assertThrows(TeamFailure.class,()->access.locked(S,(root,c)->{access.active(c); return true;}));
     }
     @Test void onlyTheBoundLeadCanProposeAndLateRevokeReturnsTheSignedOperation() {
         String id=(String)authorize(160).get("mandateId");
