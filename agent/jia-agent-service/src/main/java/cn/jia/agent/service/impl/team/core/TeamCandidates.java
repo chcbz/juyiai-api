@@ -1,0 +1,152 @@
+package cn.jia.agent.service.impl.team.core;
+
+import cn.jia.agent.dao.AgentRuntimeDao;
+import cn.jia.agent.dao.impl.team.TeamStore;
+import cn.jia.agent.hosting.HostingRentApplicationException;
+import cn.jia.agent.service.*;
+import cn.jia.agent.service.impl.AgentServiceImpl.AgentBizException;
+import cn.jia.agent.team.*;
+import cn.jia.agent.team.TeamState.*;
+import org.springframework.stereotype.Service;
+import java.util.*;
+import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
+import static cn.jia.agent.service.impl.team.core.TeamRequests.*;
+
+/** Uses the same picker and exact quote authority as single orders. No provider-owner deduplication. */
+@Service
+public class TeamCandidates {
+    private final AgentExternalServicePolicyService policy;
+    private final TaskAssigneeAuthorityService authority;
+    private final AgentIdentityService identities;
+    private final AgentHostingWorkAdmission hosting;
+    private final TaskDeliberationRuntimeLookup runtime;
+    private final AgentRuntimeDao agents;
+    private final TeamStore store;
+    public TeamCandidates(AgentExternalServicePolicyService policy,TaskAssigneeAuthorityService authority,
+            AgentIdentityService identities,AgentHostingWorkAdmission hosting,TaskDeliberationRuntimeLookup runtime,
+            AgentRuntimeDao agents,TeamStore store) {
+        this.policy=policy; this.authority=authority; this.identities=identities; this.hosting=hosting;
+        this.runtime=runtime; this.agents=agents; this.store=store;
+    }
+    public record Pick(String slot,String agentId) implements Comparable<Pick> {
+        @Override public int compareTo(Pick other) {
+            int bySlot=slot.compareTo(other.slot);
+            return bySlot!=0?bySlot:TeamJson.UTF8.compare(agentId,other.agentId);
+        }
+    }
+    public record Ranked(Target target,int quality,int queue) {}
+    public record Pool(Map<Pick,Ranked> rows,boolean truncated) {
+        public List<Target> targets(Collection<Pick> picks) {
+            return picks.stream().sorted().map(p->{
+                var entry=rows.get(p);
+                if (entry==null) throw new TeamFailure("NOT_ELIGIBLE");
+                return entry.target();
+            }).toList();
+        }
+        public List<Map<String,Object>> candidates(TeamScope s) {
+            var ids=new TreeMap<String,Target>(TeamJson.UTF8);
+            rows.values().forEach(r->ids.put(r.target().executor().agentId(),r.target()));
+            return ids.values().stream().map(t->Map.<String,Object>of("agentId",t.executor().agentId(),"name",t.name(),
+                    "ownedByMe",s.ownerJiacn().equals(t.executor().ownerJiacn()),"available",true,"reasonCodes",List.of(),
+                    "slots",rows.keySet().stream().filter(k->k.agentId().equals(t.executor().agentId())).map(Pick::slot).sorted().toList())).toList();
+        }
+    }
+    public static List<Pick> picks(Map<String,Object> request,String key) {
+        return items(request,key).stream().map(r->new Pick(text(r,"slot"),text(r,"agentId"))).sorted().toList();
+    }
+    public static List<Pick> picks(List<Target> targets) {
+        return targets.stream().map(t->new Pick(t.slot(),t.executor().agentId())).sorted().toList();
+    }
+    public Pool pool(TeamScope s,TeamTemplates.Template template,Collection<Pick> required,int discover,boolean lock) {
+        var ids=new TreeSet<String>(TeamJson.UTF8);
+        required.forEach(p->{require(template.slots().contains(p.slot())); ids.add(p.agentId());});
+        boolean truncated=false;
+        if (discover>0) {
+            var page=policy.candidates(s.owner(),s.taskId(),null,Math.min(50,discover));
+            truncated=page.nextAfterAgentId()!=null;
+            page.items().forEach(c->ids.add(c.agentId()));
+        }
+        if (ids.isEmpty()) return new Pool(Map.of(),truncated);
+        try {
+            var locked=new HashMap<String,TaskAssigneeAuthorityService.Target>();
+            if (lock) for (String id:ids) locked.put(id,authority.lockForAssignment(s.tenantId(),s.clientId(),s.ownerJiacn(),id));
+            var exact=policy.quoteTargets(s.owner(),s.taskId(),List.copyOf(ids),lock);
+            var seen=new HashSet<String>();
+            var result=new TreeMap<Pick,Ranked>();
+            for (var q:exact) {
+                if (!ids.contains(q.agent()) || !seen.add(q.agent()) || !TeamPlan.id(q.provider()) || q.binding()<=0
+                        || (s.ownerJiacn().equals(q.provider()) ? q.externalPolicyRevision()!=0 : q.externalPolicyRevision()<=0)) throw stale();
+                var e=new Executor(s.tenantId(),s.clientId(),q.provider(),q.agent(),q.binding());
+                if (lock) {
+                    var target=locked.get(q.agent());
+                    Long revision=target.externalPolicyRevision();
+                    if (!e.equals(new Executor(target.tenantId(),target.clientId(),target.ownerJiacn(),target.agentId(),target.bindingId()))
+                            || (revision==null ? 0L : revision)!=q.externalPolicyRevision()) throw stale();
+                }
+                if (!runtime.ready(new TaskDeliberationRuntimeLookup.Scope(e.tenantId(),e.clientId(),e.ownerJiacn(),e.agentId()))) continue;
+                var profile=agents.findByAgentId(e.agentId());
+                String name=e.agentId();
+                if (profile!=null && e.tenantId().equals(profile.getTenantId()) && e.clientId().equals(profile.getClientId())
+                        && e.ownerJiacn().equals(profile.getOwnerJiacn()) && Objects.equals(profile.getBindingId(),e.bindingId())
+                        && e.agentId().equals(profile.getAgentId()) && TeamPlan.id(profile.getName())) name=profile.getName();
+                for (String slot:template.slots()) {
+                    var cap=store.capability(e,template.id(),slot,System.currentTimeMillis(),lock);
+                    if (cap==null || !TeamPlan.id(cap.revision()) || !cap.routeDigest().matches("[0-9a-f]{64}")
+                            || cap.quality()<0 || cap.queue()<0) continue;
+                    var target=new Target(slot,e,q.externalPolicyRevision(),cap.revision(),cap.routeDigest(),name,cap.recruiter());
+                    result.put(new Pick(slot,e.agentId()),new Ranked(target,cap.quality(),cap.queue()));
+                }
+            }
+            if (!result.keySet().containsAll(required)) throw new TeamFailure(lock?"PLAN_STALE":"NOT_ELIGIBLE");
+            if (lock) for (String id:ids) hosting.requireNewWork(s.tenantId(),s.clientId(),id);
+            return new Pool(result,truncated);
+        } catch (AgentTaskExecutionGrantException | AgentBizException | HostingRentApplicationException rejected) {
+            throw new TeamFailure(lock?"PLAN_STALE":"NOT_ELIGIBLE");
+        }
+    }
+    /** Closing new business is not revocation. Revalidate E and route, never the new-order policy. */
+    public void inFlight(TeamScope s,String template,Target target) {
+        var e=target.executor();
+        if (!e.tenantId().equals(s.tenantId()) || !e.clientId().equals(s.clientId())) throw stale();
+        try {
+            if (!List.of(e.agentId()).equals(identities.lockActiveCanonicalAgentIdsInScope(e.tenantId(),e.clientId(),e.ownerJiacn(),List.of(e.agentId())))) throw stale();
+            var active=identities.requireActiveIdentityForBinding(e.tenantId(),e.clientId(),e.ownerJiacn(),e.bindingId(),e.agentId());
+            if (active==null || !Objects.equals(active.getBindingId(),e.bindingId()) || !e.agentId().equals(active.getCanonicalAgentId())
+                    || !e.ownerJiacn().equals(active.getOwnerJiacn()) || !e.tenantId().equals(active.getTenantId()) || !e.clientId().equals(active.getClientId())) throw stale();
+        } catch (AgentBizException lost) { throw stale(); }
+        var cap=store.capability(e,template,target.slot(),System.currentTimeMillis(),true);
+        if (cap==null || !target.capabilityRevision().equals(cap.revision()) || !target.routeDigest().equals(cap.routeDigest())) throw stale();
+    }
+    public static void distinct(List<Target> targets) {
+        if (targets.stream().map(t->t.executor().agentId()).distinct().count()!=targets.size()
+                || targets.stream().map(t->t.executor().bindingId()).distinct().count()!=targets.size()
+                || targets.stream().map(Target::slot).distinct().count()!=targets.size()) throw new TeamFailure("NOT_ELIGIBLE");
+    }
+    public record Match(List<Target> targets,long quality,long queue) {}
+    /** Pinned slots never fall back. Budget counts visited edges, not only successful complete matches. */
+    public static List<Match> search(Pool pool,List<String> slots,Collection<Pick> allowed,int budget) {
+        var choices=new HashMap<String,List<Ranked>>();
+        for (String slot:slots) {
+            var pin=allowed.stream().filter(p->p.slot().equals(slot)).toList();
+            choices.put(slot,pool.rows().entrySet().stream().filter(e->slot.equals(e.getKey().slot()) && (pin.isEmpty() || pin.contains(e.getKey())))
+                    .map(Map.Entry::getValue).sorted(Comparator.comparingInt(Ranked::quality).reversed().thenComparingInt(Ranked::queue)
+                            .thenComparing(t->t.target().executor().agentId(),TeamJson.UTF8)).toList());
+        }
+        var matches=new ArrayList<Match>();
+        explore(choices,slots,new ArrayList<>(),new int[]{budget},matches);
+        if (matches.isEmpty() && pool.truncated()) throw new TeamFailure("TEAM_LIMIT");
+        return matches.stream().sorted(Comparator.comparingLong(Match::quality).reversed().thenComparingLong(Match::queue)).toList();
+    }
+    private static void explore(Map<String,List<Ranked>> choices,List<String> slots,List<Ranked> path,int[] budget,List<Match> result) {
+        if (path.size()==slots.size()) {
+            result.add(new Match(path.stream().map(Ranked::target).toList(),path.stream().mapToLong(Ranked::quality).sum(),path.stream().mapToLong(Ranked::queue).sum()));
+            return;
+        }
+        for (var r:choices.get(slots.get(path.size()))) {
+            if (--budget[0]<0) throw new TeamFailure("TEAM_LIMIT");
+            var e=r.target().executor();
+            if (path.stream().anyMatch(p->p.target().executor().agentId().equals(e.agentId()) || p.target().executor().bindingId()==e.bindingId())) continue;
+            path.add(r); explore(choices,slots,path,budget,result); path.removeLast();
+        }
+    }
+}

@@ -148,4 +148,11 @@ public class TeamStore {
         change("UPDATE agent_team_intent SET completed_at=?,ref_id=? WHERE "+S+" AND plan_id=? AND generation=? AND kind='INIT' AND completed_at IS NULL",
                 now,thread,s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),planId,generation);
     }
+    public void assign(TeamScope s,long taskVersion,String lead,int members,long now) {
+        change("UPDATE agent_task_meta SET assigned_agent_id=?,coordinator_agent_id=?,max_agents=?,assigned_at=?,update_time=?,"
+                        +"collaboration_mode='team',reward_status='assigned',task_version=task_version+1 WHERE "+S
+                        +" AND BINARY tenant_id=BINARY ? AND BINARY client_id=BINARY ? AND BINARY owner_jiacn=BINARY ? AND BINARY task_id=BINARY ?"
+                        +" AND task_version=? AND reward_status='open' AND collaboration_mode='single' AND assigned_agent_id IS NULL",
+                lead,lead,members,now,now,s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),taskVersion);
+    }
 }

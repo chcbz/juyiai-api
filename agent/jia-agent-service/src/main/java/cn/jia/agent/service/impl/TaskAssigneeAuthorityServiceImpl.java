@@ -45,7 +45,8 @@ public final class TaskAssigneeAuthorityServiceImpl implements TaskAssigneeAutho
     public Target requireGrantTarget(String tenant,String client,String taskOwner,String task,
             String grantId,long version) {
         var grant=grants.findByGrant(tenant,client,taskOwner,task,grantId);
-        if (grant==null || !Objects.equals(grant.getGrantVersion(),version)
+        if (grant==null || cn.jia.agent.team.TeamState.PURPOSE.equals(grant.getPolicyRevision())
+                || !Objects.equals(grant.getGrantVersion(),version)
                 || grant.getExecutorOwnerJiacn()==null || grant.getExecutorBindingId()==null) throw missing();
         return verifiedTarget(tenant, client, grant);
     }
@@ -72,6 +73,7 @@ public final class TaskAssigneeAuthorityServiceImpl implements TaskAssigneeAutho
                 || grant.getExecutorOwnerJiacn() == null || grant.getExecutorOwnerJiacn().isBlank()
                 || grant.getExecutorBindingId() == null || grant.getExecutorBindingId() <= 0) throw missing();
         if (active) {
+            if (grant.getGrantId()!=null && grant.getGrantId().startsWith(cn.jia.agent.team.TeamState.GRANT_PREFIX)) throw missing();
             var current = grants.findActiveByTask(tenant, client, owner, task);
             if (!"ACTIVE".equals(grant.getState()) || current == null
                     || grant.getGrantId() == null || grant.getGrantId().isBlank()

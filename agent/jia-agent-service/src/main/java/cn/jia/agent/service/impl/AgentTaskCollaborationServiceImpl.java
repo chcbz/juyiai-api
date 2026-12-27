@@ -862,6 +862,7 @@ public class AgentTaskCollaborationServiceImpl
                 || !taskId.equals(task.getTaskId())) {
             throw notFound();
         }
+        if (teamOnly(task.getCollaborationMode(),tenantId,clientId,ownerJiacn,taskId)) throw forbidden();
         boolean coordinator = actorAgentId.equals(task.getCoordinatorAgentId());
         AgentTaskMemberEntity member = memberDao.findByTaskAndAgent(
                 tenantId, clientId, ownerJiacn, taskId, actorAgentId);
@@ -1628,5 +1629,13 @@ public class AgentTaskCollaborationServiceImpl
     }
 
     private record Access(String actorAgentId, String role, boolean coordinator) {
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private cn.jia.agent.dao.impl.team.TeamStore teams;
+
+    private boolean teamOnly(String mode,String tenant,String client,String owner,String task) {
+        // A historical team has no TEAM_PLAN_1 grant. Revocation or missing run must not unlock legacy reads.
+        return "team".equals(mode) && (teams==null || teams.marked(new cn.jia.agent.team.TeamScope(tenant,client,owner,task)));
     }
 }

@@ -66,6 +66,7 @@ public class AgentTaskCollaborationAccessServiceImpl
         if (!isCanonicalTask(task, tenantId, clientId, ownerJiacn, taskId)) {
             return AgentTaskAccessLevel.NONE;
         }
+        if (teamOnly(task.getCollaborationMode(),tenantId,clientId,ownerJiacn,taskId)) return AgentTaskAccessLevel.NONE;
         AgentTaskMemberEntity member = forUpdate
                 ? memberDao.findByTaskAndAgentForUpdate(tenantId, clientId, ownerJiacn, taskId, agentId)
                 : memberDao.findByTaskAndAgent(tenantId, clientId, ownerJiacn, taskId, agentId);
@@ -137,5 +138,13 @@ public class AgentTaskCollaborationAccessServiceImpl
                 || value.chars().anyMatch(Character::isISOControl)) {
             throw new IllegalArgumentException(field + " is invalid");
         }
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private cn.jia.agent.dao.impl.team.TeamStore teams;
+
+    private boolean teamOnly(String mode,String tenant,String client,String owner,String task) {
+        // A historical team has no TEAM_PLAN_1 grant. Revocation or missing run must not unlock legacy reads.
+        return "team".equals(mode) && (teams==null || teams.marked(new cn.jia.agent.team.TeamScope(tenant,client,owner,task)));
     }
 }

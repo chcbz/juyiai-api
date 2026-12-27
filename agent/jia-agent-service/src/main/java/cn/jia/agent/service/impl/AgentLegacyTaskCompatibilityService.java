@@ -196,6 +196,11 @@ public class AgentLegacyTaskCompatibilityService {
             boolean automatic, long changedAt, AgentTaskMetaEntity task,
             Long expectedTaskVersion, AssignmentPrecommitValidator precommitValidator) {
         validateLockedTask(task, tenantId, clientId, taskId);
+        if ("team".equals(task.getCollaborationMode()) && "assigned".equals(task.getRewardStatus())
+                && workItemDao.listByTask(tenantId, clientId, ownerJiacn, taskId, null, MAX_COLLABORATION_ROWS)
+                        .stream().anyMatch(w -> cn.jia.agent.team.TeamState.WORK_TYPE.equals(w.getWorkType()))) {
+            throw invalid("A signed team cannot be assigned through the compatibility adapter");
+        }
         precommitValidator.beforeIdentityLock(task, agentIds);
         List<String> lockedAgentIds = identityService.lockActiveCanonicalAgentIdsInScope(
                 tenantId, clientId, precommitValidator.identityOwner(ownerJiacn), agentIds);
@@ -256,7 +261,7 @@ public class AgentLegacyTaskCompatibilityService {
             insertDefaultWorkItem(tenantId, clientId, ownerJiacn, taskId, agentId);
         }
         String taskAssignedEventId = appendAssignmentEvents(
-                tenantId, clientId, ownerJiacn, taskId, task, agentIds, source, fromStatus, changedAt);
+                tenantId, clientId, ownerJiacn, taskId, task, agentIds, source, fromStatus, changedAt, true);
         return new AssignOutcome(agentIds, true, taskAssignedEventId, changedAt);
     }
 
@@ -379,9 +384,31 @@ public class AgentLegacyTaskCompatibilityService {
         return List.copyOf(ordered);
     }
 
+    /** Called only from T1 after a successful team root CAS. No compatibility work items or ready events. */
+    public void acceptedTeamMembers(AgentTaskMetaEntity task, cn.jia.agent.team.TeamPlan plan,
+                                    boolean delegated, long changedAt) {
+        plan.validate();
+        if (!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()
+                || !"assigned".equals(task.getRewardStatus()) || !"team".equals(task.getCollaborationMode())
+                || !plan.lead().agentId().equals(task.getCoordinatorAgentId())
+                || !plan.lead().agentId().equals(task.getAssignedAgentId())
+                || !Objects.equals(plan.participants().size(), task.getMaxAgents())) throw forbidden();
+        String source = delegated ? ASSIGNMENT_AUTO : ASSIGNMENT_MANUAL;
+        var ids = new ArrayList<String>();
+        ids.add(plan.lead().agentId());
+        for (var person : plan.participants()) {
+            boolean lead = "LEAD".equals(person.role());
+            if (!lead) ids.add(person.agentId());
+            insertMember(task.getTenantId(), task.getClientId(), task.getOwnerJiacn(), task.getTaskId(),
+                    person.agentId(), source, changedAt, lead ? MEMBER_ROLE_COORDINATOR : MEMBER_ROLE_WORKER);
+        }
+        appendAssignmentEvents(task.getTenantId(), task.getClientId(), task.getOwnerJiacn(), task.getTaskId(),
+                task, ids, source, AgentTaskStatus.OPEN.value(), changedAt, false);
+    }
+
     private String appendAssignmentEvents(
             String tenantId, String clientId, String ownerJiacn, String taskId, AgentTaskMetaEntity task,
-            List<String> agentIds, String source, String fromStatus, long occurredAt) {
+            List<String> agentIds, String source, String fromStatus, long occurredAt, boolean defaultItems) {
         long taskVersion = task.getTaskVersion();
         TaskEventPayload.Builder taskPayload = TaskEventPayload.builder()
                 .put(TaskEventPayload.Key.TASK_ID, taskId)
@@ -423,6 +450,7 @@ public class AgentLegacyTaskCompatibilityService {
                             memberPayload, occurredAt, 0L));
                 });
 
+        if (!defaultItems) return taskAssignedEventId;
         agentIds.stream()
                 .map(agentId -> new AssignedWorkItem(agentId, defaultWorkItemId(taskId, agentId)))
                 .sorted((left, right) -> compareUtf8Unsigned(

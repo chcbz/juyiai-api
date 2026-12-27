@@ -582,6 +582,7 @@ public final class AgentTaskExecutionGrantServiceImpl implements AgentTaskExecut
                     throw new AgentTaskExecutionGrantException(AgentTaskExecutionGrantException.Reason.GRANT_REVOKED,"该 Agent 的事项授权已撤销，无法继续办理。");
                 throw notFound();
             }
+            if (teamParent(active)) throw notFound();
             if(!"ACTIVE".equals(active.getState())||active.getGrantVersion()==null
                     ||active.getGrantVersion()<1||active.getAssignmentRevision()==null
                     ||active.getAssignmentRevision()<0||active.getRequirementRevision()==null
@@ -1085,6 +1086,7 @@ public final class AgentTaskExecutionGrantServiceImpl implements AgentTaskExecut
 
     private void lockTarget(Scope scope,String taskId,String targetAgentId,
             AgentTaskExecutionGrantEntity observed) {
+        if (teamParent(observed)) throw notFound();
         var executor=assigneeAuthority.requireGrantTarget(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),
                 taskId,observed.getGrantId(),observed.getGrantVersion());
         List<String> locked=identities.lockActiveCanonicalAgentIdsInScope(scope.tenantId(),
@@ -1248,7 +1250,18 @@ public final class AgentTaskExecutionGrantServiceImpl implements AgentTaskExecut
         }
         return view(entity);
     }
+    private static boolean teamParent(AgentTaskExecutionGrantEntity row) {
+        return cn.jia.agent.team.TeamState.PURPOSE.equals(row.getPolicyRevision())
+                || row.getGrantId()!=null && row.getGrantId().startsWith(cn.jia.agent.team.TeamState.GRANT_PREFIX);
+    }
+
     AgentTaskExecutionGrantDTO view(AgentTaskExecutionGrantEntity entity) {
+        // Owner revocation is legal even though the parent has zero ordinary permitted operations.
+        if (teamParent(entity)) return new AgentTaskExecutionGrantDTO().setGrantId(entity.getGrantId()).setTaskId(entity.getTaskId())
+                .setRequirementRevision(entity.getRequirementRevision()).setAssignmentRevision(entity.getAssignmentRevision())
+                .setTargetAgentId(entity.getTargetAgentId()).setPermittedOperations(List.of()).setInputs(List.of())
+                .setState(entity.getState()).setGrantVersion(entity.getGrantVersion()).setPaidExecutionAuthorized(false)
+                .setCreatedAt(entity.getCreatedAt()).setRevokedAt(entity.getRevokedAt());
         List<InputSnapshot> inputs=readInputs(entity.getInputScopeJson());
         return new AgentTaskExecutionGrantDTO().setGrantId(entity.getGrantId()).setTaskId(entity.getTaskId())
                 .setRequirementRevision(entity.getRequirementRevision()).setAssignmentRevision(entity.getAssignmentRevision())
