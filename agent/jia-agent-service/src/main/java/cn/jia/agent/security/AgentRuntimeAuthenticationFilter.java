@@ -44,6 +44,14 @@ public final class AgentRuntimeAuthenticationFilter extends OncePerRequestFilter
         String path = request.getRequestURI().substring(request.getContextPath().length());
         // No matrix parameters, encoded separators, dot-segments or alternate dispatch paths.
         String id = "[A-Za-z0-9][A-Za-z0-9._:-]{0,99}";
+        if (request.getHeader("Team-Protocol") != null) {
+            if (request.getQueryString()!=null || !Collections.list(request.getHeaders("Team-Protocol"))
+                    .equals(java.util.List.of("team-node-1"))) return false;
+            if ("GET".equals(request.getMethod())) return path.equals("/internal/agent/executions/commands");
+            return "POST".equals(request.getMethod()) && path.matches("/internal/agent/executions/"+id+"/runs/"+id
+                    +"/(?:team/(?:context|admission|consume|receipt)|lease(?:/renew)?|inputs(?:/"+id+"/content)?"
+                    +"|outputs/"+id+"/content|result-commits/"+id+"|failure)");
+        }
         return "POST".equals(request.getMethod()) && path.equals("/internal/agent/skill-management/results")
                 || "GET".equals(request.getMethod()) && (path.equals("/internal/archive/v1/jobs") || path.matches("/internal/archive/v1/jobs/"+id+"/(?:source|result)"))
                 || "POST".equals(request.getMethod()) && path.matches("/internal/archive/v1/jobs/"+id+"/result")

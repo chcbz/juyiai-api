@@ -1,0 +1,93 @@
+package cn.jia.agent.service.impl.team.nativeexec;
+
+import cn.jia.agent.service.impl.team.core.TeamFailure;
+import cn.jia.agent.service.impl.team.dispatch.DispatchPorts.Claim;
+import cn.jia.agent.team.TeamScope;
+import cn.jia.agent.team.TeamState.Executor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import java.util.*;
+import static cn.jia.agent.service.impl.team.core.TeamJson.*;
+import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
+
+/** One row is the child grant, native inbox and independently fenced native lease.
+ * Never enqueue a skill/v6 conversation or make an additional active parent grant. */
+final class NativeAttempts {
+    record Child(TeamScope scope, String plan, long generation, String parent, long parentVersion,
+                 long assignment, String slot, Executor actor, long policyRevision, String capability,
+                 String route, Claim claim, String commandId, String messageId, long workEpoch,
+                 String workHash, long nativeEpoch, long hardUntil, long reserve, String inputs,
+                 String planDigest, List<String> actions) {
+        @Override public String toString() { return "Child[private]"; }
+    }
+    static final class Binding {
+        public Child child;
+        public String digest="", boot="", tokenHash="", admission="";
+        public long workUntil, nativeUntil, workVersion, started;
+        long expiry() {
+            long stop=started==0?child.hardUntil():Math.min(child.hardUntil(),started+30000);
+            return Math.min(stop,Math.min(workUntil,nativeUntil));
+        }
+        void revoke() { tokenHash=""; }
+        @Override public String toString() { return "Binding[private]"; }
+    }
+    record Row(TeamScope scope, String execution, String run, String node, String work, int number, long generation,
+               String phase, boolean active, long version, Binding binding, NativeWire.Journal journal) {
+        @Override public String toString() { return "Attempt[private]"; }
+    }
+    record Hint(TeamScope scope,String execution,String run) {}
+    static TeamFailure expired() { return new TeamFailure("STALE_EXECUTION"); }
+    static void check(boolean condition) { if (!condition) throw expired(); }
+    private final JdbcTemplate db;
+    NativeAttempts(JdbcTemplate db) { this.db=db; }
+    private static final String S="tenant_id=? AND client_id=? AND owner_jiacn=? AND task_id=?";
+    private void transaction() {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()
+                || !TransactionSynchronizationManager.hasResource(Objects.requireNonNull(db.getDataSource()))) throw unavailable();
+    }
+    // Exact actor and partition precede LIMIT, including the case of a shared provider account.
+    private static final String ACTOR="tenant_id=? AND client_id=? AND JSON_UNQUOTE(JSON_EXTRACT(binding_json,'$.child.actor.agentId')) COLLATE utf8mb4_0900_bin=? "
+            +"AND JSON_UNQUOTE(JSON_EXTRACT(binding_json,'$.child.actor.ownerJiacn')) COLLATE utf8mb4_0900_bin=? ";
+    List<Hint> inbox(String t,String c,String agent,String provider) {
+        return db.query("SELECT owner_jiacn,task_id,execution_id,run_id FROM agent_team_attempt WHERE "+ACTOR
+                +"AND active=1 AND phase='CLAIMED' AND next_wake_at>? ORDER BY next_wake_at,execution_id LIMIT 16",
+                (r,i)->new Hint(new TeamScope(t,c,r.getString(1),r.getString(2)),r.getString(3),r.getString(4)),
+                t,c,agent,provider,System.currentTimeMillis());
+    }
+    Hint locate(String t,String c,String agent,String provider,String execution,String run) {
+        var hints=db.query("SELECT owner_jiacn,task_id FROM agent_team_attempt WHERE "+ACTOR+"AND execution_id=? AND run_id=?",
+                (r,i)->new Hint(new TeamScope(t,c,r.getString(1),r.getString(2)),execution,run),t,c,agent,provider,execution,run);
+        if (hints.size()!=1) throw missing();
+        return hints.getFirst();
+    }
+    List<String> active(TeamScope s) {
+        transaction();
+        return db.query("SELECT execution_id FROM agent_team_attempt WHERE "+S+" AND active=1 ORDER BY work_item_id FOR UPDATE",
+                (r,i)->r.getString(1),s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId());
+    }
+    Row lock(TeamScope s,String execution) {
+        transaction();
+        var rows=db.query("SELECT * FROM agent_team_attempt WHERE "+S+" AND execution_id=? FOR UPDATE",
+                (r,i)->new Row(s,execution,r.getString("run_id"),r.getString("node_id"),r.getString("work_item_id"),r.getInt("attempt_no"),
+                        r.getLong("generation"),r.getString("phase"),r.getBoolean("active"),r.getLong("version"),
+                        read(r.getString("binding_json"),Binding.class),read(r.getString("evidence_json"),NativeWire.Journal.class)),
+                s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),execution);
+        if (rows.size()!=1) throw missing();
+        return rows.getFirst();
+    }
+    void insert(Binding b) {
+        transaction();
+        var child=b.child; var s=child.scope(); var a=child.claim();
+        check(db.update("INSERT INTO agent_team_attempt (tenant_id,client_id,owner_jiacn,task_id,work_item_id,attempt_no,execution_id,run_id,"
+                +"generation,node_id,phase,active,version,binding_json,evidence_json,next_wake_at) VALUES (?,?,?,?,?,?,?,?,?,?,'CLAIMED',1,1,?,?,?)",
+                s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),a.workItemId(),a.attemptNo(),a.executionId(),a.runId(),child.generation(),
+                a.nodeId(),canonical(b),canonical(new NativeWire.Journal()),a.leaseUntil())==1);
+    }
+    void save(Row row,String phase,boolean active,long wake) {
+        transaction(); var s=row.scope();
+        check(db.update("UPDATE agent_team_attempt SET phase=?,active=?,version=version+1,binding_json=?,evidence_json=?,next_wake_at=? WHERE "+S
+                +" AND execution_id=? AND run_id=? AND generation=? AND node_id=? AND work_item_id=? AND attempt_no=? AND active=1 AND version=? AND phase=?",
+                phase,active,canonical(row.binding()),canonical(row.journal()),wake,s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),row.execution(),
+                row.run(),row.generation(),row.node(),row.work(),row.number(),row.version(),row.phase())==1);
+    }
+}
