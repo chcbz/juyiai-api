@@ -55,6 +55,15 @@ public class DispatchStore {
                 (r,i)->new Attempt(r.getString(1),r.getString(2),r.getInt(3),r.getString(4),r.getString(5),r.getLong(6),
                         r.getString(7),r.getLong(8),r.getLong(9)),args(s));
     }
+    /** An adapter returning is not itself a receipt. Require a fenced persisted outcome. */
+    String outcome(TeamScope s,Attempt a) {
+        var outcomes=db.query("SELECT phase FROM agent_team_attempt WHERE "+S
+                +" AND work_item_id=? AND attempt_no=? AND execution_id=? AND run_id=? AND generation=? AND node_id=?"
+                +" AND version>? AND ((active=0 AND phase IN ('ADOPTED','SUBMITTED')) OR (active=1 AND phase='REJECTED')) FOR UPDATE",
+                (r,i)->r.getString(1),args(s,a.work(),a.number(),a.execution(),a.runId(),a.generation(),a.node(),a.version()));
+        if (outcomes.size()!=1) throw unavailable();
+        return outcomes.getFirst();
+    }
     void retire(TeamScope s,Attempt a) {
         change("UPDATE agent_team_attempt SET active=0,version=version+1 WHERE "+S
                 +" AND work_item_id=? AND attempt_no=? AND execution_id=? AND run_id=? AND generation=? AND node_id=?"

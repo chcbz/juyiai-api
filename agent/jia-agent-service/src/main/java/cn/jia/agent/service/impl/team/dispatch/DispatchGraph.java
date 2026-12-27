@@ -35,12 +35,13 @@ final class DispatchGraph {
                     || w.getAttemptCount()==null || w.getAttemptCount()<0 || w.getMaxAttempts()==null || w.getMaxAttempts()<1
                     || w.getAttemptCount()>w.getMaxAttempts() || ref.reusedFromGeneration()<0
                     || ref.reusedFromGeneration()>=c.run().generation() || ref.reusedFromGeneration()!=0 && ref.adoptedVersion().isBlank()
-                    || "completed".equals(w.getStatus())==ref.adoptedVersion().isBlank()) throw unavailable();
+                    || "completed".equals(w.getStatus()) != hasAdoption(ref)) throw unavailable();
             items.put(n.nodeId(),w);
         }
         if (byId.values().stream().anyMatch(w->!Set.of("completed","failed","cancelled").contains(w.getStatus()))) throw unavailable();
     }
 
+    private static boolean hasAdoption(NodeRef ref) { return !ref.adoptedVersion().isBlank(); }
     List<String> failed() {
         return items.keySet().stream().filter(id->"failed".equals(items.get(id).getStatus())).toList();
     }

@@ -171,9 +171,17 @@ public class TeamDispatchPump {
             switch (a.phase()) {
                 case "STAGED" -> {
                     var target=c.frozen().target(c.frozen().plan().node(a.node()).slot());
-                    authority.requireTarget(s,r.planId(),r.generation(),a.node(),a.work(),target.executor(),false);
+                    if (!target.equals(authority.requireTarget(s,r.planId(),r.generation(),a.node(),a.work(),target.executor(),false))) throw stale();
                     policy.provider(Close.class).consume(c,a.execution());
-                    if (rows.active(s).stream().anyMatch(v->matches(due,v))) throw unavailable();
+                    String outcome=rows.outcome(s,a);
+                    if (!"REJECTED".equals(outcome)) {
+                        boolean sink="FINAL".equals(c.frozen().plan().node(a.node()).kind());
+                        if (sink) {
+                            if (!"SUBMITTED".equals(outcome) || authority.delivery(s,r.generation()).isEmpty()) throw unavailable();
+                        } else if (!"ADOPTED".equals(outcome) || store.refs(s,r.generation()).stream().noneMatch(ref->
+                                a.node().equals(ref.nodeId()) && a.work().equals(ref.workItemId()) && !ref.adoptedVersion().isBlank()))
+                            throw unavailable();
+                    }
                 }
                 case "NOT_STARTED","WITHDRAWN","FAILED","REJECTED" -> {
                     var w=g.items.get(a.node()); boolean withdrawn="WITHDRAWN".equals(a.phase());
@@ -183,14 +191,20 @@ public class TeamDispatchPump {
                     work.finish(s,w,retry?"ready":"failed",withdrawn);
                     event(c,retry?"READY":"BLOCKED",a.node(),System.currentTimeMillis());
                 }
-                default -> policy.provider(Native.class).reconcile(c,a.execution());
+                default -> {
+                    policy.provider(Native.class).reconcile(c,a.execution());
+                    if (due.at()<=System.currentTimeMillis() && rows.active(s).stream().anyMatch(v->matches(due,v)))
+                        rows.defer(due,System.currentTimeMillis()+5000);
+                }
             }
             return null;
         });
     }
     void defer(Due due) {
-        authority.root(due.scope(),root->{
-            if (rows.active(due.scope()).stream().anyMatch(a->matches(due,a))) rows.defer(due,System.currentTimeMillis()+30000);
+        authority.locked(due.scope(),(root,c)->{
+            if (open(root) && "HELD".equals(c.run().holdState()) && rows.active(due.scope()).stream().anyMatch(a->
+                    matches(due,a) && a.generation()==c.run().generation() && c.ref(a.node()).workItemId().equals(a.work())))
+                rows.defer(due,System.currentTimeMillis()+30000);
             return null;
         });
     }
