@@ -1,0 +1,36 @@
+package cn.jia.economy.task;
+
+import java.util.List;
+
+/** Internal team-only boundary. Under the owning task lock and the caller's transaction.
+ * Actors, capabilities and price sources are authoritative server facts, never client DTOs.
+ * Never fall through to single-agent billing on a missing implementation or receipt. */
+public interface TeamBilling {
+    record Member(String slot, String agentId, String ownerJiacn, long bindingId) { }
+    record Line(Member member, String offerId, long grossWen, long feeWen, long netWen) { }
+    record Quote(String quoteId, String planDigest, String feeRevision, int feeBps,
+                 long expiresAtMs, List<Line> lines, long totalWen, long totalFeeWen,
+                 String allocationDigest) {
+        public Quote { lines = List.copyOf(lines); }
+    }
+    enum State { HELD, CAPTURED, RELEASED }
+    record Receipt(String reserveTransactionId, long allocationRevision, String allocationDigest,
+                   long totalWen, State state, String terminalTransactionId) { }
+    /** Quote by published offer; maximum validity is set by Agent, provider may shorten. */
+    Quote quote(TaskBillingService.Task task, String payerUserId, String template, String planDigest,
+                List<Member> members, long expiresAtMs);
+    Receipt hold(TaskBillingService.Task task, String payerUserId, String quoteId, String planDigest);
+    Receipt reassign(TaskBillingService.Task task, String payerUserId, long allocationRevision,
+                     String allocationDigest, String newQuoteId, String newPlanDigest);
+    Receipt captureSplit(TaskBillingService.Task task, long allocationRevision, String allocationDigest,
+                         String deliveryId, long deliveryVersion, String batchSha256);
+    Receipt release(TaskBillingService.Task task);
+
+    /** Separate metering budget, not a second user charge. Execution id is unique; no retry on UNKNOWN. */
+    interface Usage {
+        void reserve(TaskBillingService.Task task, String executionId, boolean finalNode, long maxCostMicros);
+        /** Only the first successful consumer can cross the gateway. */
+        boolean consume(TaskBillingService.Task task, String executionId);
+        void reconcile(TaskBillingService.Task task, String executionId, long actualCostMicros, boolean provenNotStarted);
+    }
+}
