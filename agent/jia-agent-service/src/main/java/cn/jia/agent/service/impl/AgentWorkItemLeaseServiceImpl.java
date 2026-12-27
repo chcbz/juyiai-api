@@ -336,8 +336,9 @@ public class AgentWorkItemLeaseServiceImpl implements AgentWorkItemLeaseService 
         List<AgentTaskWorkItemEntity> candidates = workItemDao.listExpiredLeases(
                 tenantId, clientId, ownerJiacn, now, limit);
         AgentWorkItemLeaseScanDTO scan = new AgentWorkItemLeaseScanDTO();
-        scan.setScannedCount(candidates.size());
         for (AgentTaskWorkItemEntity candidate : candidates) {
+            if (cn.jia.agent.team.TeamState.WORK_TYPE.equals(candidate.getWorkType())) continue;
+            scan.setScannedCount(scan.getScannedCount() + 1);
             ExpiryOutcome outcome = withLockedTaskRoot(
                     tenantId, clientId, ownerJiacn, candidate.getTaskId(), root ->
                             expireCandidate(tenantId, clientId, ownerJiacn, candidate, now));
@@ -357,7 +358,8 @@ public class AgentWorkItemLeaseServiceImpl implements AgentWorkItemLeaseService 
             AgentTaskWorkItemEntity candidate, long now) {
         AgentTaskWorkItemEntity current = workItemDao.findByTaskAndWorkItemId(
                 tenantId, clientId, ownerJiacn, candidate.getTaskId(), candidate.getWorkItemId());
-        if (current == null || !Objects.equals(current.getVersion(), candidate.getVersion())
+        if (current == null || cn.jia.agent.team.TeamState.WORK_TYPE.equals(current.getWorkType())
+                || !Objects.equals(current.getVersion(), candidate.getVersion())
                 || !Objects.equals(current.getLeaseToken(), candidate.getLeaseToken())
                 || !Objects.equals(current.getLeaseUntil(), candidate.getLeaseUntil())
                 || !Objects.equals(current.getStatus(), candidate.getStatus())) {
@@ -522,6 +524,7 @@ public class AgentWorkItemLeaseServiceImpl implements AgentWorkItemLeaseService 
                 || current.getVersion() == Long.MAX_VALUE) {
             throw invalidPersisted("Persisted work item snapshot is incomplete");
         }
+        if (cn.jia.agent.team.TeamState.WORK_TYPE.equals(current.getWorkType())) throw notFound();
         persistedStatus(current.getStatus());
         requireAttempts(current);
         if (current.getAssigneeAgentId() != null

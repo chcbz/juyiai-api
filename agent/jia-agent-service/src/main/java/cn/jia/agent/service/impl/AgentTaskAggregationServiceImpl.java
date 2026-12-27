@@ -247,6 +247,7 @@ public class AgentTaskAggregationServiceImpl implements AgentTaskAggregationServ
                 || !isExactStoredText(item.getWorkType(), 30)) {
             throw invalidPersisted("Persisted work item identity is incomplete or out of scope");
         }
+        if (cn.jia.agent.team.TeamState.WORK_TYPE.equals(item.getWorkType())) throw conflict();
         AgentTaskWorkItemStatus status;
         try {
             status = AgentTaskWorkItemStatus.fromPersistedValue(item.getStatus());
