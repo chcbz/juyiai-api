@@ -42,17 +42,18 @@ public class TeamPreviews {
             return unavailable(replacement,failure.code());
         }
         var alternates=pool.targets(alt);
-        Frozen best=null;
-        int quoted=0;
-        for (var match:matches) {
-            if (match.quality()!=matches.getFirst().quality() || quoted>=8) break;
-            if (conflicts(match.targets(),alternates)) continue;
-            var plan=template.compile(assignments(match.targets()),sources,rules.maxParallel());
-            var f=plans.quote(s,payer,facts,rules,plan,mode,match.targets(),replacement,alternates,"","",Long.MAX_VALUE);
-            quoted++;
-            if (best==null || f.quote().totalWen()<best.quote().totalWen()) best=f;
+        var valid=matches.stream().filter(match->!conflicts(match.targets(),alternates)).toList();
+        if (valid.isEmpty()) return unavailable(replacement,pool.truncated()?"TEAM_LIMIT":"NOT_ELIGIBLE");
+        Frozen best;
+        try {
+            best=choose(valid,Long.MAX_VALUE,match->{
+                var plan=template.compile(assignments(match.targets()),sources,rules.maxParallel());
+                return plans.quote(s,payer,facts,rules,plan,mode,match.targets(),replacement,alternates,"","",Long.MAX_VALUE);
+            });
+        } catch (TeamFailure exhausted) {
+            if (!"TEAM_LIMIT".equals(exhausted.code())) throw exhausted;
+            return unavailable(replacement,exhausted.code());
         }
-        if (best==null) return unavailable(replacement,"NOT_ELIGIBLE");
         plans.persist(s,best);
         var data=display(s,best);
         data.put("available",true); data.put("reasons",List.of()); data.put("candidates",pool.candidates(s));

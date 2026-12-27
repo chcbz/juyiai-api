@@ -71,6 +71,24 @@ public class TeamPlans {
         return digest(Map.of("payer",payer,"catalogue",catalogue,"replacementPolicy",replacement,"alternates",bindings(alternates),
                 "participants",plan.participants(),"nodes",plan.nodes(),"sources",plan.sources(),"mandate",mandate));
     }
+    /** Matches arrive quality descending / queue ascending. Compare complete prices only inside
+     * the best affordable quality band. Never sign a partially searched mandate. */
+    public static Frozen choose(List<Match> ranked,long ceiling,java.util.function.Function<Match,Frozen> quote) {
+        Frozen best=null;
+        long quality=0;
+        int evaluated=0;
+        for (var match:ranked) {
+            if (best!=null && match.quality()!=quality) break;
+            if (++evaluated>32) throw new TeamFailure("TEAM_LIMIT");
+            var candidate=quote.apply(match);
+            if (candidate.quote().totalWen()>ceiling) continue;
+            if (best==null || candidate.quote().totalWen()<best.quote().totalWen()) {
+                best=candidate; quality=match.quality();
+            }
+        }
+        if (best==null) throw new TeamFailure(ranked.isEmpty()?"NOT_ELIGIBLE":"BUDGET_EXCEEDED");
+        return best;
+    }
     public Frozen quote(TeamScope s,String payer,TeamMaterials.Facts facts,TeamPolicy.Rules rules,TeamPlan plan,String mode,
                         List<Target> targets,Map<String,Object> replacement,List<Target> alternates,String mandateId,String scopeDigest,long deadline) {
         distinct(targets);

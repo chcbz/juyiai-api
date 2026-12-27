@@ -28,7 +28,7 @@ public class TeamOperations {
         var targets=displayed.stream().distinct().sorted(Comparator.comparing(Target::slot)
                 .thenComparing(t->t.executor().agentId(),UTF8)).toList();
         return Map.of("template",plan.template(),"goals",plan.nodes().stream().filter(n->"FINAL".equals(n.kind())).findFirst().orElseThrow().outputs(),
-                "catalogue",catalogue,"bindings",TeamPlans.bindings(targets));
+                "catalogue",catalogue,"sources",plan.sources(),"bindings",TeamPlans.bindings(targets));
     }
     public static Map<String,Object> response(TeamScope s,Map<String,Object> data) {
         var out=new LinkedHashMap<>(data);
@@ -74,7 +74,11 @@ public class TeamOperations {
         var guard=object(receipt.guard());
         if (!guard.isEmpty()) {
             try {
-                if (!materials.facts(s,root).catalogue().equals(guard.get("catalogue"))) throw stale();
+                var facts=materials.facts(s,root);
+                if (!facts.catalogue().equals(guard.get("catalogue"))) throw stale();
+                for (var source:items(guard,"sources")) if (facts.inputs().stream().noneMatch(i->i.fileId().equals(source.get("fileId"))
+                        && i.contentHash().equals(source.get("sha256")) && Integer.toString(i.version()).equals(source.get("version"))
+                        && Integer.valueOf((int)i.byteLength()).equals(source.get("byteLength")))) throw stale();
                 var template=TeamTemplates.resolve(text(guard,"template"),names(guard,"goals"));
                 var picks=TeamCandidates.picks(guard,"bindings");
                 var targets=candidates.pool(s,template,picks,0,false).targets(picks);

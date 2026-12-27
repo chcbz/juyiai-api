@@ -90,9 +90,21 @@ public class TeamAuthority implements TeamAccess {
                     || !TeamState.WORK_TYPE.equals(item.getWorkType()) || !actor.agentId().equals(item.getAssigneeAgentId())
                     || !Set.of("ready","claimed","running","submitted").contains(item.getStatus())) throw stale();
             if (pending(s,generation).filter(q->q.affectedNodeIds().contains(nodeId)).isPresent()) throw stale();
+            requireUpstream(c,node);
+            var expected=node.upstream().stream().map(e->c.ref(e.nodeId()).workItemId()).distinct().sorted().toList();
+            if (!expected.equals(Arrays.asList(read(item.getDependencyJson(),String[].class)))) throw stale();
             materials.requireInputs(s,plan,nodeId);
             return target;
         });
+    }
+    private void requireUpstream(Current c,TeamPlan.Node node) {
+        var s=c.scope();
+        for (var id:node.upstream().stream().map(TeamPlan.Edge::nodeId).distinct().toList()) {
+            var ref=c.ref(id);
+            if (ref.adoptedVersion().isBlank()) throw stale();
+            var item=work.findByTaskAndWorkItemId(s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),ref.workItemId());
+            if (item==null || !TeamState.WORK_TYPE.equals(item.getWorkType()) || !"completed".equals(item.getStatus())) throw stale();
+        }
     }
     @Override public void initialized(TeamScope s,String planId,long generation,String grantId,String threadId) {
         require(TeamPlan.id(threadId));
@@ -137,6 +149,7 @@ public class TeamAuthority implements TeamAccess {
             if (!r.initialized() || !planId.equals(r.planId()) || generation!=r.generation() || !q.affectedNodeIds().equals(List.of(sink.nodeId()))
                     || store.asked(s,generation,q.basisDigest()) || delivery(s,generation).isPresent()
                     || pending(s,generation).isPresent() || store.basis(s,generation,"QUESTION",q.questionId())!=null) throw stale();
+            requireUpstream(c,sink);
             var item=work.findByTaskAndWorkItemId(s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),c.ref(sink.nodeId()).workItemId());
             if (item==null || !Set.of("pending","ready").contains(item.getStatus())) throw stale();
             long now=System.currentTimeMillis();
@@ -149,7 +162,12 @@ public class TeamAuthority implements TeamAccess {
         require(TeamPlan.id(d.deliveryId()) && d.deliveryVersion().matches("[1-9][0-9]{0,18}") && d.batchSha256().matches("[a-f0-9]{64}"));
         locked(s,(root,c)->{
             var r=c.run(); active(c);
-            if (!planId.equals(r.planId()) || generation!=r.generation() || !"reviewing".equals(root.getRewardStatus()) || pending(s,generation).isPresent()) throw stale();
+            if (!r.initialized() || !planId.equals(r.planId()) || generation!=r.generation() || !"reviewing".equals(root.getRewardStatus())
+                    || pending(s,generation).isPresent()) throw stale();
+            var sink=c.frozen().plan().nodes().stream().filter(n->"FINAL".equals(n.kind())).findFirst().orElseThrow();
+            requireUpstream(c,sink);
+            var item=work.findByTaskAndWorkItemId(s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),c.ref(sink.nodeId()).workItemId());
+            if (item==null || !TeamState.WORK_TYPE.equals(item.getWorkType()) || !"submitted".equals(item.getStatus())) throw stale();
             long now=System.currentTimeMillis();
             store.basis(s,generation,"DELIVERY",d.deliveryId(),d.batchSha256(),canonical(d),now);
             advance(s,r,r.controls(r.paused(),r.initialized(),r.replacementEnabled(),"",now),"SUBMITTED",d.deliveryId());

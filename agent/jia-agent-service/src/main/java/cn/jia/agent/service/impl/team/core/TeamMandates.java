@@ -125,12 +125,13 @@ public class TeamMandates implements TeamPorts.Recruitment {
             var scope=resolve(s,m.payer(),root,body,rules,true);
             if (!m.digest().equals(scope.digest()) || proposal!=null && (!actor.equals(scope.lead().executor())
                     || !proposal.template().equals(scope.template().id()))) throw expired();
-            var selected=scope.matches().stream().filter(x->proposal==null || assignments(x.targets()).equals(proposal.assignments()))
-                    .findFirst().orElseThrow(TeamMandates::expired);
-            var plan=scope.template().compile(assignments(selected.targets()),scope.example().sources(),rules.maxParallel());
-            var frozen=plans.quote(s,m.payer(),scope.facts(),rules,plan,"DELEGATED",selected.targets(),map(body.get("replacementPolicy")),
-                    scope.alternates(),m.id(),m.digest(),m.expiresAt());
-            if (frozen.quote().totalWen()>decimal(body,"maxTotalWen")) throw new TeamFailure("BUDGET_EXCEEDED");
+            var permitted=scope.matches().stream().filter(x->proposal==null || assignments(x.targets()).equals(proposal.assignments())).toList();
+            if (permitted.isEmpty()) throw expired();
+            var frozen=choose(permitted,decimal(body,"maxTotalWen"),selected->{
+                var plan=scope.template().compile(assignments(selected.targets()),scope.example().sources(),rules.maxParallel());
+                return plans.quote(s,m.payer(),scope.facts(),rules,plan,"DELEGATED",selected.targets(),map(body.get("replacementPolicy")),
+                        scope.alternates(),m.id(),m.digest(),m.expiresAt());
+            });
             plans.persist(s,frozen);
             String opId=id("op_");
             var result=signing.sign(s,root,m.payer(),frozen,opId,key,m,rules);

@@ -36,6 +36,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
     private TeamRecovery recovery;
     private final AtomicReference<AgentTaskExecutionGrantEntity> parent=new AtomicReference<>();
     private final AtomicBoolean detached=new AtomicBoolean();
+    private final Map<String,AgentTaskWorkItemEntity> items=new ConcurrentHashMap<>();
     private final AtomicLong policyRevision=new AtomicLong(3);
     private final AtomicBoolean interrupt=new AtomicBoolean();
     private final List<String> locks=Collections.synchronizedList(new ArrayList<>());
@@ -94,6 +95,9 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         when(chat.bind(eq(S),anyString(),eq(1L),anyString(),any())).thenAnswer(call->{
             db.update("INSERT INTO probe VALUES ('thread','one')"); return "owner-thread";
         });
+        when(chat.answer(any(),eq("q1"),eq(HASH),anyMap())).thenAnswer(call->{
+            db.update("INSERT INTO probe VALUES ('decision','one')"); return "decision-1";
+        });
         when(policy.provider(TeamPorts.Chat.class)).thenReturn(chat);
         var money=mock(TeamBilling.class); when(policy.billing()).thenReturn(money);
         when(money.quote(eq(S.billing()),eq(PAYER),eq("campaign:1"),anyString(),anyList(),anyLong())).thenAnswer(call->{
@@ -129,9 +133,14 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
             db.update("INSERT INTO agent_task_execution_grant VALUES ('0','client','buyer','task',?)",grant.getPolicyRevision()); return null;
         }).when(grants).insert(any());
         var work=mock(AgentTaskWorkItemDao.class);
+        when(work.findByTaskAndWorkItemId(eq("0"),eq("client"),eq("buyer"),eq("task"),anyString())).thenAnswer(call->items.get((String)call.getArgument(4)));
         when(work.insert(eq("0"),eq("client"),eq("buyer"),any())).thenAnswer(call->{
             AgentTaskWorkItemDTO item=call.getArgument(3);
             assertEquals(TeamState.WORK_TYPE,item.getWorkType()); assertEquals("pending",item.getStatus());
+            var row=new AgentTaskWorkItemEntity().setOwnerJiacn("buyer").setTaskId("task").setStatus(item.getStatus())
+                    .setWorkItemId(item.getWorkItemId()).setAssigneeAgentId(item.getAssigneeAgentId()).setWorkType(item.getWorkType())
+                    .setDependencyJson(item.getDependencyJson());
+            row.setTenantId("0"); row.setClientId("client"); items.put(item.getWorkItemId(),row);
             return db.update("INSERT INTO probe VALUES ('work',?)",item.getWorkItemId());
         });
         var members=mock(AgentTaskMemberDao.class);
@@ -202,6 +211,35 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         tasks.post(S,PAYER,"REVOKE","revoke-mandate-001",second,Map.of("mandateVersion","1"));
         assertThrows(TeamFailure.class,()->mandates.recruit(S,second,1));
         assertEquals(0,count("HELD")); assertEquals(0,count("work"));
+    }
+    @Test void questionRequiresAdoptedBasisAndExactlyOneMatchingDecision() {
+        var signed=tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",confirmBody());
+        var plan=(String)signed.get("planId");
+        recovery.process(recovery.due("0","client",TeamWakeups.Kind.INIT,1).getFirst());
+        var field=new TeamAccess.Field("day","Date",List.of(new TeamAccess.Option("a","A"),new TeamAccess.Option("b","B")));
+        var q=new TeamAccess.Question("q1",HASH,List.of(field),List.of("merge"));
+        assertThrows(TeamFailure.class,()->access.ask(S,plan,1,q));
+        access.locked(S,(root,c)->{
+            for (var ref:c.refs()) if (!ref.nodeId().equals("merge")) {
+                store.adopt(S,1,ref.nodeId(),ref.workItemId(),"v1"); items.get(ref.workItemId()).setStatus("completed");
+            }
+            return true;
+        });
+        access.ask(S,plan,1,q);
+        assertEquals(q,access.pending(S,1).orElseThrow());
+        var body=new HashMap<String,Object>(Map.of("planId",plan,"generation","1","controlVersion","3","questionId","q1",
+                "basisDigest","b".repeat(64),"choices",List.of(Map.of("fieldId","day","optionId","a"))));
+        String key="answer-request-0001";
+        assertThrows(TeamFailure.class,()->tasks.post(S,PAYER,"ANSWER",key,"",body));
+        body.put("basisDigest",HASH);
+        var result=tasks.post(S,PAYER,"ANSWER",key,"",body);
+        assertEquals(result,tasks.post(S,PAYER,"ANSWER",key,"",body));
+        assertEquals("4",result.get("controlVersion")); assertEquals("decision-1",result.get("decisionId"));
+        assertEquals(1,count("decision")); assertTrue(access.pending(S,1).isEmpty());
+        assertThrows(TeamFailure.class,()->access.ask(S,plan,1,new TeamAccess.Question("q2",HASH,q.fields(),q.affectedNodeIds())));
+        body.put("choices",List.of(Map.of("fieldId","day","optionId","b")));
+        assertThrows(TeamFailure.class,()->tasks.post(S,PAYER,"ANSWER","answer-request-0002","",body));
+        assertEquals(1,count("decision"));
     }
     @Test void recoveryIsPartitionedReplaySafeAndCannotRebindAfterIdentityLoss() {
         authorize(160);

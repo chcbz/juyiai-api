@@ -53,7 +53,9 @@ public class TeamSigning {
         if (grants.findActiveByTask(s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId())!=null || store.marked(s)) throw stale();
         funding.requireAssignmentAllowed(s.tenantId(),s.clientId(),s.taskId(),delegated,team.participants().size(),true);
         var template=TeamTemplates.resolve(team.template(),team.nodes().stream().filter(n->n.kind().equals("FINAL")).findFirst().orElseThrow().outputs());
-        replacement(template,f.replacementPolicy(),rules,delegated,now);
+        try { replacement(template,f.replacementPolicy(),rules,delegated,now); }
+        catch (TeamFailure expired) { throw stale(); }
+        for (var target:f.targets()) if (!TeamJson.canonical(target).equals(store.target(s,f.planId(),target))) throw stale();
         var selected=picks(f.targets()); var alternate=picks(f.alternates());
         var union=new ArrayList<>(selected); union.addAll(alternate);
         var pool=candidates.pool(s,template,union,0,true);
@@ -83,6 +85,7 @@ public class TeamSigning {
         var held=policy.billing().hold(s.billing(),payer,f.quote().quoteId(),f.planDigest());
         if (held==null || held.state()!=TeamBilling.State.HELD || held.totalWen()!=f.quote().totalWen() || held.allocationRevision()!=1
                 || !TeamPlan.id(held.reserveTransactionId()) || !f.quote().allocationDigest().equals(held.allocationDigest())) throw new TeamFailure("HOLD_UNAVAILABLE");
+        if (delegated && mandate.expiresAt()<=System.currentTimeMillis()) throw new TeamFailure("MANDATE_STALE");
         var run=new Run(f.planId(),1,revision,grant,1,1,1,false,false,Boolean.TRUE.equals(f.replacementPolicy().get("enabled")),0,1,
                 held.reserveTransactionId(),held.allocationRevision(),held.allocationDigest(),"HELD","INITIALIZING",now);
         store.start(s,run);
