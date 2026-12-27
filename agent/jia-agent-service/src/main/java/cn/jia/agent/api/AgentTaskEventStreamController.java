@@ -2,6 +2,10 @@ package cn.jia.agent.api;
 
 import cn.jia.agent.config.AgentTaskEventsGate;
 import cn.jia.agent.exception.AgentTaskWorkspaceException;
+import cn.jia.agent.hosting.HostingRentApplicationException;
+import cn.jia.agent.hosting.HostingRentHttp;
+import cn.jia.agent.service.impl.team.core.TeamEventService;
+import cn.jia.agent.service.impl.team.core.TeamFailure;
 import cn.jia.agent.service.AgentTaskEventAccessService;
 import cn.jia.agent.service.AgentTaskEventAccessService.AuthorizedSubject;
 import cn.jia.agent.service.AgentTaskEventReplayService;
@@ -32,6 +36,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /** Browser-facing C05 task-event SSE edge. */
@@ -47,11 +53,22 @@ public class AgentTaskEventStreamController {
     private final AgentTaskEventAccessService accessService;
     private final AgentTaskEventReplayService replayService;
     private final AgentTaskEventsGate taskEventsGate;
+    private final TeamEventService teamEvents;
 
     public AgentTaskEventStreamController(
             AgentTaskEventAccessService accessService,
             AgentTaskEventReplayService replayService,
             AgentTaskEventsGate taskEventsGate) {
+        this(accessService, replayService, taskEventsGate, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public AgentTaskEventStreamController(
+            AgentTaskEventAccessService accessService,
+            AgentTaskEventReplayService replayService,
+            AgentTaskEventsGate taskEventsGate,
+            TeamEventService teamEvents) {
+        this.teamEvents = teamEvents;
         this.accessService = java.util.Objects.requireNonNull(
                 accessService, "accessService");
         this.replayService = java.util.Objects.requireNonNull(
@@ -69,6 +86,23 @@ public class AgentTaskEventStreamController {
         RawRequest raw = requireRawRequest(taskId, request);
         if (!taskEventsGate.allows(jwt.tenantId(), jwt.clientId())) {
             throw unavailable();
+        }
+        if (teamEvents != null) {
+            var signed = teamEvents.signedScope(jwt.tenantId(), jwt.clientId(), jwt.jiacn(), taskId);
+            if (signed.isPresent()) {
+                if (TransactionSynchronizationManager.isActualTransactionActive()) throw unavailable();
+                Flux<Long> changes;
+                try {
+                    var actor = HostingRentHttp.actor(authentication);
+                    changes = teamEvents.stream(signed.get(), actor.actorId(), raw.actorAgentId(), raw.cursor());
+                } catch (TeamFailure failure) {
+                    if (failure.status() != 404) throw unavailable();
+                    throw new AgentTaskWorkspaceException(AgentTaskWorkspaceException.Reason.NOT_FOUND_OR_FORBIDDEN);
+                } catch (HostingRentApplicationException denied) {
+                    throw new AgentTaskWorkspaceException(AgentTaskWorkspaceException.Reason.NOT_FOUND_OR_FORBIDDEN);
+                }
+                return teamResponse(taskId, changes, cn.jia.core.filter.RequestIdFilter.current(request));
+            }
         }
         AuthorizedSubject subject = accessService.authorize(
                 jwt.tenantId(), jwt.clientId(), jwt.jiacn(), taskId, raw.actorAgentId());
@@ -91,6 +125,17 @@ public class AgentTaskEventStreamController {
         ManagedSseEmitter emitter = new ManagedSseEmitter(SSE_TIMEOUT_MILLIS);
         StreamConnection connection = new StreamConnection(emitter, subject, cn.jia.core.filter.RequestIdFilter.current(request));
         connection.start(source);
+        return response(emitter);
+    }
+
+    private static ResponseEntity<SseEmitter> teamResponse(String taskId, Flux<Long> changes, String requestId) {
+        ManagedSseEmitter emitter = new ManagedSseEmitter(SSE_TIMEOUT_MILLIS);
+        StreamConnection connection = new StreamConnection(emitter, null, requestId);
+        connection.startTeam(taskId, changes);
+        return response(emitter);
+    }
+
+    private static ResponseEntity<SseEmitter> response(ManagedSseEmitter emitter) {
         return ResponseEntity.ok()
                 .header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_VALUE)
                 .header(X_ACCEL_BUFFERING, "no")
@@ -322,10 +367,30 @@ public class AgentTaskEventStreamController {
         }
 
         void start(Flux<ReplaySignal> source) {
+            subscribe(source, signal -> send(subject.taskId(), () -> AgentTaskEventProjection.project(subject, signal)));
+        }
+
+        void startTeam(String taskId, Flux<Long> changes) {
+            // Flush headers even when caught up: the panel refreshes its authoritative snapshot on open.
+            try {
+                sendAttempted.set(true);
+                emitter.send(SseEmitter.event().comment(""));
+            } catch (IOException | RuntimeException exception) {
+                failure(exception);
+                return;
+            }
+            subscribe(changes, version -> {
+                String cursor = Long.toString(version);
+                send(taskId, () -> new AgentTaskEventProjection.Frame(AgentTaskEventProjection.TASK_EVENT, cursor,
+                        Map.of("version", cursor, "redacted", true), false));
+            });
+        }
+
+        private <T> void subscribe(Flux<T> source, Consumer<T> consumer) {
             final Disposable disposable;
             try {
                 disposable = source.subscribe(
-                        this::signal, this::failure, this::sourceComplete);
+                        consumer, this::failure, this::sourceComplete);
             } catch (RuntimeException exception) {
                 failure(exception);
                 return;
@@ -339,18 +404,17 @@ public class AgentTaskEventStreamController {
             }
         }
 
-        private void signal(ReplaySignal signal) {
+        private void send(String taskId, Supplier<AgentTaskEventProjection.Frame> projection) {
             boolean close = false;
             try {
                 synchronized (sendLock) {
                     if (terminal.get()) {
                         return;
                     }
-                    AgentTaskEventProjection.Frame frame =
-                            AgentTaskEventProjection.project(subject, signal);
+                    var frame = projection.get();
                     String type = AgentTaskEventProjection.RESYNC_REQUIRED.equals(frame.eventName()) ? "task.resync.required" : "task.event";
-                    String id = frame.id()==null ? "task:"+subject.taskId()+":resync:"+java.util.UUID.randomUUID()
-                            : eventId(subject.taskId(),frame.id());
+                    String id = frame.id()==null ? "task:"+taskId+":resync:"+java.util.UUID.randomUUID()
+                            : eventId(taskId,frame.id());
                     var message = cn.jia.core.entity.ProtocolMessage.event(requestId,type,id,frame.data());
                     SseEmitter.SseEventBuilder builder = SseEmitter.event().name(type).id(id)
                             .data(message, MediaType.APPLICATION_JSON);
