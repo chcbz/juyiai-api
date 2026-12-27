@@ -60,6 +60,8 @@ public class TeamSigning {
         var current=pool.targets(selected); distinct(current);
         var substitutes=pool.targets(alternate);
         var facts=materials.facts(s,root);
+        if (team.sources().stream().anyMatch(source->facts.inputs().stream().noneMatch(i->source.fileId().equals(i.fileId())
+                && source.version().equals(Integer.toString(i.version())) && source.byteLength()==i.byteLength() && source.sha256().equals(i.contentHash())))) throw stale();
         if (!team.equals(template.compile(assignments(current),team.sources(),rules.maxParallel()))
                 || !facts.requirement().equals(f.requirementDigest()) || facts.revision()!=f.requirementRevision()
                 || !facts.catalogue().equals(f.catalogueDigest()) || !bindingDigest(team,current).equals(f.bindingSetDigest())

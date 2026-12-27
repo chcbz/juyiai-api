@@ -63,6 +63,11 @@ public class TeamStore {
         change("INSERT INTO agent_team_target ("+KEYS+"plan_id,slot,agent_id,executor_owner_jiacn,binding_id,policy_revision,target_json) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 args(s,planId,t.slot(),t.executor().agentId(),t.executor().ownerJiacn(),t.executor().bindingId(),t.policyRevision(),json));
     }
+    public String target(TeamScope s,String planId,Target t) {
+        return one("SELECT target_json FROM agent_team_target WHERE "+S
+                +" AND plan_id=? AND slot=? AND agent_id=? AND executor_owner_jiacn=? AND binding_id=? AND policy_revision=?",
+                (r,i)->r.getString(1),args(s,planId,t.slot(),t.executor().agentId(),t.executor().ownerJiacn(),t.executor().bindingId(),t.policyRevision()));
+    }
     public List<NodeRef> refs(TeamScope s,long generation) {
         return db.query("SELECT node_id,work_item_id,adopted_version,reused_from_generation FROM agent_team_node_ref WHERE "+S+" AND generation=? ORDER BY node_id",
                 (r,i)->new NodeRef(r.getString(1),r.getString(2),r.getString(3),r.getLong(4)),args(s,generation));
@@ -131,6 +136,10 @@ public class TeamStore {
     public String basis(TeamScope s,long generation,String kind,String ref) {
         return one("SELECT basis_json FROM agent_team_basis WHERE "+S+" AND generation=? AND kind=? AND ref_id=?",
                 (r,i)->r.getString(1),args(s,generation,kind,ref));
+    }
+    public boolean asked(TeamScope s,long generation,String digest) {
+        return Boolean.TRUE.equals(one("SELECT EXISTS(SELECT 1 FROM agent_team_basis WHERE "+S+" AND generation=? AND kind='QUESTION' AND digest=?)",
+                (r,i)->r.getBoolean(1),args(s,generation,digest)));
     }
     public String pendingQuestion(TeamScope s,long generation) {
         return one("SELECT q.basis_json FROM agent_team_basis q WHERE "+S+" AND generation=? AND kind='QUESTION' AND NOT EXISTS ("

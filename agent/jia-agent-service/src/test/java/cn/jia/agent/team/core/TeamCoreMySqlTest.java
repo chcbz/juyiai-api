@@ -96,7 +96,13 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         var catalogue=mock(AgentTaskExecutionGrantService.class);
         when(catalogue.snapshotTaskInputsWithinLockedTask(S.owner(),"task")).thenReturn(new AgentTaskExecutionGrantService.InputCatalogue(HASH,
                 List.of(new AgentTaskExecutionGrantService.AuthorizedInput("file",1,"INPUT","text/plain",7,HASH))));
-        var materials=new TeamMaterials(catalogue,requirements,mock(PersonalWorkspaceDao.class));
+        var workspace=mock(PersonalWorkspaceDao.class);
+        var file=new PersonalWorkspaceFileEntity().setFileId("file").setOwnerJiacn("buyer").setState("ACTIVE")
+                .setSourceKind("UPLOAD").setOriginKind("USER_UPLOAD").setDisplayName("Brief");
+        file.setTenantId("0"); file.setClientId("client");
+        when(workspace.lockFile("0","client","buyer","file")).thenReturn(file);
+        when(workspace.findFile("0","client","buyer","file")).thenReturn(file);
+        var materials=new TeamMaterials(catalogue,requirements,workspace,mock(PersonalWorkspaceTaskLinkDao.class));
         var grants=mock(AgentTaskExecutionGrantDao.class);
         doAnswer(call->{
             AgentTaskExecutionGrantEntity grant=call.getArgument(0);

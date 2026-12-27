@@ -1,6 +1,8 @@
 package cn.jia.agent.service.impl.team.core;
 
 import cn.jia.agent.dao.PersonalWorkspaceDao;
+import cn.jia.agent.dao.PersonalWorkspaceTaskLinkDao;
+import cn.jia.agent.entity.PersonalWorkspaceFileEntity;
 import cn.jia.agent.entity.AgentTaskMetaEntity;
 import cn.jia.agent.service.*;
 import cn.jia.agent.team.*;
@@ -26,8 +28,10 @@ public class TeamMaterials {
     private final AgentTaskExecutionGrantService grants;
     private final AgentTaskRequirementSnapshotService requirements;
     private final PersonalWorkspaceDao workspace;
-    public TeamMaterials(AgentTaskExecutionGrantService grants,AgentTaskRequirementSnapshotService requirements,PersonalWorkspaceDao workspace) {
-        this.grants=grants; this.requirements=requirements; this.workspace=workspace;
+    private final PersonalWorkspaceTaskLinkDao links;
+    public TeamMaterials(AgentTaskExecutionGrantService grants,AgentTaskRequirementSnapshotService requirements,PersonalWorkspaceDao workspace,
+                         PersonalWorkspaceTaskLinkDao links) {
+        this.grants=grants; this.requirements=requirements; this.workspace=workspace; this.links=links;
     }
     public Facts facts(TeamScope s,AgentTaskMetaEntity root) {
         try {
@@ -40,9 +44,32 @@ public class TeamMaterials {
             var allowed=all.inputs().stream().filter(i->Set.of("INPUT","REFERENCE").contains(i.purpose())
                     && i.byteLength()>=1 && i.byteLength()<=32768 && i.version()>0 && TeamPlan.id(i.fileId())
                     && i.contentHash().matches("[0-9a-f]{64}")
-                    && i.contentMimeType().matches("(?i)text/(plain|markdown)(;\\s*charset=utf-8)?")).toList();
+                    && textMime(i.contentMimeType()) && transferable(s,i.fileId(),workspace.lockFile(s.tenantId(),s.clientId(),s.ownerJiacn(),i.fileId()))).toList();
             return new Facts(current.taskVersion(),current.requirementRevision(),current.sha256(),all.digest(),allowed);
         } catch (AgentTaskExecutionGrantException | AgentTaskRequirementReadException changed) { throw stale(); }
+    }
+    private static boolean textMime(String mime) {
+        return mime!=null && mime.matches("(?i)text/(plain|markdown)(;\\s*charset=utf-8)?");
+    }
+    // An earlier agent delivery is not proof of permission to transfer it to another provider.
+    private static boolean transferable(TeamScope s,String id,PersonalWorkspaceFileEntity file) {
+        return file!=null && s.tenantId().equals(file.getTenantId()) && s.clientId().equals(file.getClientId())
+                && s.ownerJiacn().equals(file.getOwnerJiacn()) && id.equals(file.getFileId()) && "ACTIVE".equals(file.getState())
+                && "UPLOAD".equals(file.getSourceKind()) && "USER_UPLOAD".equals(file.getOriginKind());
+    }
+    /** Live check only the node's own raw inputs. A FINAL with no raw source must not reopen either file. */
+    public void requireInputs(TeamScope s,TeamPlan plan,String nodeId) {
+        var allowed=plan.node(nodeId).sources();
+        for (var source:plan.sources().stream().filter(i->allowed.contains(i.slot())).sorted(Comparator.comparing(TeamPlan.Source::fileId)).toList()) {
+            String id=source.fileId(); int version=Integer.parseInt(source.version());
+            if (!transferable(s,id,workspace.lockFile(s.tenantId(),s.clientId(),s.ownerJiacn(),id))
+                    || !links.hasActiveExecutionInputLink(s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),id,version)) throw stale();
+            var row=workspace.findVersion(s.tenantId(),s.clientId(),s.ownerJiacn(),id,version);
+            if (row==null || !s.tenantId().equals(row.getTenantId()) || !s.clientId().equals(row.getClientId())
+                    || !s.ownerJiacn().equals(row.getOwnerJiacn()) || !id.equals(row.getFileId()) || !Objects.equals(version,row.getVersion())
+                    || !source.sha256().equals(row.getContentHash()) || !Objects.equals((long)source.byteLength(),row.getByteLength())
+                    || !textMime(row.getContentMimeType())) throw stale();
+        }
     }
     public List<Map<String,String>> files(TeamScope s,Facts facts) {
         return facts.inputs().stream().map(i->{

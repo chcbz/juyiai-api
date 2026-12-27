@@ -59,6 +59,8 @@ public class TeamAuthority implements TeamAccess {
                 || !TeamState.PURPOSE.equals(parent.getPolicyRevision()) || !TeamState.PURPOSE.equals(parent.getPermittedToolPolicyRef())
                 || !s.tenantId().equals(parent.getTenantId()) || !s.clientId().equals(parent.getClientId())
                 || !s.ownerJiacn().equals(parent.getOwnerJiacn()) || !s.taskId().equals(parent.getTaskId())
+                || !Objects.equals(c.frozen().requirementRevision(),parent.getRequirementRevision())
+                || !"[]".equals(parent.getInputScopeJson()) || !"[]".equals(parent.getPermittedOperationsJson())
                 || !r.grantId().equals(parent.getGrantId()) || !Objects.equals(r.grantVersion(),parent.getGrantVersion())
                 || !Objects.equals(r.assignmentRevision(),parent.getAssignmentRevision()) || !c.frozen().planDigest().equals(parent.getRequestHash())
                 || !lead.executor().agentId().equals(parent.getTargetAgentId()) || !lead.executor().ownerJiacn().equals(parent.getExecutorOwnerJiacn())
@@ -73,17 +75,22 @@ public class TeamAuthority implements TeamAccess {
             active(c);
             var ref=c.refs().stream().filter(n->n.nodeId().equals(nodeId) && n.workItemId().equals(workItemId)).findFirst().orElseThrow(TeamFailure::stale);
             var plan=c.frozen().plan(); var node=plan.node(nodeId); var target=c.frozen().target(node.slot());
-            if (!target.executor().equals(actor) || ref.reusedFromGeneration()!=0 || !ref.adoptedVersion().isEmpty()) throw stale();
+            if (!target.executor().equals(actor) || !canonical(target).equals(store.target(s,planId,target))
+                    || ref.reusedFromGeneration()!=0 || !ref.adoptedVersion().isEmpty()) throw stale();
             candidates.inFlight(s,plan.template(),target);
             var member=members.findByTaskAndAgentForUpdate(s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),actor.agentId());
             var item=work.findByTaskAndWorkItemId(s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),workItemId);
-            if (member==null || !Set.of("accepted","working").contains(member.getMemberStatus()) || item==null
+            String role=plan.lead().slot().equals(node.slot())?"coordinator":"worker";
+            if (member==null || !role.equals(member.getMemberRole()) || !actor.agentId().equals(member.getAgentId())
+                    || !s.taskId().equals(member.getTaskId()) || !s.ownerJiacn().equals(member.getOwnerJiacn())
+                    || !s.clientId().equals(member.getClientId()) || !s.tenantId().equals(member.getTenantId())
+                    || !Set.of("accepted","working").contains(member.getMemberStatus()) || item==null
+                    || !s.taskId().equals(item.getTaskId()) || !s.ownerJiacn().equals(item.getOwnerJiacn()) || !workItemId.equals(item.getWorkItemId())
+                    || !s.clientId().equals(item.getClientId()) || !s.tenantId().equals(item.getTenantId())
                     || !TeamState.WORK_TYPE.equals(item.getWorkType()) || !actor.agentId().equals(item.getAssigneeAgentId())
                     || !Set.of("ready","claimed","running","submitted").contains(item.getStatus())) throw stale();
             if (pending(s,generation).filter(q->q.affectedNodeIds().contains(nodeId)).isPresent()) throw stale();
-            var facts=materials.facts(s,root);
-            if (facts.revision()!=c.frozen().requirementRevision() || !facts.requirement().equals(c.frozen().requirementDigest())
-                    || !facts.catalogue().equals(c.frozen().catalogueDigest())) throw stale();
+            materials.requireInputs(s,plan,nodeId);
             return target;
         });
     }
@@ -125,7 +132,8 @@ public class TeamAuthority implements TeamAccess {
         locked(s,(root,c)->{
             var r=c.run(); active(c);
             var sink=c.frozen().plan().nodes().stream().filter(n->"FINAL".equals(n.kind())).findFirst().orElseThrow();
-            if (!planId.equals(r.planId()) || generation!=r.generation() || !q.affectedNodeIds().equals(List.of(sink.nodeId()))
+            if (!r.initialized() || !planId.equals(r.planId()) || generation!=r.generation() || !q.affectedNodeIds().equals(List.of(sink.nodeId()))
+                    || store.asked(s,generation,q.basisDigest()) || delivery(s,generation).isPresent()
                     || pending(s,generation).isPresent() || store.basis(s,generation,"QUESTION",q.questionId())!=null) throw stale();
             var item=work.findByTaskAndWorkItemId(s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),c.ref(sink.nodeId()).workItemId());
             if (item==null || !Set.of("pending","ready").contains(item.getStatus())) throw stale();

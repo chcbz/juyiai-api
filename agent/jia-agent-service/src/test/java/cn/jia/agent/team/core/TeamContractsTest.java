@@ -1,6 +1,11 @@
 package cn.jia.agent.team.core;
 
 import cn.jia.agent.service.impl.team.core.*;
+import cn.jia.agent.dao.PersonalWorkspaceDao;
+import cn.jia.agent.dao.PersonalWorkspaceTaskLinkDao;
+import cn.jia.agent.entity.PersonalWorkspaceFileEntity;
+import cn.jia.agent.entity.PersonalWorkspaceVersionEntity;
+import static org.mockito.Mockito.*;
 import cn.jia.agent.team.*;
 import cn.jia.agent.team.TeamState.*;
 import cn.jia.economy.task.TeamBilling;
@@ -66,6 +71,30 @@ class TeamContractsTest {
         assertEquals(TeamJson.digest(first),TeamJson.digest(second));
         assertThrows(TeamFailure.class,()->TeamRequests.parse("CONFIRM",TeamJson.object(prefix+a+","+a+"]}")));
         assertEquals("{\"\ue000\":\"\\u000a\",\"😀\":\"é\"}",TeamJson.canonical(Map.of("😀","é","\ue000","\n")));
+    }
+    @Test void activeNodeCannotOpenSiblingAndFinalDoesNotReopenEitherSource() {
+        var workspace=mock(PersonalWorkspaceDao.class); var links=mock(PersonalWorkspaceTaskLinkDao.class);
+        var materials=new TeamMaterials(null,null,workspace,links);
+        var scope=new TeamScope("0","web","buyer","task");
+        var plan=TeamTemplates.resolve("notice:1",List.of("basis","notice")).compile(Map.of("base","a","change","b"),
+                List.of(new TeamPlan.Source("base","first","1",HASH,7),new TeamPlan.Source("change","second","2",HASH,10)),2);
+        materials.requireInputs(scope,plan,"merge");
+        verifyNoInteractions(workspace,links);
+        var file=new PersonalWorkspaceFileEntity().setFileId("first").setOwnerJiacn("buyer").setState("ACTIVE")
+                .setSourceKind("UPLOAD").setOriginKind("USER_UPLOAD");
+        file.setTenantId("0");file.setClientId("web");
+        var version=new PersonalWorkspaceVersionEntity().setFileId("first").setOwnerJiacn("buyer").setVersion(1)
+                .setByteLength(7L).setContentHash(HASH).setContentMimeType("text/plain");
+        version.setTenantId("0");version.setClientId("web");
+        when(workspace.lockFile("0","web","buyer","first")).thenReturn(file);
+        when(workspace.findVersion("0","web","buyer","first",1)).thenReturn(version);
+        when(links.hasActiveExecutionInputLink("0","web","buyer","task","first",1)).thenReturn(true,false);
+        materials.requireInputs(scope,plan,"base");
+        verify(workspace,never()).lockFile("0","web","buyer","second");
+        assertThrows(TeamFailure.class,()->materials.requireInputs(scope,plan,"base"));
+        file.setOriginKind("AGENT_DELIVERY");
+        assertThrows(TeamFailure.class,()->materials.requireInputs(scope,plan,"base"));
+        verify(workspace,times(1)).findVersion("0","web","buyer","first",1);
     }
     @Test void materialMustBeInLockedCatalogueAtExactRevision() {
         var facts=new TeamMaterials.Facts(0,1,HASH,HASH,List.of(new cn.jia.agent.service.AgentTaskExecutionGrantService.AuthorizedInput(
