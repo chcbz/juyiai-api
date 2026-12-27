@@ -35,9 +35,11 @@ public class EsSecurityContextConfig {
     @Bean
     public FilterRegistrationBean<MinimalGreyTenantRouteFilter> minimalGreyTenantRouteFilter(
             @Value("${cyf.security.fixed-tenant.enabled:false}") boolean enabled,
-            @Value("${cyf.security.fixed-tenant.tenant-id:}") String tenantId) {
+            @Value("${cyf.security.fixed-tenant.tenant-id:}") String tenantId,
+            FixedTenantAdmissionPolicy admission, org.springframework.core.env.Environment env) {
         FilterRegistrationBean<MinimalGreyTenantRouteFilter> bean = new FilterRegistrationBean<>();
-        bean.setFilter(new MinimalGreyTenantRouteFilter(enabled, tenantId));
+        bean.setFilter(new MinimalGreyTenantRouteFilter(enabled, tenantId,
+                env.matchesProfiles("grey") ? admission.clientId() : null));
         bean.addUrlPatterns("/*");
         bean.setOrder(3);
         return bean;

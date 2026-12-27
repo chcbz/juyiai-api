@@ -23,6 +23,17 @@ class HallReadServiceImplTest {
                 nullable(Long.class), nullable(String.class), nullable(String.class), anyInt())).thenReturn(List.of());
         service = new HallReadServiceImpl(dao, () -> 1000L);
     }
+    @Test void greyOverviewOnlyAdmitsConfiguredPartitionAndLeavesItemsClosed() {
+        var local = new HallReadServiceImpl(dao, () -> 1000L, false,
+                new cn.jia.core.security.FixedTenantAdmissionPolicy("grey", "client-a"));
+        var scope = new OwnerScope("grey", "client-a", "owner-a");
+        assertThrows(HallReadService.Failure.class, () -> service.overview(scope));
+        assertThrows(HallReadService.Failure.class, () -> local.overview(SCOPE));
+        assertThrows(HallReadService.Failure.class, () -> local.overview(new OwnerScope("grey", "other", "owner-a")));
+        assertThrows(HallReadService.Failure.class, () -> local.items(scope, null, null, null, null));
+        verifyNoInteractions(dao);
+        assertEquals("complete", local.overview(scope).sections().get("recent").status());
+    }
     @Test void overviewIsIndependentAndExplicitAboutUnknownActionEvidence() {
         service.items(SCOPE, "task", "recent", "changed filter", null);
         var result = service.overview(SCOPE);

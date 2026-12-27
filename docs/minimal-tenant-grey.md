@@ -1,5 +1,18 @@
 # Minimal tenant grey process
 
+## 本机上线前回归：`grey`
+
+只使用 `grey`，不叠加 `prod`、`dev`、`schema-maintenance`。旧 `minimal-grey` 不启用执行队列。
+
+1. 准备本机专用 MySQL `127.0.0.1:13306/juyiai_grey`（已有基线结构、测试身份和 OAuth 客户端）及独占 Redis `127.0.0.1:16479`。禁止转发生产端口、使用生产凭证或导入真实待执行任务。应用账号只授本库 DML。启动不建表、不补列、不种数据。
+2. 环境提供 `CYF_BUSINESS_TENANT_ID`（非生产）、`CYF_BUSINESS_CLIENT_ID`（单个测试客户端）、`CYF_LOCAL_DATABASE_USER`、`CYF_LOCAL_DATABASE_PASSWORD`、`CYF_LOCAL_REDIS_PASSWORD`（专用 Redis 必须设置非空密码）、`CYF_LOCAL_STATE_ROOT`（当前用户私有目录）。默认 API `http://127.0.0.1:10029`，OAuth 回调和前端本地代理均指向本机。
+3. API 根目录执行 `SPRING_PROFILES_ACTIVE=grey flock /tmp/cyf-gradle.lock ./gradlew :starter:bootRun`。先检查 `/actuator/health` 和日志，确认未连接外部资源。默认不领任务；检查两类节点（空节点、`grey-local`）待执行数据后，加 `CYF_LOCAL_QUEUE_ENABLED=true` 重启。会运行当前分区已注册的任务，不仅限于私聊。
+4. 使用独立 Runtime 安装、工作目录和测试账号绑定本机 API。验收：发送纯文本、收到回复、重新打开仍能看到；验证其他 tenant/client 的任务版本和租约不变。只收到提交回执不算通过。结束后停止本地 Runtime、API 和专用依赖，不切换生产流量。
+
+验收边界：`grey` 的用户 JWT 可读本分区的聚义厅概览、本人会话文件关联。依赖已有 hall、task、会话关联基线；概览还要核对各分区状态，不能只看 HTTP 200。定时委托提案与登录发奖不在最小范围，相关请求预期 403，不启用钱包或委托任务。普通私聊的模型汇总仅作为证据，`PENDING_USAGE` 不表示免费或已结算，不能据此扣款。
+
+## 旧版 `minimal-grey` 范围记录
+
 Scope checked 2026-10-29 against integration of API develop d24268d3be and grey 5f59833cec.
 This is a minimal local tenant-1 validation profile, not a production switch or a complete multi-tenant rollout.
 Public interface guidance is `/home/isp/wsps/cyf/api/docs/interface-standard.md` v1.4 (workspace rule;

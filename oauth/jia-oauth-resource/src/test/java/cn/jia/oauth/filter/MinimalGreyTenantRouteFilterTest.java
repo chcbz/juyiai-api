@@ -1,6 +1,10 @@
 package cn.jia.oauth.filter;
 
 import cn.jia.core.context.EsContextHolder;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.authentication.TestingAuthenticationToken;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -9,13 +13,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MinimalGreyTenantRouteFilterTest {
-    @AfterEach void clear() { EsContextHolder.clearContext(); }
+    @AfterEach void clear() { EsContextHolder.clearContext(); SecurityContextHolder.clearContext(); }
     @Test void disabledNormalDeploymentDoesNotApplyRouteGate() throws Exception {
         EsContextHolder.getContext().setTenantId("0");
         var request = new MockHttpServletRequest("POST", "/agent/tasks");
         var response = new MockHttpServletResponse();
         AtomicBoolean called = new AtomicBoolean();
-        new MinimalGreyTenantRouteFilter(false, "").doFilter(request, response, (a,b) -> called.set(true));
+        new MinimalGreyTenantRouteFilter(false, "", null).doFilter(request, response, (a,b) -> called.set(true));
         assertTrue(called.get());
     }
     @Test void fixedModeRejectsUnauthenticatedAndTenantZeroBusinessNamespaces() throws Exception {
@@ -73,16 +77,77 @@ class MinimalGreyTenantRouteFilterTest {
             assertDenied(route[0], base + route[1]);
     }
 
+    @Test void executionRequiresNativeAuthenticationAndExactTenantMethodAndPath() throws Exception {
+        String commands = "/internal/agent/executions/commands";
+        String run = "/internal/agent/executions/e1/runs/r1/";
+        EsContextHolder.getContext().setTenantId("1");
+        EsContextHolder.getContext().setClientId("grey-client");
+        assertDenied("GET", commands);
+        var auth = new TestingAuthenticationToken("runtime", null, "AGENT_RUNTIME_NARROW");
+        var jwt = Jwt.withTokenValue("test").header("alg", "none").subject("user").build();
+        SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(jwt, auth.getAuthorities()));
+        assertDenied("GET", commands);
+        SecurityContextHolder.getContext().setAuthentication(auth);
+        EsContextHolder.getContext().setClientId("other-client");
+        assertDenied("GET", commands);
+        EsContextHolder.getContext().setClientId("grey-client");
+        assertPassed("GET", commands);
+        for (String op : new String[]{"lease", "lease/renew", "inputs", "activity", "resume", "usage",
+                "failure", "result-commits/m1"}) assertPassed("POST", run + op);
+        assertDenied("POST", commands);
+        assertDenied("GET", run + "lease");
+        for (String op : new String[]{"lease/", "lease%2frenew", "result-commits/..", "effects/id/start",
+                "provider-usage", "business/a/commit"}) assertDenied("POST", run + op);
+        for (boolean browser : new boolean[]{false, true}) {
+            var req = new MockHttpServletRequest("GET", commands);
+            if (browser) req.addHeader("Origin", "https://example.invalid"); else req.setQueryString("a=b");
+            var res = new MockHttpServletResponse();
+            new MinimalGreyTenantRouteFilter(true, "1", "grey-client").doFilter(req, res, (a,b) -> fail());
+            assertEquals(403, res.getStatus());
+        }
+        EsContextHolder.getContext().setTenantId("0");
+        assertDenied("GET", commands);
+        assertDenied("POST", run + "lease");
+    }
+
+    @Test void greyReadOnlyRequiresMatchingUserAndDoesNotEnableGrantsOrCommissionWrites() throws Exception {
+        EsContextHolder.getContext().setTenantId("1");
+        EsContextHolder.getContext().setClientId("grey-client");
+        String links = "/agent/conversations/123/file-links";
+        assertDenied("GET", links);
+        var jwt = Jwt.withTokenValue("test").header("alg", "none").subject("user")
+                .claim("tenant_id", "1").claim("client_id", "grey-client").build();
+        SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(jwt, java.util.List.of()));
+        for (String route : new String[]{links, "/agent/hall/overview"}) {
+            assertPassed("GET", route);
+            assertDenied("POST", route);
+            assertDenied("DELETE", route);
+            EsContextHolder.getContext().setClientId("other");
+            assertDenied("GET", route);
+            EsContextHolder.getContext().setClientId("grey-client");
+            var response = new MockHttpServletResponse();
+            new MinimalGreyTenantRouteFilter(true, "1", null).doFilter(
+                    new MockHttpServletRequest("GET", route), response, (a,b) -> fail());
+            assertEquals(403, response.getStatus());
+        }
+        assertDenied("GET", "/agent/conversations/0/file-links");
+        assertDenied("GET", "/agent/hall/items");
+        assertDenied("POST", "/economy/events");
+        assertDenied("POST", "/agent/my-schedules/plans/conversations/123/proposals/confirm");
+        EsContextHolder.getContext().setTenantId("0");
+        assertDenied("GET", links);
+    }
+
     private void assertPassed(String method, String path) throws Exception {
         var request = new MockHttpServletRequest(method, path); var response = new MockHttpServletResponse();
         AtomicBoolean called = new AtomicBoolean();
-        new MinimalGreyTenantRouteFilter(true, "1").doFilter(request, response, (a,b) -> called.set(true));
+        new MinimalGreyTenantRouteFilter(true, "1", "grey-client").doFilter(request, response, (a,b) -> called.set(true));
         assertTrue(called.get(), method + " " + path);
     }
     private void assertDenied(String method, String path) throws Exception {
         var request = new MockHttpServletRequest(method, path); var response = new MockHttpServletResponse();
         AtomicBoolean called = new AtomicBoolean();
-        new MinimalGreyTenantRouteFilter(true, "1").doFilter(request, response, (a,b) -> called.set(true));
+        new MinimalGreyTenantRouteFilter(true, "1", "grey-client").doFilter(request, response, (a,b) -> called.set(true));
         assertFalse(called.get()); assertEquals(403, response.getStatus(), method + " " + path);
     }
 }

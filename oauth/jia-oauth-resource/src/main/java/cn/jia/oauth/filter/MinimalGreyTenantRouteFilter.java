@@ -10,6 +10,8 @@ import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
@@ -26,10 +28,18 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
     private static final Set<String> CHAT_POST = Set.of("/chat/stream", "/chat/stop_stream",
             "/chat/conversation/list", "/chat/conversation/update");
 
+    private static final String EXECUTION_ID = "[A-Za-z0-9][A-Za-z0-9._:-]{0,99}";
+    private static final Pattern EXECUTION_POST = Pattern.compile("/internal/agent/executions/" + EXECUTION_ID
+            + "/runs/" + EXECUTION_ID + "/(?:lease(?:/renew)?|inputs|activity|resume|usage|failure|result-commits/"
+            + EXECUTION_ID + ")");
+
     private final boolean enabled;
     private final String fixedTenantId;
 
-    public MinimalGreyTenantRouteFilter(boolean enabled, String fixedTenantId) {
+    private final String greyClient;
+
+    public MinimalGreyTenantRouteFilter(boolean enabled, String fixedTenantId, String greyClient) {
+        this.greyClient = greyClient;
         this.enabled = enabled;
         this.fixedTenantId = enabled ? TenantClaimPolicy.exact(fixedTenantId) : null;
     }
@@ -45,7 +55,7 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
         if (publicInfrastructureAllowed(http.getMethod(), path)
                 || runtimeBootstrapAllowed(http.getMethod(), path)
                 || fixedTenantId.equals(EsContextHolder.getContext().getTenantId())
-                && allowed(http.getMethod(), path)) {
+                && (allowed(http.getMethod(), path) || greyReadAllowed(http, path) || runtimeExecutionAllowed(http, path))) {
             chain.doFilter(request, response);
             return;
         }
@@ -55,6 +65,29 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
         denied.setContentType("application/json");
         denied.setHeader("Cache-Control", "private, no-store");
         denied.getWriter().write("{\"code\":\"FIXED_TENANT_ROUTE_UNSUPPORTED\",\"msg\":\"Route is not enabled for the minimal tenant\"}");
+    }
+
+    private boolean greyReadAllowed(HttpServletRequest http, String path) {
+        if (greyClient == null || greyClient.isBlank() || !"GET".equals(http.getMethod())
+                || !greyClient.equals(EsContextHolder.getContext().getClientId())) return false;
+        if (!(SecurityContextHolder.getContext().getAuthentication() instanceof JwtAuthenticationToken jwt)
+                || !jwt.isAuthenticated() || !fixedTenantId.equals(jwt.getToken().getClaims().get("tenant_id"))
+                || !greyClient.equals(jwt.getToken().getClaims().get("client_id"))) return false;
+        return "/agent/hall/overview".equals(path)
+                || path.matches("/agent/conversations/[1-9][0-9]{0,18}/file-links");
+    }
+
+    private boolean runtimeExecutionAllowed(HttpServletRequest http, String path) {
+        if (greyClient == null || greyClient.isBlank()
+                || !greyClient.equals(EsContextHolder.getContext().getClientId())) return false;
+        if (http.getQueryString() != null || http.getHeader("Origin") != null) return false;
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated() || auth instanceof JwtAuthenticationToken
+                || auth.getAuthorities().stream().noneMatch(a -> "AGENT_RUNTIME_NARROW".equals(a.getAuthority()))) {
+            return false;
+        }
+        return "GET".equals(http.getMethod()) && "/internal/agent/executions/commands".equals(path)
+                || "POST".equals(http.getMethod()) && EXECUTION_POST.matcher(path).matches();
     }
 
     static boolean publicInfrastructureAllowed(String method, String path) {

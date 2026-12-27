@@ -15,9 +15,13 @@ import static org.mockito.Mockito.*;
 
 class TaskSchedulingConfigurationTest {
     private AnnotationConfigApplicationContext context(Map<String, Object> properties, RedissonClient redis) {
+        return context(properties, redis, null);
+    }
+    private AnnotationConfigApplicationContext context(Map<String, Object> properties, RedissonClient redis, String client) {
         var context = new AnnotationConfigApplicationContext();
+        if (properties.containsKey("profile")) context.getEnvironment().setActiveProfiles((String) properties.get("profile"));
         context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("test", properties));
-        context.registerBean(FixedTenantAdmissionPolicy.class, () -> new FixedTenantAdmissionPolicy("tenant", null));
+        context.registerBean(FixedTenantAdmissionPolicy.class, () -> new FixedTenantAdmissionPolicy("tenant", client));
         context.registerBean(ScheduledWorkMapper.class, () -> mock(ScheduledWorkMapper.class));
         context.registerBean(cn.jia.task.mapper.CronScheduleMapper.class, () -> mock(cn.jia.task.mapper.CronScheduleMapper.class));
         context.registerBean(PlatformTransactionManager.class, () -> mock(PlatformTransactionManager.class));
@@ -43,6 +47,28 @@ class TaskSchedulingConfigurationTest {
             verifyNoInteractions(context.getBean(cn.jia.task.mapper.CronScheduleMapper.class));
             assertTrue(context.getBeansOfType(TaskSchedulingRuntime.class).isEmpty());
             verifyNoInteractions(redis);
+        }
+    }
+    @Test void fixedWorkerNeedsGreyOptInAndExplicitClient() {
+        var redis = mock(RedissonClient.class);
+        var props = new java.util.HashMap<String, Object>();
+        props.put("profile", "grey");
+        props.put("cyf.security.fixed-tenant.enabled", "true");
+        props.put("cyf.task.scheduling.enabled", "true");
+        for (var name : new String[]{"workers", "control-workers", "batch-size", "lease-ms", "retry-ms",
+                "recovery-ms", "owner-retry-ms"}) props.put("cyf.task.scheduling." + name, name.endsWith("ms") ? "60000" : "1");
+        props.put("cyf.task.scheduling.node-id", "grey-local");
+        try (var ctx = context(props, redis, "grey-client")) {
+            assertTrue(ctx.getBeansOfType(TaskSchedulingRuntime.class).isEmpty());
+        }
+        props.put("CYF_LOCAL_QUEUE_ENABLED", "true");
+        assertThrows(org.springframework.beans.factory.BeanCreationException.class, () -> context(props, redis));
+        try (var ctx = context(props, redis, "grey-client")) {
+            assertEquals(1, ctx.getBeansOfType(TaskSchedulingRuntime.class).size());
+        }
+        props.put("profile", "minimal-grey");
+        try (var ctx = context(props, redis, "grey-client")) {
+            assertTrue(ctx.getBeansOfType(TaskSchedulingRuntime.class).isEmpty());
         }
     }
     @Test void configuredRuntimeWaitsForApplicationReadyRatherThanClaimingDuringConstruction() {

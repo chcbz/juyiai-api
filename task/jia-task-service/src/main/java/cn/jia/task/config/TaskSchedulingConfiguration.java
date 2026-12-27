@@ -11,6 +11,10 @@ import cn.jia.task.scheduling.TaskSchedulingRuntime;
 import org.redisson.api.RedissonClient;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Condition;
+import org.springframework.context.annotation.ConditionContext;
+import org.springframework.context.annotation.Conditional;
+import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -32,12 +36,26 @@ public class TaskSchedulingConfiguration {
         return new CronScheduleDispatcher(mapper, clock, store, scope, registry, transactions);
     }
 
+    static final class RuntimeEnabled implements Condition {
+        @Override public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            Environment env = context.getEnvironment();
+            String fixed = env.getProperty("cyf.security.fixed-tenant.enabled", "false");
+            return "false".equalsIgnoreCase(fixed) || ("true".equalsIgnoreCase(fixed)
+                    && java.util.Arrays.equals(env.getActiveProfiles(), new String[]{"grey"})
+                    && env.getProperty("CYF_LOCAL_QUEUE_ENABLED", Boolean.class, false));
+        }
+    }
+
     @Bean(destroyMethod = "close")
-    @ConditionalOnProperty(name = "cyf.security.fixed-tenant.enabled", havingValue = "false", matchIfMissing = true)
+    @Conditional(RuntimeEnabled.class)
     public TaskSchedulingRuntime taskSchedulingRuntime(ScheduledWorkStore store, JobRegistry registry,
             RedissonClient redis, FixedTenantAdmissionPolicy scope, Environment environment) {
         // Deployment chooses capacity/recovery settings explicitly, rather than inheriting an arbitrary library limit.
         String prefix = "cyf.task.scheduling.";
+        if (environment.getProperty("cyf.security.fixed-tenant.enabled", Boolean.class, false)
+                && (scope.clientId() == null || environment.getRequiredProperty(prefix + "node-id").isBlank())) {
+            throw new IllegalStateException("Grey workers require a fixed client and node ID");
+        }
         return new TaskSchedulingRuntime(store, registry, redis, scope,
                 environment.getRequiredProperty(prefix + "node-id"),
                 environment.getRequiredProperty(prefix + "workers", Integer.class),

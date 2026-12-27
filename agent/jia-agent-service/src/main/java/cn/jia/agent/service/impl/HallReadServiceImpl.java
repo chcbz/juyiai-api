@@ -1,6 +1,8 @@
 package cn.jia.agent.service.impl;
 
 import cn.jia.agent.dao.HallReadDao;
+import cn.jia.core.security.FixedTenantAdmissionPolicy;
+import org.springframework.core.env.Environment;
 import cn.jia.agent.entity.HallItemRow;
 import cn.jia.agent.service.HallReadService;
 import cn.jia.agent.service.HallPrivateMarkService;
@@ -41,20 +43,28 @@ public class HallReadServiceImpl implements HallReadService {
     private final HallReadDao reads;
     private final LongSupplier clock;
     private final boolean formalEnabled;
+    private final FixedTenantAdmissionPolicy greyOverview;
 
     public HallReadServiceImpl(HallReadDao reads) { this(reads, System::currentTimeMillis, false); }
-    @Inject public HallReadServiceImpl(HallReadDao reads,
+    @Inject public HallReadServiceImpl(HallReadDao reads, FixedTenantAdmissionPolicy admission, Environment environment,
             @Value("${jia.agent.formal-delivery.enabled:false}") boolean formalEnabled) {
+        this(reads, System::currentTimeMillis, formalEnabled, environment.matchesProfiles("grey") ? admission : null);
+    }
+    public HallReadServiceImpl(HallReadDao reads, boolean formalEnabled) {
         this(reads, System::currentTimeMillis, formalEnabled);
     }
     HallReadServiceImpl(HallReadDao reads, LongSupplier clock) { this(reads, clock, false); }
     HallReadServiceImpl(HallReadDao reads, LongSupplier clock, boolean formalEnabled) {
+        this(reads, clock, formalEnabled, null);
+    }
+    HallReadServiceImpl(HallReadDao reads, LongSupplier clock, boolean formalEnabled, FixedTenantAdmissionPolicy greyOverview) {
+        this.greyOverview = greyOverview;
         this.reads = Objects.requireNonNull(reads); this.clock = Objects.requireNonNull(clock);
         this.formalEnabled = formalEnabled;
     }
 
     @Override public Overview overview(OwnerScope scope) {
-        requireScope(scope);
+        requireScope(scope, greyOverview);
         long asOf = clock.getAsLong();
         Section recent = section(scope, "all", "recent", "", null, asOf);
         Section needsAction = section(scope, "all", "needsAction", "", null, asOf);
@@ -63,7 +73,7 @@ public class HallReadServiceImpl implements HallReadService {
     }
 
     @Override public Items items(OwnerScope scope, String kind, String view, String q, String cursor) {
-        requireScope(scope);
+        requireScope(scope, null);
         kind = kind == null ? "all" : kind;
         view = view == null ? "recent" : view;
         q = q == null ? "" : q.strip();
@@ -248,9 +258,14 @@ public class HallReadServiceImpl implements HallReadService {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes.toByteArray()));
         } catch (IOException | NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
     }
-    private static void requireScope(OwnerScope scope) {
-        if (scope == null || !"0".equals(scope.tenantId()) || !id(scope.clientId(), 50)
-                || !id(scope.ownerJiacn(), 50) || "0".equals(scope.ownerJiacn())) throw bad();
+    private static void requireScope(OwnerScope scope, FixedTenantAdmissionPolicy grey) {
+        if (scope == null || !id(scope.clientId(), 50) || !id(scope.ownerJiacn(), 50)
+                || "0".equals(scope.ownerJiacn())) throw bad();
+        if (grey == null) {
+            if (!"0".equals(scope.tenantId())) throw bad();
+        } else if (!grey.businessTenantId().equals(scope.tenantId()) || !scope.clientId().equals(grey.clientId())) {
+            throw bad();
+        }
     }
     private static boolean id(String value, int max) {
         return value != null && !value.isBlank() && value.equals(value.strip()) && text(value, max, false);
