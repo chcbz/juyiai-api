@@ -49,6 +49,8 @@ import java.util.UUID;
 /** Durable, exact-scope admission and Agent callback boundary for Juyi Hall chat turns. */
 @Service
 public class ChatDeliberationService implements TaskDiscussionCancellation {
+    @org.springframework.beans.factory.annotation.Autowired
+    private cn.jia.chat.service.TeamChatService teamChat;
     private org.springframework.context.ApplicationEventPublisher outboxEvents;
     @org.springframework.beans.factory.annotation.Autowired
     public void setOutboxEvents(org.springframework.context.ApplicationEventPublisher value) { outboxEvents = value; }
@@ -597,6 +599,7 @@ public class ChatDeliberationService implements TaskDiscussionCancellation {
         if ("private".equals(scope.scopeType())) {
             throw invalid("Private conversations require native admission");
         }
+        if (teamChat!=null && teamChat.marked(tenantId,clientId,ownerJiacn,scope.taskId())) throw unavailable();
         // Only server-resolved typed catalogues can admit an empty USER body. Browser metadata
         // and generic chat/inspection callers do not acquire this capability.
         boolean attachmentOnly = "bounty".equals(scope.scopeType()) && scope.targetAgentIds().size() == 1

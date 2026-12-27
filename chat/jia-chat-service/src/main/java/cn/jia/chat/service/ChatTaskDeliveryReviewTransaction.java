@@ -15,6 +15,8 @@ import java.util.Objects;
 /** Independent bean: root -> operation -> formal delivery/work item; decision and receipt commit together. */
 @Service
 public class ChatTaskDeliveryReviewTransaction {
+    @org.springframework.beans.factory.annotation.Autowired
+    private cn.jia.chat.service.TeamChatService teamChat;
     private final AgentTaskMutationTransaction mutations;
     private final ChatTaskDeliveryReviewStore store;
     private final AgentTaskFormalDeliveryReadService deliveries;
@@ -34,6 +36,7 @@ public class ChatTaskDeliveryReviewTransaction {
     @Transactional(rollbackFor = Exception.class)
     public Receipt commit(Scope s, String task, String operationId, Accept command) {
         return mutations.executeWithLockedTaskRootInOwnerScope(s.tenantId(), s.clientId(), s.ownerJiacn(), task, root -> {
+            if (teamChat!=null && teamChat.marked(s.tenantId(),s.clientId(),s.ownerJiacn(),task)) throw new Conflict();
             var operation = store.require(s, task, operationId, true);
             ChatTaskDeliveryReviewStore.requireDigest(operation, ChatDeliveryReviewContract.requestDigest(command));
             if (!"PROCESSING".equals(operation.state())) return ChatTaskDeliveryReviewStore.committedReceipt(operation);

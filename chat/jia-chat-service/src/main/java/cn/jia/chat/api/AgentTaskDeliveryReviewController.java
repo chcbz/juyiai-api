@@ -1,5 +1,10 @@
 package cn.jia.chat.api;
 
+import cn.jia.agent.team.*;
+import cn.jia.agent.service.impl.team.core.TeamFailure;
+import cn.jia.core.security.FixedTenantAdmissionPolicy;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import cn.jia.chat.service.ChatDeliveryReviewContract;
 import cn.jia.chat.service.ChatDeliveryReviewContract.*;
 import cn.jia.chat.service.ChatTaskDeliveryReviewService;
@@ -40,11 +45,47 @@ public final class AgentTaskDeliveryReviewController {
     public AgentTaskDeliveryReviewController(ChatTaskDeliveryReviewService service, HumanSenderIdentityResolver identities, TenantScopeResolver tenants, ChatTaskDeliveryReviewReadService reads) {
         this.service = service; this.reads = reads; this.identities = identities; this.tenants = tenants;
     }
+    private ObjectProvider<TeamAccess> access;
+    private ObjectProvider<TeamReview> reviews;
+    private FixedTenantAdmissionPolicy admission;
+    @Autowired
+    public void teams(ObjectProvider<TeamAccess> access,ObjectProvider<TeamReview> reviews,FixedTenantAdmissionPolicy admission) {
+        this.access=access; this.reviews=reviews; this.admission=admission;
+    }
+    private record Team(TeamScope scope,String payer,TeamReview review) { }
+    private Team team(Scope s,String task,HttpServletRequest request,Authentication auth) {
+        if (access==null) return null; // standalone single-task adapter
+        var authority=access.getIfUnique();
+        if (authority==null) throw TeamFailure.unavailable();
+        TeamScope scope;
+        try { scope=new TeamScope(s.tenantId(),s.clientId(),s.ownerJiacn(),task); }
+        catch (IllegalArgumentException invalid) { throw new BadRequest(); }
+        if (!authority.marked(scope)) return null;
+        var actor=TeamChatWire.actor(auth,admission,request);
+        if (!actor.ownerJiacn().equals(scope.ownerJiacn()) || !actor.clientId().equals(scope.clientId())
+                || !admission.businessTenantId().equals(scope.tenantId())) throw TeamFailure.missing();
+        var review=reviews.getIfUnique();
+        if (review==null) throw TeamFailure.unavailable();
+        return new Team(scope,actor.actorId(),review);
+    }
+    @ExceptionHandler(TeamPortException.class)
+    public ResponseEntity<JsonResult<Void>> teamError(TeamPortException failure) {
+        return error(HttpStatus.valueOf(failure.status()),failure.code());
+    }
     @PostMapping(value = "/delivery-review-operations", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<JsonResult<Receipt>> accept(@PathVariable String taskId,
             @RequestHeader(value = "Idempotency-Key", required = false) String key,
             HttpServletRequest request, Authentication authentication) {
         Scope scope = scope(authentication); noQuery(request);
+        Team team=team(scope,taskId,request,authentication);
+        if (team!=null) {
+            String messageKey=TeamChatWire.key(request);
+            TeamReview.Accept decision;
+            try { decision=TeamChatWire.accept(JSON.readTree(ApiJsonInput.readData(request,MAX_BODY*3,true))); }
+            catch (Exception malformed) { throw TeamFailure.invalid(); }
+            var result=team.review().accept(team.scope(),team.payer(),messageKey,decision);
+            return response(HttpStatus.OK,JsonResult.success(TeamChatWire.receipt(result,taskId,decision.deliveryId(),null)));
+        }
         Accept command;
         try { command = ChatDeliveryReviewContract.parse(JSON.readTree(ApiJsonInput.readData(request, MAX_BODY, true))); }
         catch (Exception failure) { throw new BadRequest(); }
@@ -55,17 +96,34 @@ public final class AgentTaskDeliveryReviewController {
     @GetMapping(value = "/delivery-review-operations/request", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<JsonResult<Receipt>> byKey(@PathVariable String taskId,
             @RequestHeader(value = "Idempotency-Key", required = false) String key, HttpServletRequest request, Authentication authentication) {
-        noQuery(request); return response(HttpStatus.OK, JsonResult.success(service.byKey(scope(authentication), taskId, key)));
+        noQuery(request); Scope s=scope(authentication); Team team=team(s,taskId,request,authentication);
+        if (team!=null) {
+            var result=team.review().receipt(team.scope(),team.payer(),TeamChatWire.key(request),null);
+            return response(HttpStatus.OK,JsonResult.success(TeamChatWire.receipt(result,taskId,null,null)));
+        }
+        return response(HttpStatus.OK, JsonResult.success(service.byKey(s, taskId, key)));
     }
     @GetMapping(value = "/delivery-review-operations/{operationId}", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<JsonResult<Receipt>> byOperation(@PathVariable String taskId, @PathVariable String operationId,
             HttpServletRequest request, Authentication authentication) {
-        noQuery(request); return response(HttpStatus.OK, JsonResult.success(service.byOperation(scope(authentication), taskId, operationId)));
+        noQuery(request); Scope s=scope(authentication); Team team=team(s,taskId,request,authentication);
+        if (team!=null) {
+            if (request.getHeader("Idempotency-Key")!=null || !TeamPlan.id(operationId)) throw TeamFailure.invalid();
+            var result=team.review().receipt(team.scope(),team.payer(),null,operationId);
+            return response(HttpStatus.OK,JsonResult.success(TeamChatWire.receipt(result,taskId,null,operationId)));
+        }
+        return response(HttpStatus.OK, JsonResult.success(service.byOperation(s, taskId, operationId)));
     }
     @GetMapping(value = "/delivery-review-context", produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<JsonResult<ChatTaskDeliveryReviewReadService.Context>> context(@PathVariable String taskId,
+    public ResponseEntity<?> context(@PathVariable String taskId,
             HttpServletRequest request, Authentication authentication) {
-        noQuery(request); return response(HttpStatus.OK, JsonResult.success(reads.read(scope(authentication), taskId)));
+        noQuery(request); Scope s=scope(authentication); Team team=team(s,taskId,request,authentication);
+        if (team!=null) {
+            var context=team.review().context(team.scope(),team.payer());
+            if (context==null || !taskId.equals(context.get("taskId")) || !Integer.valueOf(3).equals(context.get("schemaVersion"))) throw TeamFailure.unavailable();
+            return response(HttpStatus.OK,JsonResult.success(context));
+        }
+        return response(HttpStatus.OK, JsonResult.success(reads.read(s, taskId)));
     }
     @GetMapping(value = "/delivery-review-history", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<JsonResult<ChatTaskDeliveryReviewReadService.HistoryPage>> history(@PathVariable String taskId,
@@ -78,7 +136,9 @@ public final class AgentTaskDeliveryReviewController {
             if (!value.matches("[1-9][0-9]{0,18}")) throw new BadRequest();
             try { before = Long.valueOf(value); } catch (NumberFormatException invalid) { throw new BadRequest(); }
         }
-        return response(HttpStatus.OK, JsonResult.success(reads.history(scope(authentication), taskId, before)));
+        Scope s=scope(authentication);
+        team(s,taskId,request,authentication);
+        return response(HttpStatus.OK, JsonResult.success(reads.history(s, taskId, before)));
     }
     @ExceptionHandler(ChatSelectedOutputFinalizationStore.Missing.class)
     public ResponseEntity<JsonResult<Void>> rootMissing() { return missing(); }
@@ -112,6 +172,6 @@ public final class AgentTaskDeliveryReviewController {
     }
     private static ResponseEntity<JsonResult<Void>> error(HttpStatus status, String code) { return response(status, JsonResult.failure(code, "Delivery review is unavailable")); }
     private static <T> ResponseEntity<JsonResult<T>> response(HttpStatus status, JsonResult<T> body) {
-        return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).header("X-Content-Type-Options", "nosniff").body(body);
+        return ResponseEntity.status(status).cacheControl(CacheControl.noStore().cachePrivate()).header("X-Content-Type-Options", "nosniff").body(body);
     }
 }

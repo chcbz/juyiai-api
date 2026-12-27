@@ -26,6 +26,8 @@ import java.util.UUID;
 @Service
 @RequiredArgsConstructor
 public class JuyitingAgentRelayService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private cn.jia.chat.service.TeamChatService teamChat;
     private final AgentWebSocketHandler agentWebSocketHandler;
     private final ChatConversationEventBroker chatConversationEventBroker;
     private final BuiltinHallAgentSupport builtinHallAgentSupport;
@@ -53,6 +55,8 @@ public class JuyitingAgentRelayService {
         String ownerClientId = trustedSender.clientId();
         JuyitingConversationScope scope;
         try {
+            if (teamChat!=null && teamChat.marked(tenantId,ownerClientId,ownerJiacn,requestedScope.taskId()))
+                return deniedScope(conversationId,requestedScope);
             scope = scopeService.authorize(
                     chatMessage, requestedScope, tenantId, ownerClientId);
         } catch (RuntimeException denied) {

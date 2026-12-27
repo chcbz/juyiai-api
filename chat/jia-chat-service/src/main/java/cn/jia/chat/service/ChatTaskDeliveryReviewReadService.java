@@ -15,6 +15,8 @@ import java.util.*;
 /** Owner-authorized repeatable-read projection. Source links never grant access to content. */
 @Service
 public class ChatTaskDeliveryReviewReadService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private cn.jia.chat.service.TeamChatService teamChat;
     private final JdbcTemplate jdbc;
     private final AgentTaskFormalDeliveryReadService deliveries;
     private final ChatSelectedOutputFinalizationStore submissions;
@@ -42,6 +44,7 @@ public class ChatTaskDeliveryReviewReadService {
         ChatDeliveryReviewContract.id(task, 100);
         // Read authorization before any associated operation/source data.
         var root = submissions.task(s.tenantId(), s.ownerJiacn(), s.clientId(), task);
+        if (teamChat!=null && teamChat.marked(s.tenantId(),s.clientId(),s.ownerJiacn(),task)) throw new Conflict();
         var current = deliveries.currentForTaskOwner(s.tenantId(), s.clientId(), s.ownerJiacn(), task,
                 List.of("completed", "archived").contains(root.state()));
         var revisions = jdbc.query("""
@@ -99,6 +102,8 @@ public class ChatTaskDeliveryReviewReadService {
     /** Display-only page projection. The decision transaction still uses sourceItems below. */
     Map<String, List<Item>> displayItems(Scope s, String task, List<AgentTaskFormalDeliveryViewDTO> window) {
         if (window.isEmpty()) return Map.of();
+        if (teamChat!=null && teamChat.marked(s.tenantId(),s.clientId(),s.ownerJiacn(),task))
+            return TeamChatSources.items(jdbc,s,task,window);
         String slots = String.join(",", Collections.nCopies(window.size(), "?"));
         String exactSlots = String.join(",", Collections.nCopies(window.size(), "BINARY ?"));
         var args = new ArrayList<Object>(List.of(s.tenantId(), s.ownerJiacn(), s.clientId(), task));
@@ -214,6 +219,8 @@ public class ChatTaskDeliveryReviewReadService {
 
     /** Used again inside the root-locked decision transaction: hiding a button is not authorization. */
     public List<Item> sourceItems(Scope s, String task, AgentTaskFormalDeliveryViewDTO delivery) {
+        if (teamChat!=null && teamChat.marked(s.tenantId(),s.clientId(),s.ownerJiacn(),task))
+            return TeamChatSources.items(jdbc,s,task,List.of(delivery)).get(delivery.getDeliveryId());
         record Promotion(String operation, String manifest, String facts) { }
         List<Promotion> promoted = jdbc.query("""
             SELECT operation_id,manifest_artifact_id,artifact_facts_json FROM agent_selected_output_finalization

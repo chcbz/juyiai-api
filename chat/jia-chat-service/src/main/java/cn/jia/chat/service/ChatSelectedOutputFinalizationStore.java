@@ -10,6 +10,8 @@ import java.util.Objects;
 
 @Named
 public class ChatSelectedOutputFinalizationStore {
+    @org.springframework.beans.factory.annotation.Autowired
+    private cn.jia.chat.service.TeamChatService teamChat;
     private final JdbcTemplate jdbc;
     public ChatSelectedOutputFinalizationStore(JdbcTemplate jdbc){this.jdbc=Objects.requireNonNull(jdbc);}
 
@@ -41,6 +43,7 @@ public class ChatSelectedOutputFinalizationStore {
     public Operation create(String tenant,String owner,String client,String operationId,String taskId,String key,
             String digest,String conversationId,long expectedTaskVersion,long expectedAssignmentRevision,
             String summary,List<Selection> selections) {
+        if (teamChat!=null && teamChat.marked(tenant,client,owner,taskId)) throw new Conflict();
         Operation existing=findByKey(tenant,owner,client,taskId,key);
         if(existing!=null){if(existing.contractVersion()!=2 || !digest.equals(existing.digest()))throw new Conflict();return existing;}
         TaskFact task=task(tenant,owner,client,taskId);
