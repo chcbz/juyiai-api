@@ -634,7 +634,7 @@ public class AgentWorkItemReassignmentServiceImpl implements AgentWorkItemReassi
             long expectedVersion) {
         AgentTaskWorkItemEntity current = workItemDao.findByTaskAndWorkItemId(
                 tenantId, clientId, ownerJiacn, taskId, workItemId);
-        if (current == null) throw unavailable();
+        if (current == null || cn.jia.agent.team.TeamState.WORK_TYPE.equals(current.getWorkType())) throw unavailable();
         if (!tenantId.equals(current.getTenantId()) || !clientId.equals(current.getClientId()) || !ownerJiacn.equals(current.getOwnerJiacn())
                 || !taskId.equals(current.getTaskId()) || !workItemId.equals(current.getWorkItemId())
                 || current.getVersion() == null || current.getVersion() < 0

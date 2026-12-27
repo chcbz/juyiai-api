@@ -199,6 +199,9 @@ public class AgentWorkItemDependencyServiceImpl implements AgentWorkItemDependen
                 || !taskId.equals(row.getTaskId())) {
             throw invalidPersisted("Work-item graph contains an out-of-scope row");
         }
+        if (cn.jia.agent.team.TeamState.WORK_TYPE.equals(row.getWorkType())) {
+            throw invalidPersisted("Team dependencies require the current plan");
+        }
         requirePersistedId(row.getWorkItemId(), "workItemId");
         if (!validText(row.getTitle(), 255) || !validPersistedId(row.getWorkType())
                 || row.getPriority() == null || row.getRequiredItem() == null

@@ -423,6 +423,7 @@ public class AgentWorkItemResultCommitServiceImpl implements AgentWorkItemResult
 
     private void requireCurrentScope(
             String tenantId, String clientId, String ownerJiacn, AgentTaskWorkItemEntity current) {
+        if (current != null && cn.jia.agent.team.TeamState.WORK_TYPE.equals(current.getWorkType())) throw forbidden();
         if (current == null || !tenantId.equals(current.getTenantId())
                 || !clientId.equals(current.getClientId())
                 || !ownerJiacn.equals(current.getOwnerJiacn())) {
