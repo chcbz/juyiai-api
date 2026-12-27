@@ -120,8 +120,9 @@ public class TeamStore {
     }
     /** Can be used even before the additive tables exist. Never infer a marker from legacy collaboration_mode alone. */
     public boolean marked(TeamScope s) {
-        return Boolean.TRUE.equals(one("SELECT EXISTS(SELECT 1 FROM agent_task_execution_grant WHERE "+S+" AND policy_revision='TEAM_PLAN_1')",
-                (r,i)->r.getBoolean(1),args(s)));
+        return Boolean.TRUE.equals(one("SELECT EXISTS(SELECT 1 FROM agent_task_execution_grant WHERE "+S
+                        +" AND BINARY tenant_id=BINARY ? AND BINARY client_id=BINARY ? AND BINARY owner_jiacn=BINARY ? AND BINARY task_id=BINARY ?"
+                        +" AND BINARY policy_revision=BINARY 'TEAM_PLAN_1')",(r,i)->r.getBoolean(1),args(s,args(s))));
     }
     public void basis(TeamScope s,long generation,String kind,String ref,String digest,String json,long now) {
         change("INSERT INTO agent_team_basis ("+KEYS+"generation,kind,ref_id,digest,basis_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",

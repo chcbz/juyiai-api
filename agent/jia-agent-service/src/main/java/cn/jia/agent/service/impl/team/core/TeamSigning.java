@@ -33,6 +33,8 @@ public class TeamSigning {
         this.grants=grants; this.members=members; this.work=work; this.legacy=legacy; this.funding=funding;
     }
     public static void open(AgentTaskMetaEntity root) {
+        // The published text templates have no independent review or privileged-tool stage.
+        if (!"low".equals(root.getRiskLevel()) || !Boolean.FALSE.equals(root.getReviewRequired())) throw new TeamFailure("NOT_ELIGIBLE");
         if (!"open".equals(root.getRewardStatus()) || !"single".equals(root.getCollaborationMode()) || root.getAssignedAgentId()!=null
                 || root.getTaskVersion()==null || root.getTaskVersion()==Long.MAX_VALUE) throw stale();
     }

@@ -56,7 +56,8 @@ public class TeamOperations {
     }
     Map<String,Object> record(TeamScope s,String actor,String op,String key,String id,String hash,Result result) {
         var data=response(s,result.data());
-        data.put("operationId",id); data.put("state","COMMITTED");
+        // A late revocation of a consumed mandate points to the original T1, not to the lookup action.
+        data.putIfAbsent("operationId",id); data.put("state","COMMITTED");
         String json=canonical(data);
         store.receipt(s,actor,op,key,new TeamStore.Operation(id,hash,json,canonical(result.guard())),System.currentTimeMillis());
         return object(json);

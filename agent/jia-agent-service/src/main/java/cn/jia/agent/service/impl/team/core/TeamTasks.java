@@ -97,8 +97,10 @@ public class TeamTasks {
             delivery.ifPresent(d->out.put("deliveryRef",d));
             if (run.holdState().equals("HELD")) {
                 actions.add("CANCEL");
-                if (delivery.isPresent() && "reviewing".equals(root.getRewardStatus())) actions.addAll(List.of("REVISE","ACCEPT"));
-                else {
+                if (delivery.isPresent() && "reviewing".equals(root.getRewardStatus())) {
+                    if (!"GRANT_REVOKED".equals(run.blockedReason())) actions.add("REVISE");
+                    actions.add("ACCEPT");
+                } else if (!"GRANT_REVOKED".equals(run.blockedReason())) {
                     if (run.replacementEnabled()) actions.add("DISABLE_REPLACEMENT");
                     actions.add(run.paused()?"RESUME":"PAUSE_NEW");
                     question.ifPresent(q->{out.put("question",q); actions.add("ANSWER");});

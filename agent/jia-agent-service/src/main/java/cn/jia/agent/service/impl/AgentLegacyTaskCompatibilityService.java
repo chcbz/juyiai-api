@@ -191,14 +191,16 @@ public class AgentLegacyTaskCompatibilityService {
                         expectedTaskVersion, precommitValidator));
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private cn.jia.agent.dao.impl.team.TeamStore teams;
+
     private AssignOutcome assignResolvedLocked(
             String tenantId, String clientId, String ownerJiacn, String taskId, List<String> agentIds,
             boolean automatic, long changedAt, AgentTaskMetaEntity task,
             Long expectedTaskVersion, AssignmentPrecommitValidator precommitValidator) {
         validateLockedTask(task, tenantId, clientId, taskId);
-        if ("team".equals(task.getCollaborationMode()) && "assigned".equals(task.getRewardStatus())
-                && workItemDao.listByTask(tenantId, clientId, ownerJiacn, taskId, null, MAX_COLLABORATION_ROWS)
-                        .stream().anyMatch(w -> cn.jia.agent.team.TeamState.WORK_TYPE.equals(w.getWorkType()))) {
+        if ("team".equals(task.getCollaborationMode()) && teams!=null
+                && teams.marked(new cn.jia.agent.team.TeamScope(tenantId,clientId,ownerJiacn,taskId))) {
             throw invalid("A signed team cannot be assigned through the compatibility adapter");
         }
         precommitValidator.beforeIdentityLock(task, agentIds);

@@ -1631,11 +1631,11 @@ public class AgentTaskCollaborationServiceImpl
     private record Access(String actorAgentId, String role, boolean coordinator) {
     }
 
-    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    @org.springframework.beans.factory.annotation.Autowired
     private cn.jia.agent.dao.impl.team.TeamStore teams;
 
     private boolean teamOnly(String mode,String tenant,String client,String owner,String task) {
         // A historical team has no TEAM_PLAN_1 grant. Revocation or missing run must not unlock legacy reads.
-        return "team".equals(mode) && (teams==null || teams.marked(new cn.jia.agent.team.TeamScope(tenant,client,owner,task)));
+        return "team".equals(mode) && teams!=null && teams.marked(new cn.jia.agent.team.TeamScope(tenant,client,owner,task));
     }
 }

@@ -72,6 +72,8 @@ public final class AgentTaskExecutionGrantServiceImpl implements AgentTaskExecut
     private ControlledImageGrantAuthority controlledAuthority;
     private cn.jia.agent.service.TaskAssigneeAuthorityService assigneeAuthority;
     private AgentTaskBountyBootstrapWakeupPublisher wakeups;
+    @Autowired
+    private cn.jia.agent.dao.impl.team.TeamStore teamStore;
     private cn.jia.agent.service.TaskDeliberationRuntimeLookup deliberationRuntime = scope -> false;
 
     @Autowired
@@ -545,6 +547,16 @@ public final class AgentTaskExecutionGrantServiceImpl implements AgentTaskExecut
                 expectedVersion,idempotencyKey,requestHash,now)) {
             throw conflict("Grant changed before revoke");
         }
+        if (teamParent(grant)) {
+            if (teamStore==null) throw invalidState("Team revocation persistence is unavailable");
+            var s=new cn.jia.agent.team.TeamScope(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),taskId);
+            var run=teamStore.run(s);
+            if (run==null || !grantId.equals(run.grantId()) || run.grantVersion()!=expectedVersion)
+                throw conflict("Team authorization changed before revoke");
+            var next=run.controls(true,run.initialized(),false,"GRANT_REVOKED",now);
+            teamStore.advance(s,run.eventVersion(),next);
+            teamStore.intent(s,next,"BLOCKED","GRANT_REVOKED",now);
+        }
         grant.setState("REVOKED").setGrantVersion(expectedVersion+1).setRevokedAt(now)
                 .setRevokeIdempotencyKey(idempotencyKey).setRevokeRequestHash(requestHash);
         return view(grant);
@@ -683,6 +695,7 @@ public final class AgentTaskExecutionGrantServiceImpl implements AgentTaskExecut
 
     private Admission verifyBaselineCurrent(Scope scope,AgentTaskMetaEntity root,
             AgentTaskExecutionGrantEntity grant,long grantVersion,long assignmentRevision,String targetAgentId) {
+        if (teamParent(grant)) throw notFound();
         if(!"ACTIVE".equals(grant.getState()) || !Objects.equals(grantVersion,grant.getGrantVersion())
                 || !Objects.equals(assignmentRevision,grant.getAssignmentRevision())
                 || root.getTaskVersion()==null || root.getTaskVersion()<assignmentRevision
@@ -731,6 +744,7 @@ public final class AgentTaskExecutionGrantServiceImpl implements AgentTaskExecut
     private Admission verifyPromotionAdmission(Scope scope, AgentTaskMetaEntity root,
             AgentTaskExecutionGrantEntity grant, long grantVersion, long assignmentRevision,
             String targetAgentId) {
+        if (teamParent(grant)) throw notFound();
         if ("cancelled".equals(root.getRewardStatus())
                 || !"ACTIVE".equals(grant.getState()) || !Objects.equals(grantVersion,grant.getGrantVersion())
                 || !Objects.equals(assignmentRevision,grant.getAssignmentRevision())
@@ -825,6 +839,7 @@ public final class AgentTaskExecutionGrantServiceImpl implements AgentTaskExecut
 
     private Admission verifyAdmission(Scope scope,AgentTaskMetaEntity root,AgentTaskExecutionGrantEntity grant,
             long grantVersion,long assignmentRevision,String targetAgentId,String operation,boolean paid) {
+        if (teamParent(grant)) throw notFound();
         if ("EXECUTE_SKILL".equals(operation) && !"SKILLS_V1".equals(grant.getPermittedToolPolicyRef()))
             throw conflict("Execution tool policy is not authorized");
         if ("cancelled".equals(root.getRewardStatus())

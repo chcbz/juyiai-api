@@ -1387,9 +1387,17 @@ public class AgentServiceImpl implements AgentService, cn.jia.agent.service.reco
         return result;
     }
 
+    @Autowired
+    private cn.jia.agent.dao.impl.team.TeamStore teams;
+
     @Override
     public List<String> listTaskMemberAgentIds(String tenantId, String clientId, String taskId) {
-        return listTaskMemberAgentIds(tenantId, clientId, resolveCurrentJiacn(), taskId);
+        String owner = resolveCurrentJiacn();
+        var recipients = listTaskMemberAgentIds(tenantId, clientId, owner, taskId);
+        // This public list also authorizes legacy WebSocket invitations and event broadcasts.
+        // Keep owner DTO projection separate; no member (including the lead) inherits a broadcast channel.
+        if (teams!=null && teams.marked(new cn.jia.agent.team.TeamScope(tenantId,clientId,owner,taskId))) return List.of();
+        return recipients;
     }
 
     private List<String> listTaskMemberAgentIds(
@@ -1465,6 +1473,9 @@ public class AgentServiceImpl implements AgentService, cn.jia.agent.service.reco
                 writableAgentIds.add(member.getAgentId());
             }
         }
+        // Check after loading members: T1 may have committed between the task and member reads.
+        if (!writableAgentIds.isEmpty() && teams!=null
+                && teams.marked(new cn.jia.agent.team.TeamScope(tenantId,clientId,ownerJiacn,taskId))) return List.of();
         return List.copyOf(writableAgentIds);
     }
 

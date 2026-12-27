@@ -16,6 +16,8 @@ public final class TaskAssigneeAuthorityServiceImpl implements TaskAssigneeAutho
     private final AgentExternalServicePolicyDao policies;
     private final AgentIdentityService identities;
     private final AgentTaskExecutionGrantDao grants;
+    @org.springframework.beans.factory.annotation.Autowired
+    private cn.jia.agent.dao.impl.team.TeamStore teams;
     @Inject public TaskAssigneeAuthorityServiceImpl(AgentExternalServicePolicyDao policies,
             AgentIdentityService identities, AgentTaskExecutionGrantDao grants) {
         this.policies=policies; this.identities=identities; this.grants=grants;
@@ -60,6 +62,8 @@ public final class TaskAssigneeAuthorityServiceImpl implements TaskAssigneeAutho
     }
     @Override public String requireTaskAgent(String tenant, String client, String owner,
             String task, String agent, boolean active) {
+        // Even a self-owned secondary member must not fall through to the legacy no-grant path.
+        if (active && teams!=null && teams.marked(new cn.jia.agent.team.TeamScope(tenant,client,owner,task))) throw missing();
         var grant = grants.findLatestByTaskAgent(tenant, client, owner, task, agent);
         if (grant == null) {
             // Existing owner-local collaboration can have no execution grant. This path never

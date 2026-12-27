@@ -92,7 +92,8 @@ public class TeamPlans {
         long total=0,fees=0;
         for (var line:q.lines()) {
             if (!TeamPlan.id(line.offerId()) || line.grossWen()<1 || line.feeWen()<0 || line.netWen()<1
-                    || line.grossWen()-line.feeWen()!=line.netWen()) throw unavailable();
+                    || line.grossWen()-line.feeWen()!=line.netWen()
+                    || line.feeWen()!=line.grossWen()/10000*q.feeBps() + line.grossWen()%10000*q.feeBps()/10000) throw unavailable();
             total=Math.addExact(total,line.grossWen()); fees=Math.addExact(fees,line.feeWen());
         }
         if (total!=q.totalWen() || fees!=q.totalFeeWen()) throw unavailable();

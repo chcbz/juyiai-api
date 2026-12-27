@@ -16,8 +16,9 @@ public class TeamPolicy {
     private final Environment env;
     private final ObjectProvider<TeamBilling> money;
     private final ObjectProvider<TeamPorts.Provider> parts;
-    public TeamPolicy(Environment env,ObjectProvider<TeamBilling> money,ObjectProvider<TeamPorts.Provider> parts) {
-        this.env=env; this.money=money; this.parts=parts;
+    private final ObjectProvider<TeamBilling.Usage> usage;
+    public TeamPolicy(Environment env,ObjectProvider<TeamBilling> money,ObjectProvider<TeamPorts.Provider> parts,ObjectProvider<TeamBilling.Usage> usage) {
+        this.env=env; this.money=money; this.parts=parts; this.usage=usage;
     }
     private String get(String key) { return env.getProperty("cyf.team."+key,""); }
     public boolean dispatchEnabled() { return "true".equals(get("dispatch-enabled")); }
@@ -33,6 +34,7 @@ public class TeamPolicy {
     }
     public Rules newOrder(TeamScope s) {
         if (!"true".equals(get("enabled")) || !dispatchEnabled()) throw unavailable();
+        if (usage.getIfUnique()==null) throw unavailable();
         billing();
         var found=EnumSet.noneOf(TeamPorts.Part.class);
         for (var p:parts.stream().toList()) if (!found.add(p.part()) || !p.ready(s)) throw unavailable();

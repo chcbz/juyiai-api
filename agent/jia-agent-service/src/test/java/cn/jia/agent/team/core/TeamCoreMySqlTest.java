@@ -178,6 +178,39 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         assertThrows(TeamFailure.class,()->mandates.recruit(S,second,1));
         assertEquals(0,count("HELD")); assertEquals(0,count("work"));
     }
+    @Test void onlyTheBoundLeadCanProposeAndLateRevokeReturnsTheSignedOperation() {
+        String id=(String)authorize(160).get("mandateId");
+        var proposal=new TeamPorts.Recruitment.Proposal(id,1,"campaign:1",Map.of("copy","b","story","a"));
+        var impersonator=new TeamState.Executor("0","client","buyer","b",binding("b"));
+        assertThrows(TeamFailure.class,()->mandates.propose(S,impersonator,proposal));
+        var lead=new TeamState.Executor("0","client","owner-b","b",binding("b"));
+        var expanded=new TeamPorts.Recruitment.Proposal(id,1,"campaign:1",Map.of("copy","b","story","c"));
+        assertThrows(TeamFailure.class,()->mandates.propose(S,lead,expanded));
+        assertEquals(0,count("HELD"));
+        var signed=mandates.propose(S,lead,proposal);
+        assertEquals(signed,mandates.propose(S,lead,proposal));
+        var late=tasks.post(S,PAYER,"REVOKE","late-revocation-001",id,Map.of("mandateVersion","1"));
+        assertEquals("CONSUMED",late.get("status")); assertEquals(signed.get("operationId"),late.get("operationId"));
+        assertEquals(late,operations.lookup(S,PAYER,"REVOKE","late-revocation-001"));
+        assertEquals(1,count("HELD"));
+    }
+    @Test void sameKeyRacersShareOneReceiptAndControlCas() throws Exception {
+        var body=confirmBody();
+        var start=new CountDownLatch(1);
+        try (var pool=Executors.newFixedThreadPool(2)) {
+            Callable<Map<String,Object>> submit=()->{start.await(); return tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",body);};
+            var first=pool.submit(submit); var second=pool.submit(submit); start.countDown();
+            assertEquals(first.get(15,TimeUnit.SECONDS),second.get(15,TimeUnit.SECONDS));
+        }
+        assertEquals(1,count("HELD")); assertEquals(3,count("work"));
+        var pause=Map.of("planId",body.get("planId"),"generation","1","controlVersion","1","action","PAUSE_NEW");
+        var saved=tasks.post(S,PAYER,"CONTROL","pause-request-0001","",pause);
+        assertEquals("2",saved.get("controlVersion"));
+        assertEquals(saved,tasks.post(S,PAYER,"CONTROL","pause-request-0001","",pause));
+        assertThrows(TeamFailure.class,()->tasks.post(S,PAYER,"CONTROL","pause-request-0002","",pause));
+        assertThrows(TeamFailure.class,()->tasks.post(S,"owner-b","CONTROL","pause-request-0003","",pause));
+        access.locked(S,(root,c)->{assertTrue(c.run().paused()); assertEquals(2,c.run().eventVersion()); return true;});
+    }
     @Test void competingDelegatedAndDirectT1HaveOneWinner() throws Exception {
         String id=(String)authorize(160).get("mandateId"); var direct=confirmBody();
         var start=new CountDownLatch(1);
