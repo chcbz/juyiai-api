@@ -46,6 +46,10 @@ import java.util.function.LongSupplier;
  */
 @Named
 public class AgentTaskFormalDeliveryServiceImpl implements AgentTaskFormalDeliveryService {
+    private cn.jia.agent.dao.impl.team.TeamStore teams;
+    @Inject
+    public void setTeams(cn.jia.agent.dao.impl.team.TeamStore teams) { this.teams=java.util.Objects.requireNonNull(teams); }
+
     private static final int MAX_ITEMS = 100;
     private static final String RUNNING = "running";
     private static final String SUBMITTED = "submitted";
@@ -108,6 +112,9 @@ public class AgentTaskFormalDeliveryServiceImpl implements AgentTaskFormalDelive
             String tenantId, String clientId, String ownerJiacn, String taskId, String actorAgentId,
             AgentTaskMetaEntity root, RequiredCommand command) {
         requireRootScope(root, tenantId, clientId, ownerJiacn, taskId);
+        if ("team".equals(root.getCollaborationMode()) && teams!=null
+                && teams.marked(new cn.jia.agent.team.TeamScope(tenantId,clientId,ownerJiacn,taskId)))
+            throw transition("Team delivery requires the negotiated review path");
 
         // Replay comes first: a successful response lost after commit must not be rejected merely
         // because its lease was cleared and the task has already moved to reviewing/completed.

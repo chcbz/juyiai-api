@@ -2,6 +2,9 @@ package cn.jia.agent.service.impl;
 
 import cn.jia.economy.task.TaskBenchmarkAdmission;
 import cn.jia.agent.common.TaskEventPayload;
+import cn.jia.agent.service.impl.team.close.TeamClose;
+import cn.jia.agent.team.TeamScope;
+import cn.jia.agent.team.TeamState;
 import cn.jia.agent.dao.AgentTaskCancellationDao;
 import cn.jia.agent.dao.AgentTaskExecutionGrantDao;
 import cn.jia.agent.dao.AgentTaskWorkItemDao;
@@ -26,6 +29,10 @@ import static cn.jia.agent.exception.AgentTaskStateException.Reason.*;
 /** Root-first atomic task cancellation. Existing outputs and paid-attempt facts are preserved. */
 @Named
 public class AgentTaskCancellationServiceImpl implements AgentTaskCancellationService {
+    private TeamClose teamClose;
+    @Inject
+    public void setTeamClose(TeamClose teamClose) { this.teamClose=Objects.requireNonNull(teamClose); }
+
     private final AgentTaskMutationTransaction transactions;
     private final AgentTaskStateService states;
     private final AgentTaskWorkItemDao workItems;
@@ -161,6 +168,11 @@ public class AgentTaskCancellationServiceImpl implements AgentTaskCancellationSe
                     throw error(INVALID_PERSISTED_STATE);
                 }
             }
+            boolean team=taskGrants.stream().anyMatch(g->TeamState.PURPOSE.equals(g.getPolicyRevision()));
+            if (team && teamClose==null || !team && items.stream().anyMatch(w->TeamState.WORK_TYPE.equals(w.getWorkType())))
+                throw error(INVALID_PERSISTED_STATE);
+            TeamScope scope=team?new TeamScope(tenant,client,owner,taskId):null;
+            if (team) teamClose.cancel(scope,actor,root,replay);
             // State-idempotent closed-root readback, including the original version after a lost response.
             // No separate public idempotency key/receipt is claimed or created.
             if (replay) return new Receipt(taskId,"cancelled",root.getTaskVersion());
@@ -171,11 +183,11 @@ public class AgentTaskCancellationServiceImpl implements AgentTaskCancellationSe
                     || members.stream().anyMatch(m -> Set.of("accepted","left").contains(m.getMemberStatus()));
             // Execution authority closes before discussion locks and money writes. All join
             // this root transaction; afterCommit hints/STOP outbox never perform network IO here.
-            executions.cancelTaskExecutions(tenant,client,owner,taskId);
+            if (!team) executions.cancelTaskExecutions(tenant,client,owner,taskId);
             consents.cancelForTask(new cn.jia.agent.service.AgentTaskProviderCostConsentService.Scope(tenant,client,owner),taskId);
             discussions.cancelTaskDiscussions(tenant,client,owner,taskId);
             var fundingTask = new TaskBillingService.Task(new EconomyScope(tenant, client), owner, taskId);
-            if (!benchmarks.settleSponsorship(fundingTask, TaskBenchmarkAdmission.SponsorshipState.CANCELLED)) {
+            if (!team && !benchmarks.settleSponsorship(fundingTask, TaskBenchmarkAdmission.SponsorshipState.CANCELLED)) {
                 billing.release(fundingTask, assigned);
             }
             for (var member:members) {
@@ -190,7 +202,9 @@ public class AgentTaskCancellationServiceImpl implements AgentTaskCancellationSe
             for (var item:items) {
                 var status=AgentTaskWorkItemStatus.fromPersistedValue(item.getStatus());
                 if (status.isTerminal()) continue;
-                if (status==AgentTaskWorkItemStatus.CLAIMED || status==AgentTaskWorkItemStatus.RUNNING) {
+                if (team) {
+                    teamClose.cancelWork(scope,item);
+                } else if (status==AgentTaskWorkItemStatus.CLAIMED || status==AgentTaskWorkItemStatus.RUNNING) {
                     leases.cancelForTask(tenant,client,owner,taskId,item.getWorkItemId(),item.getVersion());
                 } else states.transitionWorkItem(tenant,client,owner,item.getWorkItemId(),transition("cancelled",item.getVersion()));
             }

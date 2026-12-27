@@ -46,6 +46,10 @@ import static cn.jia.agent.service.AgentSelectedOutputFinalizationException.Reas
 @Named
 @ConditionalOnProperty(prefix="jia.agent.selected-output-finalization",name="enabled",havingValue="true")
 public final class AgentSelectedOutputFinalizationServiceImpl implements AgentSelectedOutputFinalizationService {
+    private cn.jia.agent.dao.impl.team.TeamStore teams;
+    @Inject
+    public void setTeams(cn.jia.agent.dao.impl.team.TeamStore teams) { this.teams=java.util.Objects.requireNonNull(teams); }
+
     private static final long LEASE_MILLIS=900_000L;
     private static final long MAX_SAFE_INTEGER=9_007_199_254_740_991L;
     private cn.jia.agent.service.AgentTaskFormalDeliveryDecisionService decisions;
@@ -79,9 +83,15 @@ public final class AgentSelectedOutputFinalizationServiceImpl implements AgentSe
         this.contents=Objects.requireNonNull(contents);
     }
 
+    private void singleOnly(Scope s,String task) {
+        if (teams!=null && teams.marked(new cn.jia.agent.team.TeamScope(s.tenantId(),s.clientId(),s.ownerJiacn(),task)))
+            throw grantChanged();
+    }
+
     @Override
     public PromotionView prepare(Scope scope, PrepareCommand command) {
         Valid valid=validate(scope,command);
+        singleOnly(scope,valid.taskId());
         PromotionView committed=committedView(scope,valid.taskId(),valid.operationId(),valid.immutableDigest());
         if (committed!=null) return committed;
         Authority existing=find(scope,valid.taskId(),valid.operationId(),false);
@@ -103,6 +113,7 @@ public final class AgentSelectedOutputFinalizationServiceImpl implements AgentSe
     @Override
     public PromotionView submit(Scope scope,String taskId,String operationId,String immutableDigest) {
         validateLookup(scope,taskId,operationId,immutableDigest);
+        singleOnly(scope,taskId);
         PromotionView committed=committedView(scope,taskId,operationId,immutableDigest);
         if (committed!=null) return committed;
         return transactions.executeWithLockedTaskRootInOwnerScope(scope.tenantId(),scope.clientId(),
@@ -110,6 +121,7 @@ public final class AgentSelectedOutputFinalizationServiceImpl implements AgentSe
     }
 
     private PromotionView submitLocked(Scope scope,String taskId,String operationId,String digest) {
+        singleOnly(scope,taskId);
         PromotionView committed=committedView(scope,taskId,operationId,digest);
         if (committed!=null) return committed;
         Authority row=requireAuthority(scope,taskId,operationId,digest,true);
@@ -135,6 +147,7 @@ public final class AgentSelectedOutputFinalizationServiceImpl implements AgentSe
     @Override
     public PromotionView reconcile(Scope scope,String taskId,String operationId,String immutableDigest) {
         validateLookup(scope,taskId,operationId,immutableDigest);
+        singleOnly(scope,taskId);
         PromotionView committed=committedView(scope,taskId,operationId,immutableDigest);
         if (committed!=null) return committed;
         Authority row=requireAuthority(scope,taskId,operationId,immutableDigest,false);
@@ -194,6 +207,7 @@ public final class AgentSelectedOutputFinalizationServiceImpl implements AgentSe
     private LeaseFacts reserveLease(Scope scope,Valid valid) {
         return transactions.executeWithLockedTaskRootInOwnerScope(scope.tenantId(),scope.clientId(),
                 scope.ownerJiacn(),valid.taskId(),root -> {
+                    singleOnly(scope,valid.taskId());
                     Authority row=find(scope,valid.taskId(),valid.operationId(),true);
                     if (row==null) {
                         insertClaiming(scope,valid);

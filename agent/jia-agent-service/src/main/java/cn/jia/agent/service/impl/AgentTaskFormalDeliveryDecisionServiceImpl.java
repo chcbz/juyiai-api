@@ -45,6 +45,10 @@ import java.util.function.LongSupplier;
  */
 @Named
 public class AgentTaskFormalDeliveryDecisionServiceImpl implements AgentTaskFormalDeliveryDecisionService {
+    private cn.jia.agent.dao.impl.team.TeamStore teams;
+    @Inject
+    public void setTeams(cn.jia.agent.dao.impl.team.TeamStore teams) { this.teams=java.util.Objects.requireNonNull(teams); }
+
     private static final String OWNER_ROLE = "task_owner";
     private static final String REVIEWING = "reviewing";
     private static final String RUNNING = "running";
@@ -116,6 +120,9 @@ public class AgentTaskFormalDeliveryDecisionServiceImpl implements AgentTaskForm
     private AgentTaskFormalDeliveryViewDTO decideLocked(String tenantId, String clientId, String taskId,
             String ownerJiacn, AgentTaskMetaEntity root, Decision decision) {
         requireRootScope(root, tenantId, clientId, ownerJiacn, taskId);
+        if ("team".equals(root.getCollaborationMode()) && teams!=null
+                && teams.marked(new cn.jia.agent.team.TeamScope(tenantId,clientId,ownerJiacn,taskId)))
+            throw transition("Team delivery requires the negotiated review path");
         AgentTaskFormalDeliveryEntity delivery = deliveryDao.findForUpdate(
                 tenantId, clientId, decision.deliveryId());
         if (delivery == null) throw notFound("Formal delivery is unavailable");
@@ -128,6 +135,8 @@ public class AgentTaskFormalDeliveryDecisionServiceImpl implements AgentTaskForm
         requirePendingRootAndDelivery(root, delivery, decision);
         AgentTaskWorkItemEntity workItem = workItemDao.findByTaskAndWorkItemId(
                 tenantId, clientId, ownerJiacn, taskId, delivery.getWorkItemId());
+        if (workItem!=null && cn.jia.agent.team.TeamState.WORK_TYPE.equals(workItem.getWorkType()))
+            throw transition("Team delivery requires the negotiated review path");
         requireSubmittedWorkItem(workItem, tenantId, clientId, ownerJiacn, taskId, delivery);
         AgentTaskMemberEntity member = decision.state() == AgentTaskFormalDeliveryState.ACCEPTED
                 ? requireActiveAssignee(tenantId, clientId, ownerJiacn, taskId, workItem)
