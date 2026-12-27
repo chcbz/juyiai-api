@@ -194,7 +194,7 @@ public class AgentTaskFormalDeliveryReadServiceImpl implements AgentTaskFormalDe
                 || delivery.getManifestArtifactVersion() == null
                 || delivery.getManifestArtifactVersion() < 1 || delivery.getSubmittedAt() == null
                 || delivery.getSubmittedAt() <= 0 || delivery.getVersion() == null
-                || delivery.getVersion() < 0 || delivery.getVersion() > 1) {
+                || delivery.getVersion() < 0 || delivery.getVersion() > (delivery.getDeliveryId().startsWith("td_") ? 2 : 1)) {
             throw unavailable("Formal delivery data is invalid");
         }
         AgentTaskFormalDeliveryState state;

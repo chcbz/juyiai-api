@@ -137,6 +137,9 @@ public class AgentTaskWorkItemDaoImpl implements AgentTaskWorkItemDao {
         LambdaQueryWrapper<AgentTaskWorkItemEntity> wrapper = scope(tenantId, clientId, ownerJiacn)
                 .in(AgentTaskWorkItemEntity::getStatus, LEASED_STATUSES);
         TaskCollaborationDaoSupport.exactAny(wrapper, "status", LEASED_STATUSES);
+        // A team seal remains recoverable after expiry; filter before ordering and LIMIT.
+        wrapper.and(w -> w.isNull(AgentTaskWorkItemEntity::getWorkType)
+                .or().ne(AgentTaskWorkItemEntity::getWorkType, cn.jia.agent.team.TeamState.WORK_TYPE));
         return baseMapper.selectList(wrapper
                 .isNotNull(AgentTaskWorkItemEntity::getLeaseUntil)
                 .le(AgentTaskWorkItemEntity::getLeaseUntil, expiredAtOrBefore)
