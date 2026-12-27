@@ -16,6 +16,8 @@ import java.util.Objects;
 /** Separates A's persisted conversation from B's authenticated transport. No public read ACL is widened. */
 @Service
 public class ChatDispatchAuthorityService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private cn.jia.chat.service.TeamChatService teamChat;
     private final ChatDispatchAuthorityMapper mapper;
     private final ChatDeliberationDao turns;
     private final TaskAssigneeAuthorityService authority;
@@ -145,6 +147,8 @@ public class ChatDispatchAuthorityService {
         if (!Objects.equals(turn.getTargetAgentId(),payload.get("targetAgentId"))
                 || !Objects.equals(turn.getConversationId(),payload.get("conversationId"))) throw denied();
         Object taskId=payload.get("taskId");
+        if (taskId instanceof String id && teamChat!=null
+                && teamChat.marked(row.getTenantId(),row.getClientId(),row.getOwnerJiacn(),id)) throw denied();
         // Non-task and multi-member task conversations are outside the single-Agent slice.
         // They retain owner-only transport; this never lets an external executor into team chat.
         boolean multiMember = payload.get("factsManifest") instanceof Map<?,?> legacyFacts

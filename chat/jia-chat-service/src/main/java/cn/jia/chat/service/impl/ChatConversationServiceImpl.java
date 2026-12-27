@@ -33,6 +33,8 @@ import java.util.LinkedHashSet;
 @Service
 @Slf4j
 public class ChatConversationServiceImpl implements ChatConversationService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private cn.jia.chat.service.TeamChatService teamChat;
     private static final int MAX_IDENTITY_LENGTH = 50;
 
     private final ChatConversationDao chatConversationDao;
@@ -224,6 +226,7 @@ public class ChatConversationServiceImpl implements ChatConversationService {
         String taskId = safe.getTaskId();
         if (!"juyiting".equals(safe.getConversationType()) || !validBountyTaskId(taskId)
                 || !("task:" + taskId).equals(safe.getConversationScopeKey())) throw unavailable();
+        if (teamChat!=null && teamChat.marked(context.getTenantId(),context.getClientId(),context.getJiacn(),taskId)) throw unavailable();
         List<String> requestedTargets = bountyTargets(safe.getTargetAgentIds());
         AgentTaskDTO task;
         List<String> authorized;

@@ -11,6 +11,8 @@ import java.util.Objects;
 /** Persisted immutable intent and receipt; lookup methods never advance a decision. */
 @Service
 public class ChatTaskDeliveryReviewStore {
+    @org.springframework.beans.factory.annotation.Autowired
+    private cn.jia.chat.service.TeamChatService teamChat;
     private final JdbcTemplate jdbc;
     public ChatTaskDeliveryReviewStore(JdbcTemplate jdbc) { this.jdbc = Objects.requireNonNull(jdbc); }
     public record Operation(String operationId, String taskId, String key, String digest,
@@ -18,6 +20,7 @@ public class ChatTaskDeliveryReviewStore {
 
     @Transactional(rollbackFor = Exception.class)
     public Operation admit(Scope scope, String task, String key, Accept command) {
+        if (teamChat!=null && teamChat.marked(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),task)) throw new Conflict();
         var old = byKey(scope, task, key, false);
         String digest = ChatDeliveryReviewContract.requestDigest(command);
         if (old != null) { requireDigest(old, digest); return old; }
@@ -45,6 +48,7 @@ public class ChatTaskDeliveryReviewStore {
     public Operation admitRevision(ChatDeliveryRevisionService.BoundRevision bound) {
         var parent=bound.parent().outcome();var owner=parent.scope();
         var scope=new Scope(owner.tenantId(),owner.clientId(),owner.ownerJiacn());
+        if (teamChat!=null && teamChat.marked(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),parent.taskId())) throw new Conflict();
         String key=ChatDeliveryRevisionService.eventId(parent),digest=ChatDeliveryRevisionService.digest(bound);
         var prior=byKey(scope,parent.taskId(),key,true);
         if(prior!=null){requireDigest(prior,digest);return prior;}

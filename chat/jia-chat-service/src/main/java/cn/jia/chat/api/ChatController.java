@@ -88,6 +88,8 @@ import java.util.concurrent.atomic.AtomicLong;
 @RestController
 @RequestMapping("/chat")
 public class ChatController {
+    @org.springframework.beans.factory.annotation.Autowired
+    private cn.jia.chat.service.TeamChatService teamChat;
     @org.springframework.beans.factory.annotation.Value("${chat.private-inbox.enabled:false}")
     private boolean privateInboxEnabled;
     @org.springframework.beans.factory.annotation.Value("${chat.private-draft.enabled:false}")
@@ -196,6 +198,9 @@ public class ChatController {
         ChatDeliberationService.PrivateAccepted privateAccepted=privateNative
                 ? requireDeliberationService().admitPrivate(requireIdentityPart(context.getTenantId()),sender,chatMessage):null;
         ChatConversationEntity conversation = privateAccepted==null?getOrCreateConversation(chatMessage, sender):privateAccepted.conversation();
+        // A forged normal/public body must not route a persisted team thread into the generic advisor.
+        if (teamChat!=null && teamChat.marked(context.getTenantId(),sender.clientId(),sender.jiacn(),conversation.getTaskId()))
+            throw reservedTaskThreadAccess();
         boolean needSummary = StringUtil.isBlank(conversation.getTitle());
         StringBuilder summary = new StringBuilder();
         String conversationId = String.valueOf(conversation.getId());
