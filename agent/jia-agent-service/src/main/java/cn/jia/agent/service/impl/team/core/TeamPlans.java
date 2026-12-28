@@ -91,13 +91,34 @@ public class TeamPlans {
     }
     public Frozen quote(TeamScope s,String payer,TeamMaterials.Facts facts,TeamPolicy.Rules rules,TeamPlan plan,String mode,
                         List<Target> targets,Map<String,Object> replacement,List<Target> alternates,String mandateId,String scopeDigest,long deadline) {
+        return priced(s,payer,facts,rules,plan,mode,targets,replacement,alternates,mandateId,scopeDigest,deadline,null);
+    }
+    /** Only the new seats need a new offer. Never derive the base allocation from a browser payload. */
+    public Frozen quoteReplacement(Current current,TeamMaterials.Facts facts,TeamPolicy.Rules rules,TeamPlan plan,
+                                   List<Target> targets,Map<String,Object> replacement,List<Target> alternates,String scopeDigest,long deadline) {
+        var f=current.frozen(); var run=current.run();
+        if (!"HELD".equals(run.holdState()) || run.allocationRevision()<=0 || !run.planId().equals(f.planId())
+                || !f.quote().allocationDigest().equals(run.allocationDigest()) || !plan.template().equals(f.plan().template())) throw stale();
+        var next=priced(current.scope(),f.payerUserId(),facts,rules,plan,f.mode(),targets,replacement,alternates,
+                f.mandateId(),scopeDigest,deadline,run);
+        for (var previous:f.quote().lines()) {
+            if (next.target(previous.member().slot()).member().equals(previous.member()) && !next.quote().lines().contains(previous))
+                throw new TeamFailure("ALLOCATION_STALE");
+        }
+        return next;
+    }
+    private Frozen priced(TeamScope s,String payer,TeamMaterials.Facts facts,TeamPolicy.Rules rules,TeamPlan plan,String mode,
+                          List<Target> targets,Map<String,Object> replacement,List<Target> alternates,String mandateId,
+                          String scopeDigest,long deadline,Run held) {
         distinct(targets);
         String binding=bindingDigest(plan,targets);
         String authority=authority(payer,facts.catalogue(),plan,replacement,alternates,scopeDigest);
         String digest=planDigest(s,facts.version(),facts.revision(),facts.requirement(),plan,binding,rules.revision(),mode,authority);
         long limit=Math.min(deadline,System.currentTimeMillis()+rules.quoteSeconds()*1000L);
         var members=targets.stream().map(Target::member).toList();
-        var quote=policy.billing().quote(s.billing(),payer,plan.template(),digest,members,limit);
+        var quote=held==null ? policy.billing().quote(s.billing(),payer,plan.template(),digest,members,limit)
+                : policy.billing().quoteReplacement(s.billing(),payer,plan.template(),digest,members,limit,
+                        held.allocationRevision(),held.allocationDigest());
         verifyQuote(quote,digest,members,rules.feeRevision(),limit,System.currentTimeMillis());
         return new Frozen(id("plan_"),digest,plan,mode,rules.revision(),payer,facts.version(),facts.revision(),facts.requirement(),
                 facts.catalogue(),binding,authority,replacement,targets,alternates,quote,mandateId);
