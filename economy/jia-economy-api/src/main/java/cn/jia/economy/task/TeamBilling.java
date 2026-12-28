@@ -24,6 +24,11 @@ public interface TeamBilling {
     /** Quote by published offer; maximum validity is set by Agent, provider may shorten. */
     Quote quote(TaskBillingService.Task task, String payerUserId, String template, String planDigest,
                 List<Member> members, long expiresAtMs);
+    /** Inherit unchanged signed lines. A changed price is preview-only, never an additional hold. */
+    default Quote quoteReplacement(TaskBillingService.Task task, String payerUserId, String template, String planDigest,
+                                   List<Member> members, long expiresAtMs, long allocationRevision, String allocationDigest) {
+        throw new TaskBillingException(TaskBillingException.Reason.RESERVATION_REQUIRED);
+    }
     Receipt hold(TaskBillingService.Task task, String payerUserId, String quoteId, String planDigest);
     Receipt reassign(TaskBillingService.Task task, String payerUserId, long allocationRevision,
                      String allocationDigest, String newQuoteId, String newPlanDigest);

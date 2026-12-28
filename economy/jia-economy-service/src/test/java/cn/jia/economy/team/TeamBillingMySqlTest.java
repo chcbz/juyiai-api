@@ -131,6 +131,13 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
     private Quote quote(Task task,List<Member> members,String plan) {
         return locked(task,()->funds.quote(task,"payer",members.size()==3 ? "campaign-trio:1" : "campaign:1",plan,members,Long.MAX_VALUE));
     }
+    private Quote replacement(Receipt base,List<Member> members,String plan) {
+        return locked(A,()->funds.quoteReplacement(A,"payer",members.size()==3 ? "campaign-trio:1" : "campaign:1",
+                plan,members,Long.MAX_VALUE,base.allocationRevision(),base.allocationDigest()));
+    }
+    private Receipt reassign(Receipt base,Quote next) {
+        return locked(A,()->funds.reassign(A,"payer",base.allocationRevision(),base.allocationDigest(),next.quoteId(),next.planDigest()));
+    }
     private Receipt hold(Task task,Quote q) { return locked(task,()->funds.hold(task,"payer",q.quoteId(),q.planDigest())); }
     private Receipt start(Task task) { return hold(task,quote(task,PAIR,PLAN)); }
     private Receipt capture(Receipt held) {
@@ -213,6 +220,22 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
         assertEquals(8,number("SELECT COUNT(*) FROM economy_team_offer"));
     }
 
+    @Test void withdrawalNeedsStreamIdentityAndRevisionButNotLiveEarnings() {
+        db.update("UPDATE economy_account SET status='FROZEN' WHERE account_id='earn1'");
+        db.update("DELETE FROM economy_team_eligibility WHERE account_id='earn2'");
+        assertThrows(TaskBillingException.class,()->publish(COPY,1,101));
+        assertThrows(TaskBillingException.class,()->publish(STORY,1,59));
+        assertThrows(TaskBillingException.class,()->withdraw(new Member("copy",COPY.agentId(),"wrong",1),1));
+        assertThrows(TaskBillingException.class,()->withdraw(new Member("copy",COPY.agentId(),"provider",2),1));
+        assertThrows(TaskBillingException.class,()->withdraw(COPY,0));
+        assertEquals(2,withdraw(COPY,1).revision());
+        assertEquals(2,withdraw(STORY,1).revision());
+        assertThrows(TaskBillingException.class,()->withdraw(COPY,1));
+        assertThrows(TaskBillingException.class,()->withdraw(COPY,2));
+        assertEquals(2,number("SELECT COUNT(*) FROM economy_team_offer WHERE accepted=0 AND revision_no=2"));
+        assertEquals(0,number("SELECT COUNT(*) FROM economy_transaction"));
+    }
+
     @Test void advisoryChecksOnlyTheHeadAndWithdrawalCopiesExpiredTermsEvenWhenStopped() {
         var candidates=new ArrayList<Member>();
         for (int i=0;i<130;i++) candidates.add(new Member("copy",COPY.agentId(),COPY.ownerJiacn(),10+i));
@@ -268,14 +291,120 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
 
     @Test void reopenedAlternateCannotReuseAWithdrawnReplacementPreview() {
         var held=start(A);
-        var next=quote(A,List.of(COPY,ALT),NEW);
-        withdraw(ALT,1);
-        publish(ALT,2,59);
-        assertThrows(TaskBillingException.class,()->locked(A,()->funds.reassign(A,"payer",1,held.allocationDigest(),next.quoteId(),NEW)));
+        var next=replacement(held,List.of(COPY,ALT),NEW);
+        var independent=new TransactionTemplate(manager);
+        independent.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        assertThrows(TaskBillingException.class,()->mutate(A,()->{
+            assertEquals(0,number("SELECT COUNT(*) FROM economy_team_offer WHERE accepted=0"));
+            independent.executeWithoutResult(status->{
+                withdraw(ALT,1);
+                publish(ALT,2,59);
+            });
+            funds.reassign(A,"payer",1,held.allocationDigest(),next.quoteId(),NEW);
+        }));
         assertEquals(1,number("SELECT COUNT(*) FROM economy_team_allocation"));
         withdraw(STORY,1);
         assertEquals(State.RELEASED,locked(A,()->funds.release(A)).state());
         assertEquals(1000,balance("wallet"));
+    }
+
+    @Test void replacementInheritsExpiredWithdrawnAndRepricedSignedLines() throws InterruptedException {
+        long until=System.currentTimeMillis()+2000;
+        db.update("UPDATE economy_team_offer SET valid_until_ms=? WHERE slot_id='copy'",until);
+        var original=quote(A,List.of(COPY,STORY,FAQ),PLAN);
+        var held=hold(A,original);
+        assertEquals(until,original.expiresAtMs());
+        TimeUnit.MILLISECONDS.sleep(until-System.currentTimeMillis()+1);
+        assertTrue(original.expiresAtMs()<=System.currentTimeMillis());
+        db.update("INSERT INTO economy_team_offer VALUES ('t','c','closed','campaign-trio:1','copy',?,'provider',1,2,'fee1',101,?,0)",
+                COPY.agentId(),until);
+        offer(FAQ,2,200);
+        var next=replacement(held,List.of(FAQ,ALT,COPY),NEW);
+        assertEquals(Long.MAX_VALUE,next.expiresAtMs());
+        assertEquals(original.lines().subList(0,2),next.lines().subList(0,2));
+        assertEquals(200,next.totalWen());
+        assertEquals(9,next.totalFeeWen());
+        var changed=reassign(held,next);
+        assertEquals(held.reserveTransactionId(),changed.reserveTransactionId());
+        assertEquals(2,number("SELECT COUNT(*) FROM economy_team_line x JOIN economy_team_line y"
+                + " ON x.reserve_id=y.reserve_id AND x.slot_id=y.slot_id AND x.offer_id=y.offer_id AND x.account_id=y.account_id"
+                + " AND x.gross_wen=y.gross_wen AND x.fee_wen=y.fee_wen AND x.net_wen=y.net_wen"
+                + " WHERE x.revision_no=1 AND y.revision_no=2"));
+        assertEquals(State.CAPTURED,capture(changed).state());
+        assertEquals(96,balance("earn1"));
+        assertEquals(38,balance("earn3"));
+    }
+
+    @Test void ordinaryQuoteCannotSubstituteSamePriceOfferAndReplacementIsBoundToItsBase() {
+        var held=start(A);
+        publish(COPY,1,101);
+        var ordinaryNext=quote(A,List.of(COPY,ALT),NEW);
+        assertThrows(TaskBillingException.class,()->reassign(held,ordinaryNext));
+        var other=member("story",5);
+        account("earn5","AGENT",other.ownerJiacn(),other.agentId(),other.bindingId(),"EARNINGS",0);
+        offer(other,1,59);
+        var stale=replacement(held,List.of(COPY,other),BATCH);
+        var next=replacement(held,List.of(COPY,ALT),NEW);
+        assertNotEquals(ordinaryNext.lines().getFirst().offerId(),next.lines().getFirst().offerId());
+        withdraw(COPY,2);
+        var second=reassign(held,next);
+        assertThrows(TaskBillingException.class,()->replacement(held,List.of(COPY,other),BATCH));
+        assertThrows(TaskBillingException.class,()->reassign(second,stale));
+        var fresh=replacement(second,List.of(COPY,other),BATCH);
+        assertEquals(3,reassign(second,fresh).allocationRevision());
+        assertEquals(1,number("SELECT COUNT(*) FROM economy_transaction"));
+        assertEquals(1,number("SELECT COUNT(*) FROM economy_escrow_funding_lot"));
+    }
+
+    @Test void replacementPreviewsShareAccountsInOppositeSlotOrderAcrossTasks() throws Exception {
+        var left=start(A);
+        var right=start(B);
+        var altCopy=new Member("copy",ALT.agentId(),ALT.ownerJiacn(),ALT.bindingId());
+        var copyStory=new Member("story",COPY.agentId(),COPY.ownerJiacn(),COPY.bindingId());
+        publish(altCopy,0,101);
+        publish(copyStory,0,59);
+        assertEquals(2,race(()->replacement(left,List.of(COPY,ALT),NEW).totalWen()==160,
+                ()->locked(B,()->funds.quoteReplacement(B,"payer","campaign:1",NEW,List.of(altCopy,copyStory),
+                        Long.MAX_VALUE,1,right.allocationDigest())).totalWen()==160));
+        assertEquals(2,number("SELECT COUNT(*) FROM economy_transaction"));
+    }
+
+    @Test void replacementRechecksFrozenAccountsTariffLinesAndOriginalHoldAtPreviewAndSigning() {
+        var held=start(A);
+        var members=List.of(COPY,ALT);
+        var next=replacement(held,members,NEW);
+        assertThrows(TaskBillingException.class,()->replacement(held,PAIR,NEW));
+        assertThrows(TaskBillingException.class,()->locked(A,()->funds.quoteReplacement(A,"payer","campaign:1",
+                NEW,members,Long.MAX_VALUE,1,NEW)));
+        assertThrows(TaskBillingException.class,()->locked(A,()->funds.quoteReplacement(A,"other","campaign:1",
+                NEW,members,Long.MAX_VALUE,1,held.allocationDigest())));
+        db.update("INSERT INTO economy_team_fee VALUES ('t','c','fee2',500)");
+        for (String sql : List.of(
+                "UPDATE economy_team_control SET fee_revision='fee2'",
+                "UPDATE economy_team_fee SET fee_bps=501 WHERE fee_revision='fee1'",
+                "UPDATE economy_team_line SET offer_id='altered' WHERE slot_id='copy'",
+                "UPDATE economy_team_line SET account_id='earn4' WHERE slot_id='copy'",
+                "UPDATE economy_team_eligibility SET account_id='redirected' WHERE account_id='earn1'",
+                "UPDATE economy_team_eligibility SET funds_class='RESTRICTED' WHERE account_id='wallet'",
+                "UPDATE economy_account SET status='FROZEN' WHERE account_id='earn1'",
+                "UPDATE economy_account SET status='FROZEN' WHERE account_id='earn4'",
+                "UPDATE economy_task_charge SET quote_id='tq_team_other'",
+                "UPDATE economy_task_charge SET escrow_version=2",
+                "UPDATE economy_escrow SET version=2",
+                "UPDATE economy_account SET balance_wen=159 WHERE purpose='ESCROW'")) {
+            assertThrows(TaskBillingException.class,()->mutate(A,()->{
+                assertEquals(1,db.update(sql));
+                funds.quoteReplacement(A,"payer","campaign:1",NEW,members,Long.MAX_VALUE,1,held.allocationDigest());
+            }),sql);
+            assertThrows(TaskBillingException.class,()->mutate(A,()->{
+                assertEquals(1,db.update(sql));
+                funds.reassign(A,"payer",1,held.allocationDigest(),next.quoteId(),NEW);
+            }),sql);
+        }
+        assertEquals(2,number("SELECT COUNT(*) FROM economy_task_quote"));
+        assertEquals(1,number("SELECT COUNT(*) FROM economy_team_allocation"));
+        assertEquals(1,number("SELECT COUNT(*) FROM economy_transaction"));
+        assertEquals(840,balance("wallet"));
     }
 
     @Test void oneChargeSeparateSameProviderEarningsAndFrozenFee() {
@@ -311,10 +440,15 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
         assertEquals(200,q.totalWen());
         assertEquals(9,q.totalFeeWen());
         var held=hold(A,q);
-        var next=quote(A,List.of(COPY,ALT,FAQ),NEW);
+        var next=replacement(held,List.of(COPY,ALT,FAQ),NEW);
         offer(ALT,2,58);
-        var changed=quote(A,List.of(COPY,ALT,FAQ),NEW);
-        assertThrows(TaskBillingException.class,()->locked(A,()->funds.reassign(A,"payer",1,held.allocationDigest(),changed.quoteId(),NEW)));
+        var changed=replacement(held,List.of(COPY,ALT,FAQ),NEW);
+        assertEquals(199,changed.totalWen());
+        assertThrows(TaskBillingException.class,()->reassign(held,changed));
+        offer(ALT,3,60);
+        var higher=replacement(held,List.of(COPY,ALT,FAQ),NEW);
+        assertEquals(201,higher.totalWen());
+        assertThrows(TaskBillingException.class,()->reassign(held,higher));
         Supplier<Receipt> swap=()->locked(A,()->funds.reassign(A,"payer",1,held.allocationDigest(),next.quoteId(),NEW));
         var second=swap.get();
         assertEquals(second,swap.get());

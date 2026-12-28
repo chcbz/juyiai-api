@@ -78,6 +78,21 @@ final class TeamStore extends TeamSupply {
         return a;
     }
 
+    void verifyOrigin(Charge c, Allocation a, TeamSnapshot snap) {
+        if (a.revision()==1) {
+            conflict(a.previous()==null && snap.parent()==null);
+            return;
+        }
+        conflict(one("SELECT quote_id FROM economy_team_allocation WHERE " + ROOT
+                + " AND revision_no=1 AND reserve_id=? FOR SHARE",(r,i)->r.getString(1),
+                tenant,client,task.ownerJiacn(),task.taskId(),c.reserve()).equals(c.original()));
+        String previous = one("SELECT allocation_digest FROM economy_team_allocation WHERE " + ROOT
+                + " AND revision_no=? AND reserve_id=? FOR SHARE",(r,i)->r.getString(1),
+                tenant,client,task.ownerJiacn(),task.taskId(),a.revision()-1,c.reserve());
+        conflict(previous.equals(a.previous()) && (snap.parent()==null || snap.parent().equals(
+                new TeamSnapshot.Parent(a.revision()-1,previous,c.reserve()))));
+    }
+
     void append(String reserve, long revision, String previous, TeamSnapshot snap) {
         var q = snap.quote();
         write("INSERT INTO economy_team_allocation(tenant_id,client_id,owner_jiacn,task_id,revision_no,reserve_id,"

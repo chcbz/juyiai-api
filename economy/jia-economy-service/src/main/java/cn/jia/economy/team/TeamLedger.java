@@ -54,21 +54,28 @@ final class TeamLedger {
                 .setVersion(0L).setCreateTime(now).setUpdateTime(now));
     }
 
+    void lockReplacement(Charge held, TeamSnapshot signed) {
+        // One global lock pass for the proposed recipients. The escrow backs the signed
+        // amount, not a potentially higher/lower preview. Never provision on this path.
+        lockAccounts(held,false,signed);
+    }
+
     /** All recipients are locked before the escrow root, never per payee. Refund deliberately
      * does not require a live agent or a still-open supply/eligibility record. */
-    void lockAccounts(Charge held, boolean refund) {
+    private void lockAccounts(Charge held, boolean refund, TeamSnapshot replacementBase) {
+        var signed = replacementBase==null ? snap : replacementBase;
         var keys = new TreeMap<EconomyAccountKey,String>(EconomyAccountKey.LOCK_ORDER);
         keys.put(wallet,snap.payerAccount());
         keys.put(escrow,null);
         if (!refund) {
             snap.eligibility(s);
             for (var l : snap.quote().lines()) keys.put(earnings(l),snap.accounts().get(l.member().slot()));
-            if (snap.quote().totalFeeWen()>0) keys.put(FEE,null);
+            if (signed.quote().totalFeeWen()>0) keys.put(FEE,null);
         }
         EconomyAccountEntity account = null;
         for (var entry : keys.entrySet()) {
             var k = entry.getKey();
-            if (k.equals(FEE) || (k.equals(escrow) && held==null)) provision(k);
+            if ((k.equals(FEE) && replacementBase==null) || (k.equals(escrow) && held==null)) provision(k);
             var row = lock(k);
             conflict(entry.getValue()==null || row.getAccountId().equals(entry.getValue()));
             if (k.equals(escrow)) account = row;
@@ -78,7 +85,7 @@ final class TeamLedger {
             var root = ledger.selectEscrowByBusinessForUpdate(s.tenant,s.client,"BOUNTY",s.task.taskId());
             var lot = ledger.selectFundingLotByTransaction(s.tenant,s.client,held.reserve());
             conflict(root!=null && lot!=null && "ACTIVE".equals(root.getStatus()) && root.getVersion()==1L
-                    && held.version()==1 && held.gross()==snap.quote().totalWen() && root.getGrossWen()==held.gross()
+                    && held.version()==1 && held.gross()==signed.quote().totalWen() && root.getGrossWen()==held.gross()
                     && root.getCapturedWen()==0 && root.getRefundedWen()==0 && lot.getAmountWen()==held.gross()
                     && account.getAccountId().equals(root.getEscrowAccountId()) && root.getEscrowId().equals(lot.getEscrowId())
                     && snap.payerAccount().equals(root.getPayerAccountId()) && snap.payerAccount().equals(lot.getPayerAccountId()));
@@ -103,7 +110,7 @@ final class TeamLedger {
     }
 
     String reserve() {
-        lockAccounts(null,false);
+        lockAccounts(null,false,null);
         TeamPrice.require(snap.quote().expiresAtMs()>System.currentTimeMillis());
         var result = post(snap.quote().quoteId(),1,"",RESERVE_BOUNTY,escrow,snap.quote().totalWen(),0,"");
         conflict(result.escrow()!=null && result.escrow().escrowVersion()==1
@@ -113,7 +120,7 @@ final class TeamLedger {
 
     record Entry(String slot, String kind, String transactionId) {}
     List<Entry> settle(Charge c, Allocation a, boolean refund, String delivery) {
-        lockAccounts(c,refund);
+        lockAccounts(c,refund,null);
         var entries = new ArrayList<Entry>();
         long version = c.version();
         if (refund) {

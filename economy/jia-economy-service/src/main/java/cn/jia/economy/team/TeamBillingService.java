@@ -53,14 +53,46 @@ public class TeamBillingService implements TeamBilling {
     }
 
     @Override public Quote quote(Task task,String payer,String template,String plan,List<Member> members,long expiresAtMs) {
-        return TeamSnapshot.publish(new TeamStore(db,gate,task),json,payer,template,plan,members,expiresAtMs);
+        var s = new TeamStore(db,gate,task);
+        return TeamSnapshot.prepare(s,s.control(false),json,payer,template,plan,members,expiresAtMs,null,null).publish(s,json);
+    }
+
+    @Override public Quote quoteReplacement(Task task,String payer,String template,String plan,List<Member> members,
+                                            long expiresAtMs,long revision,String digest) {
+        var s = new TeamStore(db,gate,task);
+        var control = s.control(false);
+        var c = heldCharge(s,payer);
+        var a = s.allocation(c);
+        conflict(a.revision()==revision && a.digest().equals(digest));
+        var current = signed(s,c,a);
+        var next = TeamSnapshot.prepare(s,control,json,payer,template,plan,members,expiresAtMs,current,a);
+        current.inheritedSlots(a,next,false);
+        new TeamLedger(s,next,ledger,posting,json).lockReplacement(c,current);
+        return next.publish(s,json);
+    }
+
+    // Both replacement paths: root (caller) -> shared control -> charge/allocation -> signed
+    // facts -> tariff/changed offers -> eligibility -> globally sorted accounts -> escrow.
+    private static Charge heldCharge(TeamStore s,String payer) {
+        var c = s.lockCharge();
+        conflict(c.payer().equals(payer) && State.HELD.name().equals(c.state()) && c.version()==1
+                && c.reserve()!=null && c.terminal()==null);
+        return c;
+    }
+
+    private TeamSnapshot signed(TeamStore s,Charge c,Allocation a) {
+        var current = TeamSnapshot.read(s,json,a.quote(),c.payer());
+        conflict(c.gross()==current.quote().totalWen());
+        s.verifyOrigin(c,a,current);
+        s.verifyLines(a,current);
+        return current;
     }
 
     @Override public Receipt hold(Task task,String payer,String quoteId,String plan) {
         var s = new TeamStore(db,gate,task);
         var control = s.control(false);
         var snap = TeamSnapshot.read(s,json,quoteId,payer);
-        require(plan.equals(snap.quote().planDigest()));
+        require(snap.parent()==null && plan.equals(snap.quote().planDigest()));
         long now = System.currentTimeMillis();
         db.update("INSERT INTO economy_task_charge(tenant_id,client_id,owner_jiacn,task_id,quote_id,payer_user_id,"
                 + "amount_wen,state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'RESERVING',?,?) ON DUPLICATE KEY UPDATE id=id",
@@ -72,7 +104,7 @@ public class TeamBillingService implements TeamBilling {
             conflict(a.revision()==1 && a.digest().equals(snap.quote().allocationDigest()));
             return receipt(c,a);
         }
-        snap.signing(s,control);
+        snap.signing(s,control,Set.of());
         String reserve = new TeamLedger(s,snap,ledger,posting,json).reserve();
         s.write("UPDATE economy_task_charge SET state='HELD',reserve_transaction_id=?,escrow_version=1,updated_at=? WHERE "
                 + ROOT + " AND state='RESERVING' AND reserve_transaction_id IS NULL",reserve,now,s.tenant,s.client,
@@ -84,21 +116,19 @@ public class TeamBillingService implements TeamBilling {
     @Override public Receipt reassign(Task task,String payer,long revision,String digest,String quoteId,String plan) {
         var s = new TeamStore(db,gate,task);
         var control = s.control(false);
-        var c = s.lockCharge();
-        conflict(c.payer().equals(payer) && State.HELD.name().equals(c.state()));
+        var c = heldCharge(s,payer);
         var a = s.allocation(c);
-        var next = TeamSnapshot.read(s,json,quoteId,payer);
-        require(plan.equals(next.quote().planDigest()));
+        var current = signed(s,c,a);
+        conflict(revision>0 && digest!=null);
         if (a.revision()==Math.incrementExact(revision) && a.quote().equals(quoteId) && digest.equals(a.previous())) {
-            s.verifyLines(a,next);
+            require(plan.equals(current.quote().planDigest()));
             return receipt(c,a);
         }
         conflict(a.revision()==revision && a.digest().equals(digest));
-        var current = TeamSnapshot.read(s,json,a.quote(),payer);
-        s.verifyLines(a,current);
-        current.sameTerms(next);
-        next.signing(s,control);
-        new TeamLedger(s,next,ledger,posting,json).lockAccounts(c,false);
+        var next = TeamSnapshot.read(s,json,quoteId,payer);
+        require(plan.equals(next.quote().planDigest()));
+        next.signing(s,control,current.inheritedSlots(a,next,true));
+        new TeamLedger(s,next,ledger,posting,json).lockReplacement(c,current);
         require(next.quote().expiresAtMs()>System.currentTimeMillis());
         s.append(c.reserve(),revision+1,digest,next);
         return new Receipt(c.reserve(),revision+1,next.quote().allocationDigest(),c.gross(),State.HELD,null);
