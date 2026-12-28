@@ -8,8 +8,8 @@ import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import java.sql.Statement;
 import java.util.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
-import static cn.jia.agent.service.impl.team.core.TeamJson.*;
+import static cn.jia.agent.team.TeamFailure.*;
+import static cn.jia.agent.team.TeamJson.*;
 
 /** Local SQL only, after S root. No generic sender, outbox, agent conversation or memory fan-out. */
 final class TeamChatStore {

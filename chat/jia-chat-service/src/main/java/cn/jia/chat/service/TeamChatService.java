@@ -1,6 +1,5 @@
 package cn.jia.chat.service;
 
-import cn.jia.agent.service.impl.team.core.TeamFailure;
 import cn.jia.agent.team.*;
 import cn.jia.agent.team.TeamAccess.*;
 import cn.jia.agent.team.TeamState.Current;
@@ -10,8 +9,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import java.util.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
-import static cn.jia.agent.service.impl.team.core.TeamJson.*;
+import static cn.jia.agent.team.TeamFailure.*;
+import static cn.jia.agent.team.TeamJson.*;
 
 /** Team owner actions. TeamAccess owns the root transaction; chat never dispatches these messages. */
 @Service

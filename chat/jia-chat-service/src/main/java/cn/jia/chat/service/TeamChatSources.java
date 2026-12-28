@@ -1,7 +1,7 @@
 package cn.jia.chat.service;
 
 import cn.jia.agent.entity.AgentTaskFormalDeliveryViewDTO;
-import cn.jia.agent.service.impl.team.core.TeamJson;
+import cn.jia.agent.team.TeamJson;
 import cn.jia.chat.service.ChatDeliveryReviewContract.Scope;
 import cn.jia.chat.service.ChatTaskDeliveryReviewReadService.Item;
 import org.springframework.jdbc.core.JdbcTemplate;
