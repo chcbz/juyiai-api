@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS economy_team_usage (
  PRIMARY KEY(tenant_id,client_id,execution_id),
  KEY idx_team_task_usage(tenant_id,client_id,owner_jiacn,task_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
--- Insert once with the reservation. Absence means zero-cost simulation, including legacy rows.
+-- New reservations freeze receipt mode here. Only proven legacy settlements are restored below.
 CREATE TABLE IF NOT EXISTS economy_team_meter_required (
  tenant_id VARCHAR(50) NOT NULL, client_id VARCHAR(50) NOT NULL, execution_id VARCHAR(100) NOT NULL,
  PRIMARY KEY(tenant_id,client_id,execution_id),
@@ -81,3 +81,19 @@ CREATE TABLE IF NOT EXISTS economy_team_meter_receipt (
  UNIQUE KEY uk_team_meter_evidence(receipt_sha256),
  FOREIGN KEY(tenant_id,client_id,execution_id) REFERENCES economy_team_usage(tenant_id,client_id,execution_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+-- Run after both meter tables exist, even on partially upgraded fixtures. Scope controls
+-- may not be seeded yet. Only the original trusted receipt proves a legacy settlement.
+-- TeamPrice.validId counts UTF-16 units. Java strip retains NBSP, figure space and narrow NBSP.
+INSERT INTO economy_team_meter_required (tenant_id,client_id,execution_id)
+SELECT u.tenant_id,u.client_id,u.execution_id
+FROM economy_team_usage u
+JOIN economy_team_meter_receipt r
+  USING (tenant_id,client_id,owner_jiacn,task_id,execution_id,actual_micros)
+LEFT JOIN economy_team_meter_required m USING (tenant_id,client_id,execution_id)
+WHERE m.execution_id IS NULL AND u.state='SETTLED' AND u.actual_micros>0
+  AND OCTET_LENGTH(CONVERT(r.meter_call_id USING utf16)) BETWEEN 2 AND 200
+  AND NOT REGEXP_LIKE(r.meter_call_id,'[[:cntrl:]]')
+  AND (NOT REGEXP_LIKE(r.meter_call_id,'^[[:space:]]') OR HEX(LEFT(r.meter_call_id,1)) IN ('C2A0','E28087','E280AF'))
+  AND (NOT REGEXP_LIKE(r.meter_call_id,'[[:space:]]$') OR HEX(RIGHT(r.meter_call_id,1)) IN ('C2A0','E28087','E280AF'))
+  AND REGEXP_LIKE(r.receipt_sha256,'^[0-9a-f]{64}$','c');
