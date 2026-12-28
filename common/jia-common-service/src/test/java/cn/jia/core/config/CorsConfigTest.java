@@ -21,10 +21,10 @@ class CorsConfigTest {
                 cors.getAllowedOriginPatterns());
         assertEquals("https://api.chaoyoufan.cn", cors.checkOrigin("https://api.chaoyoufan.cn"));
         assertNull(cors.checkOrigin("https://untrusted.example"));
-        assertEquals(List.of("Authorization", "Content-Type", "X-API-Key", "Idempotency-Key", "If-Match", "Last-Event-ID", "X-Request-Id"),
+        assertEquals(List.of("Authorization", "Content-Type", "X-API-Key", "Idempotency-Key", "If-Match", "Last-Event-ID", "X-Request-Id", "Team-Protocol", "Team-Operation"),
                 cors.getAllowedHeaders());
-        assertEquals(List.of("authorization", "content-type", "idempotency-key", "if-match", "last-event-id", "x-request-id"),
-                cors.checkHeaders(List.of("authorization", "content-type", "idempotency-key", "if-match", "last-event-id", "x-request-id")));
+        assertEquals(List.of("authorization", "content-type", "idempotency-key", "if-match", "last-event-id", "x-request-id", "team-protocol", "team-operation"),
+                cors.checkHeaders(List.of("authorization", "content-type", "idempotency-key", "if-match", "last-event-id", "x-request-id", "team-protocol", "team-operation")));
         assertTrue(cors.getAllowedMethods().containsAll(List.of("POST", "PATCH", "OPTIONS")));
         assertEquals(List.of("ETag", "X-Request-Id"), cors.getExposedHeaders());
         assertEquals(Boolean.TRUE, cors.getAllowCredentials());

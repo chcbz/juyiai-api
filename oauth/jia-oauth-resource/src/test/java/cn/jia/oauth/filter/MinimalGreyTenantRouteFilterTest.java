@@ -14,6 +14,38 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class MinimalGreyTenantRouteFilterTest {
     @AfterEach void clear() { EsContextHolder.clearContext(); SecurityContextHolder.clearContext(); }
+    @Test void teamCanaryIsOptInAndRequiresExactScopeProtocolAndLane() throws Exception {
+        var context=EsContextHolder.getContext(); context.setTenantId("1");context.setClientId("grey-client");
+        var jwt=Jwt.withTokenValue("test").header("alg","none").subject("user")
+                .claim("tenant_id","1").claim("client_id","grey-client").build();
+        SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(jwt,java.util.List.of()));
+        String path="/agent/tasks/demo/team/options";
+        var open=new MinimalGreyTenantRouteFilter(true,"1","grey-client",java.util.Set.of("demo"));
+        var closed=new MinimalGreyTenantRouteFilter(true,"1","grey-client");
+        assertFalse(through(closed,"GET",path,"team-2"));
+        assertTrue(through(open,"GET",path,"team-2"));
+        assertTrue(through(open,"POST","/agent/tasks/demo/team/confirmations","team-2"));
+        assertFalse(through(open,"GET",path,"team-node-1"));
+        assertFalse(through(open,"GET",path.replace("demo","stranger"),"team-2"));
+        assertFalse(through(open,"POST","/agent/tasks/demo/team/confirmations/extra","team-2"));
+        assertFalse(through(open,"GET","/agent/tasks/demo/workspace","team-2"));
+        context.setClientId("other"); assertFalse(through(open,"GET",path,"team-2"));context.setClientId("grey-client");
+        String run="/internal/agent/executions/e/runs/r/";
+        assertFalse(through(open,"POST",run+"team/context","team-node-1"));
+        SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("rt",null,"AGENT_RUNTIME_NARROW"));
+        assertFalse(through(open,"GET",path,"team-2"));
+        for(String action:java.util.List.of("team/context","team/admission","team/consume","team/receipt","inputs/x/content","outputs/x/content")) {
+            assertFalse(through(closed,"POST",run+action,"team-node-1"));
+            assertFalse(through(open,"POST",run+action,"team-2"));
+            assertTrue(through(open,"POST",run+action,"team-node-1"));
+        }
+    }
+    private boolean through(MinimalGreyTenantRouteFilter filter,String method,String path,String protocol) throws Exception {
+        var req=new MockHttpServletRequest(method,path);req.addHeader("Team-Protocol",protocol);
+        var res=new MockHttpServletResponse();var passed=new AtomicBoolean();
+        filter.doFilter(req,res,(r,s)->passed.set(true));
+        if(!passed.get()) assertEquals(403,res.getStatus());return passed.get();
+    }
     @Test void disabledNormalDeploymentDoesNotApplyRouteGate() throws Exception {
         EsContextHolder.getContext().setTenantId("0");
         var request = new MockHttpServletRequest("POST", "/agent/tasks");

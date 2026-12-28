@@ -60,7 +60,9 @@ public class AgentTaskCancellationController {
             if (version<0 || version==Long.MAX_VALUE) throw badRequest();
         } catch (org.springframework.http.converter.HttpMessageNotReadableException protocol) { throw protocol; }
         catch (Exception failure) { throw badRequest(); }
-        var receipt=service.cancel(tenant,client,owner,actor,taskId,version);
+        var receipt=request.getAttribute("cyf.team.grey.allowedTasks")!=null
+                ? service.cancelTeam(tenant,client,owner,actor,taskId,version)
+                : service.cancel(tenant,client,owner,actor,taskId,version);
         if (receipt==null || !taskId.equals(receipt.taskId()) || !"cancelled".equals(receipt.status())
                 || receipt.taskVersion()<0) {
             throw new IllegalStateException("Invalid cancellation receipt");

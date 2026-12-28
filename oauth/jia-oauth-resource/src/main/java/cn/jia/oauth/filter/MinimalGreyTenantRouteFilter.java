@@ -37,8 +37,18 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
     private final String fixedTenantId;
 
     private final String greyClient;
+    private final Set<String> teamCanaries;
+    private static final Pattern TEAM_TASK = Pattern.compile("/agent/tasks/("+EXECUTION_ID+")/(.+)");
+    private static final Pattern TEAM_NATIVE_POST = Pattern.compile("/internal/agent/executions/"+EXECUTION_ID+"/runs/"+EXECUTION_ID
+            +"/(?:team/(?:context|admission|consume|receipt)|(?:inputs|outputs)/"+EXECUTION_ID+"/content)");
 
     public MinimalGreyTenantRouteFilter(boolean enabled, String fixedTenantId, String greyClient) {
+        this(enabled,fixedTenantId,greyClient,Set.of());
+    }
+
+    public MinimalGreyTenantRouteFilter(boolean enabled,String fixedTenantId,String greyClient,Set<String> teamCanaries) {
+        this.teamCanaries=Set.copyOf(teamCanaries);
+        if (this.teamCanaries.stream().anyMatch(id -> !id.matches(EXECUTION_ID))) throw new IllegalArgumentException("Invalid team canary");
         this.greyClient = greyClient;
         this.enabled = enabled;
         this.fixedTenantId = enabled ? TenantClaimPolicy.exact(fixedTenantId) : null;
@@ -55,7 +65,7 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
         if (publicInfrastructureAllowed(http.getMethod(), path)
                 || runtimeBootstrapAllowed(http.getMethod(), path)
                 || fixedTenantId.equals(EsContextHolder.getContext().getTenantId())
-                && (allowed(http.getMethod(), path) || greyReadAllowed(http, path) || runtimeExecutionAllowed(http, path))) {
+                && (allowed(http.getMethod(), path) || teamRoute(http, path) || greyReadAllowed(http, path) || runtimeExecutionAllowed(http, path))) {
             chain.doFilter(request, response);
             return;
         }
@@ -65,6 +75,36 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
         denied.setContentType("application/json");
         denied.setHeader("Cache-Control", "private, no-store");
         denied.getWriter().write("{\"code\":\"FIXED_TENANT_ROUTE_UNSUPPORTED\",\"msg\":\"Route is not enabled for the minimal tenant\"}");
+    }
+
+    // Only explicitly seeded synthetic tasks. Never allow arbitrary /tasks or a general file-transfer surface.
+    private boolean teamRoute(HttpServletRequest http, String path) {
+        if (teamCanaries.isEmpty() || greyClient==null || greyClient.isBlank()
+                || !greyClient.equals(EsContextHolder.getContext().getClientId())) return false;
+        if (!(SecurityContextHolder.getContext().getAuthentication() instanceof JwtAuthenticationToken jwt)
+                || !jwt.isAuthenticated() || !fixedTenantId.equals(jwt.getToken().getClaims().get("tenant_id"))
+                || !greyClient.equals(jwt.getToken().getClaims().get("client_id"))) return false;
+        boolean get="GET".equals(http.getMethod()),post="POST".equals(http.getMethod());
+        var m=TEAM_TASK.matcher(path);
+        boolean task=m.matches() && teamCanaries.contains(m.group(1));
+        if (task && get && Set.of("events","assignee-candidates").contains(m.group(2))) return true;
+        if (!java.util.Collections.list(http.getHeaders("Team-Protocol")).equals(java.util.List.of("team-2"))
+                || http.getQueryString()!=null) return false;
+        if (!task) {
+            if (!(get && path.matches("/chat/conversations/[1-9][0-9]{0,18}/team-revisions/request")
+                    || post && path.matches("/chat/conversations/[1-9][0-9]{0,18}/team-revisions"))) return false;
+            // The conversation controller can check the resolved task; never infer it from posted JSON.
+            http.setAttribute("cyf.team.grey.allowedTasks",teamCanaries);
+            return true;
+        }
+        // Shared owner endpoints must not fall through to legacy single-task writes.
+        http.setAttribute("cyf.team.grey.allowedTasks",teamCanaries);
+        String op=m.group(2);
+        if (get) return Set.of("team","team/options","team/operations/request","delivery-review-context").contains(op)
+                || op.matches("(?:team/mandates|delivery-review-operations)/"+EXECUTION_ID);
+        return post && (Set.of("cancel","delivery-review-operations","team/previews","team/confirmations","team/answers",
+                "team/controls","team/mandates","team/mandate-previews","team/replacement-previews","team/replacement-confirmations").contains(op)
+                || op.matches("team/mandates/"+EXECUTION_ID+"/revocations"));
     }
 
     private boolean greyReadAllowed(HttpServletRequest http, String path) {
@@ -85,6 +125,12 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
         if (auth == null || !auth.isAuthenticated() || auth instanceof JwtAuthenticationToken
                 || auth.getAuthorities().stream().noneMatch(a -> "AGENT_RUNTIME_NARROW".equals(a.getAuthority()))) {
             return false;
+        }
+        if (http.getHeader("Team-Protocol")!=null) {
+            if (teamCanaries.isEmpty() || !java.util.Collections.list(http.getHeaders("Team-Protocol")).equals(java.util.List.of("team-node-1"))
+                    || !("127.0.0.1".equals(http.getRemoteAddr()) || "::1".equals(http.getRemoteAddr())
+                    || "0:0:0:0:0:0:0:1".equals(http.getRemoteAddr()))) return false;
+            if ("POST".equals(http.getMethod()) && TEAM_NATIVE_POST.matcher(path).matches()) return true;
         }
         return "GET".equals(http.getMethod()) && "/internal/agent/executions/commands".equals(path)
                 || "POST".equals(http.getMethod()) && EXECUTION_POST.matcher(path).matches();

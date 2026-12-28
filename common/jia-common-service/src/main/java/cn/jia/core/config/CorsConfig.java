@@ -20,7 +20,7 @@ import java.util.Map;
 @ConditionalOnExpression("${cors.enabled:true}")
 public class CorsConfig {
     private static final List<String> REQUIRED_CREDENTIAL_HEADERS = List.of(
-            "Authorization", "Content-Type", "X-API-Key", "Idempotency-Key", "If-Match", "Last-Event-ID", "X-Request-Id");
+            "Authorization", "Content-Type", "X-API-Key", "Idempotency-Key", "If-Match", "Last-Event-ID", "X-Request-Id", "Team-Protocol", "Team-Operation");
     @Value("${cors.allowed.origin.patterns:}")
     private String[] allowedOriginPatterns;
     @Value("${cors.allowed.methods:GET,POST,PUT,PATCH,DELETE,OPTIONS}")

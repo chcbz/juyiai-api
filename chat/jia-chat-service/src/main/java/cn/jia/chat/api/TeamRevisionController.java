@@ -24,6 +24,8 @@ public final class TeamRevisionController {
         var actor=TeamChatWire.actor(auth,admission,request);
         String key=TeamChatWire.key(request);
         var scope=service.resolve(admission.businessTenantId(),actor.clientId(),actor.ownerJiacn(),conversation);
+        var allowed=request.getAttribute("cyf.team.grey.allowedTasks");
+        if (allowed!=null && (!(allowed instanceof java.util.Set<?> ids) || !ids.contains(scope.taskId()))) throw missing();
         return new Owner(scope,actor.actorId(),key);
     }
     @PostMapping(consumes=MediaType.APPLICATION_JSON_VALUE)

@@ -71,6 +71,13 @@ public class AgentTaskCancellationServiceImpl implements AgentTaskCancellationSe
     @Override
     public Receipt cancel(String tenant, String client, String owner, String actor,
             String taskId, long expectedTaskVersion) {
+        return cancelLocked(tenant,client,owner,actor,taskId,expectedTaskVersion,false);
+    }
+    @Override
+    public Receipt cancelTeam(String tenant,String client,String owner,String actor,String taskId,long expectedTaskVersion) {
+        return cancelLocked(tenant,client,owner,actor,taskId,expectedTaskVersion,true);
+    }
+    private Receipt cancelLocked(String tenant,String client,String owner,String actor,String taskId,long expectedTaskVersion,boolean teamOnly) {
         if (!exact(tenant,50) || !exact(client,50) || "0".equals(client)
                 || !exact(owner,50) || "0".equals(owner) || !exact(actor,100)
                 || !exact(taskId,100) || expectedTaskVersion<0 || expectedTaskVersion==Long.MAX_VALUE) {
@@ -169,6 +176,7 @@ public class AgentTaskCancellationServiceImpl implements AgentTaskCancellationSe
                 }
             }
             boolean team=taskGrants.stream().anyMatch(g->TeamState.PURPOSE.equals(g.getPolicyRevision()));
+            if (teamOnly && !team) throw error(NOT_FOUND);
             if (team && teamClose==null || !team && items.stream().anyMatch(w->TeamState.WORK_TYPE.equals(w.getWorkType())))
                 throw error(INVALID_PERSISTED_STATE);
             TeamScope scope=team?new TeamScope(tenant,client,owner,taskId):null;

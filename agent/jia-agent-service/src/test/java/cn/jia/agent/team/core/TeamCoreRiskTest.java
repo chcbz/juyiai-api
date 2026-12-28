@@ -10,6 +10,27 @@ import static org.junit.jupiter.api.Assertions.*;
 class TeamCoreRiskTest {
     private static final Source BRIEF = new Source("brief", "file", "1", "a".repeat(64), 20);
 
+    @Test void greyNativeAndNewOrderMustMatchTheConfiguredPartitionAndExactSeedTask() {
+        var env=new org.springframework.mock.env.MockEnvironment();
+        var s=new cn.jia.agent.team.TeamScope("t","client","owner","seed");
+        assertTrue(TeamPolicy.isolatedScope(env,s));
+        env.setActiveProfiles("grey");
+        assertFalse(TeamPolicy.isolatedScope(env,s));
+        env.setProperty("cyf.security.fixed-tenant.enabled","true");
+        env.setProperty("cyf.security.fixed-tenant.tenant-id","t");
+        env.setProperty("cyf.security.fixed-tenant.client-id","client");
+        env.setProperty("cyf.team.native-isolated-enabled","true");
+        env.setProperty("economy.team.isolated-enabled","true");
+        env.setProperty("cyf.team.grey-task-ids","seed2,other");
+        assertFalse(TeamPolicy.isolatedScope(env,s));
+        env.setProperty("cyf.team.grey-task-ids","other,seed");
+        assertTrue(TeamPolicy.isolatedScope(env,s));
+        assertFalse(TeamPolicy.isolatedScope(env,new cn.jia.agent.team.TeamScope("t","other","owner","seed")));
+        assertFalse(TeamPolicy.isolatedScope(env,new cn.jia.agent.team.TeamScope("other","client","owner","seed")));
+        env.setActiveProfiles("grey","production");
+        assertFalse(TeamPolicy.isolatedScope(env,s));
+    }
+
     @Test void closedWireAndNoIdentityInjection() {
         for (String bad : List.of("{\"a\":1,\"a\":1}", "{} {}", "{\"a\":null}", "{\"a\":1.0}", "{\"a\":\"\\ud800\"}")) {
             assertThrows(TeamFailure.class, () -> TeamJson.object(bad));

@@ -54,13 +54,18 @@ public final class AgentTaskDeliveryReviewController {
     }
     private record Team(TeamScope scope,String payer,TeamReview review) { }
     private Team team(Scope s,String task,HttpServletRequest request,Authentication auth) {
+        boolean restricted=request.getAttribute("cyf.team.grey.allowedTasks")!=null;
+        if (access==null && restricted) throw TeamFailure.missing();
         if (access==null) return null; // standalone single-task adapter
         var authority=access.getIfUnique();
         if (authority==null) throw TeamFailure.unavailable();
         TeamScope scope;
         try { scope=new TeamScope(s.tenantId(),s.clientId(),s.ownerJiacn(),task); }
         catch (IllegalArgumentException invalid) { throw new BadRequest(); }
-        if (!authority.marked(scope)) return null;
+        if (!authority.marked(scope)) {
+            if (restricted) throw TeamFailure.missing();
+            return null;
+        }
         var actor=TeamChatWire.actor(auth,admission,request);
         if (!actor.ownerJiacn().equals(scope.ownerJiacn()) || !actor.clientId().equals(scope.clientId())
                 || !admission.businessTenantId().equals(scope.tenantId())) throw TeamFailure.missing();

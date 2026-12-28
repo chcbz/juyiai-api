@@ -59,7 +59,7 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
     private boolean enabled(String key) { return "true".equals(env.getProperty("cyf.team."+key)); }
     private long reserve() { return env.getProperty("cyf.team.native-max-cost-micros",Long.class,0L); }
     @Override public boolean ready(TeamScope s) {
-        return enabled("native-isolated-enabled") && !env.acceptsProfiles(Profiles.of("prod","production")) && reserve()>0
+        return enabled("native-isolated-enabled") && TeamPolicy.isolatedScope(env,s) && reserve()>0
                 && usage.getIfUnique()!=null && projection.getIfUnique()!=null;
     }
     public static String routeDigest(String installationId,String hostId) {

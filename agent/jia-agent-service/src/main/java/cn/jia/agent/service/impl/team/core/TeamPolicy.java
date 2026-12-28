@@ -32,7 +32,19 @@ public class TeamPolicy {
         if (present.size()!=1) throw unavailable();
         return present.getFirst();
     }
+    /** Per-task gate applies to both the owner lane and native requests (whose URL carries only a run ID). */
+    public static boolean isolatedScope(Environment env,TeamScope s) {
+        if (env.matchesProfiles("prod", "production")) return false;
+        if (!env.matchesProfiles("grey")) return true;
+        return "true".equals(env.getProperty("cyf.security.fixed-tenant.enabled"))
+                && s.tenantId().equals(env.getProperty("cyf.security.fixed-tenant.tenant-id"))
+                && s.clientId().equals(env.getProperty("cyf.security.fixed-tenant.client-id"))
+                && "true".equals(env.getProperty("cyf.team.native-isolated-enabled"))
+                && "true".equals(env.getProperty("economy.team.isolated-enabled"))
+                && Arrays.asList(env.getProperty("cyf.team.grey-task-ids", "").split(",",-1)).contains(s.taskId());
+    }
     public Rules newOrder(TeamScope s) {
+        if (!isolatedScope(env,s)) throw unavailable();
         if (!"true".equals(get("enabled")) || !dispatchEnabled()) throw unavailable();
         if (usage.getIfUnique()==null) throw unavailable();
         billing();
