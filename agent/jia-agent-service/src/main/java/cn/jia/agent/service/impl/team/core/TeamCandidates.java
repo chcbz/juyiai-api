@@ -15,6 +15,9 @@ import static cn.jia.agent.service.impl.team.core.TeamRequests.*;
 /** Uses the same picker and exact quote authority as single orders. No provider-owner deduplication. */
 @Service
 public class TeamCandidates {
+    public interface Route {
+        boolean available(TeamScope scope,String template,TeamState.Target target);
+    }
     private final AgentExternalServicePolicyService policy;
     private final TaskAssigneeAuthorityService authority;
     private final AgentIdentityService identities;
@@ -22,11 +25,12 @@ public class TeamCandidates {
     private final TaskDeliberationRuntimeLookup runtime;
     private final AgentRuntimeDao agents;
     private final TeamStore store;
+    private final TeamPolicy teamPolicy;
     public TeamCandidates(AgentExternalServicePolicyService policy,TaskAssigneeAuthorityService authority,
             AgentIdentityService identities,AgentHostingWorkAdmission hosting,TaskDeliberationRuntimeLookup runtime,
-            AgentRuntimeDao agents,TeamStore store) {
+            AgentRuntimeDao agents,TeamStore store,TeamPolicy teamPolicy) {
         this.policy=policy; this.authority=authority; this.identities=identities; this.hosting=hosting;
-        this.runtime=runtime; this.agents=agents; this.store=store;
+        this.runtime=runtime; this.agents=agents; this.store=store; this.teamPolicy=teamPolicy;
     }
     public record Pick(String slot,String agentId) implements Comparable<Pick> {
         @Override public int compareTo(Pick other) {
@@ -67,6 +71,7 @@ public class TeamCandidates {
             page.items().forEach(c->ids.add(c.agentId()));
         }
         if (ids.isEmpty()) return new Pool(Map.of(),truncated);
+        var route=teamPolicy.provider(Route.class);
         try {
             var locked=new HashMap<String,TaskAssigneeAuthorityService.Target>();
             if (lock) for (String id:ids) locked.put(id,authority.lockForAssignment(s.tenantId(),s.clientId(),s.ownerJiacn(),id));
@@ -94,6 +99,7 @@ public class TeamCandidates {
                     if (cap==null || !TeamPlan.id(cap.revision()) || !cap.routeDigest().matches("[0-9a-f]{64}")
                             || cap.quality()<0 || cap.queue()<0) continue;
                     var target=new Target(slot,e,q.externalPolicyRevision(),cap.revision(),cap.routeDigest(),name,cap.recruiter());
+                    if (!route.available(s,template.id(),target)) continue;
                     result.put(new Pick(slot,e.agentId()),new Ranked(target,cap.quality(),cap.queue()));
                 }
             }
