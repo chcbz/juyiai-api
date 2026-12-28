@@ -629,24 +629,74 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
         assertThrows(TaskBillingException.class,()->quote(A,PAIR,PLAN));
         db.update("UPDATE economy_team_control SET signing=1");
         var q=quote(A,PAIR,PLAN);
-        db.update("UPDATE economy_team_eligibility SET funds_class='RESTRICTED' WHERE owner_type='USER'");
-        assertThrows(TaskBillingException.class,()->hold(A,q));
+        assertEquals(1,db.update("UPDATE economy_team_eligibility SET funds_class='RESTRICTED' WHERE account_id='wallet'"));
+        assertEquals(TaskBillingException.Reason.CHARGE_CONFLICT,assertThrows(TaskBillingException.class,()->hold(A,q)).reason());
         assertEquals(0,number("SELECT COUNT(*) FROM economy_task_charge"));
-        db.update("UPDATE economy_team_eligibility SET funds_class='SYNTHETIC_UNRESTRICTED' WHERE owner_type='USER'");
+        assertEquals(1,db.update("UPDATE economy_team_eligibility SET funds_class='SYNTHETIC_UNRESTRICTED' WHERE account_id='wallet'"));
         var held=hold(A,q);
-        db.update("UPDATE economy_team_eligibility SET binding_id=99 WHERE account_id='earn2'");
-        assertThrows(TaskBillingException.class,()->capture(held));
-        db.update("UPDATE economy_team_eligibility SET binding_id=2 WHERE account_id='earn2'");
-        db.update("UPDATE economy_account SET account_id='new' WHERE account_id='earn2'");
-        assertThrows(TaskBillingException.class,()->capture(held));
-        db.update("UPDATE economy_team_eligibility SET funds_class='RESTRICTED' WHERE owner_type='USER'");
-        assertThrows(TaskBillingException.class,()->capture(held));
+        assertEquals(1,db.update("UPDATE economy_team_eligibility SET binding_id=99 WHERE account_id='earn2'"));
+        assertCaptureRejectedWithoutSettlement(held,TaskBillingException.Reason.CHARGE_CONFLICT);
+        assertEquals(1,db.update("UPDATE economy_team_eligibility SET binding_id=2 WHERE account_id='earn2'"));
+        assertEquals(1,db.update("UPDATE economy_account SET account_id='new' WHERE account_id='earn2'"));
+        assertCaptureRejectedWithoutSettlement(held,TaskBillingException.Reason.CHARGE_CONFLICT);
+        assertEquals(0,balance("new"));
+        assertIdempotentRefund(held);
+    }
+
+    @Test void payerRestrictedOnlyAfterHoldCannotSettleAndRefundPreservesRestriction() {
+        var held=start(A);
+        assertEquals(State.HELD,held.state());
+        assertEquals(1,db.update("UPDATE economy_team_eligibility SET funds_class='RESTRICTED'"
+                + " WHERE owner_type='USER' AND owner_id='payer' AND account_id='wallet' AND funds_class='SYNTHETIC_UNRESTRICTED'"));
+        assertCaptureRejectedWithoutSettlement(held,TaskBillingException.Reason.CHARGE_CONFLICT);
+        assertEquals(0,balance("earn2"));
+        assertWalletRestricted();
+        assertIdempotentRefund(held);
+        assertWalletRestricted();
+    }
+
+    private void assertWalletRestricted() {
+        assertEquals(1,number("SELECT COUNT(*) FROM economy_team_eligibility WHERE owner_type='USER' AND owner_id='payer'"
+                + " AND account_id='wallet' AND funds_class='RESTRICTED'"));
+    }
+
+    @Test void validNewEarningsAccountCannotRedirectSignedSplit() {
+        var held=start(A);
+        // One WEN earnings account per agent: rotate both live IDs, leaving the signed line untouched.
+        assertEquals(1,db.update("UPDATE economy_account SET account_id='new' WHERE account_id='earn2'"));
+        assertEquals(1,db.update("UPDATE economy_team_eligibility SET account_id='new' WHERE account_id='earn2'"));
+        assertEquals(Set.copyOf(PAIR),available(PAIR));
+        assertCaptureRejectedWithoutSettlement(held,TaskBillingException.Reason.QUOTE_BINDING_CHANGED);
+        assertEquals(0,balance("new"));
+        assertEquals(1,number("SELECT COUNT(*) FROM economy_team_line WHERE slot_id='story' AND account_id='earn2'"));
+        assertEquals(1,db.update("UPDATE economy_account SET account_id='earn2' WHERE account_id='new'"));
+        assertEquals(1,db.update("UPDATE economy_team_eligibility SET account_id='earn2' WHERE account_id='new'"));
+        assertEquals(State.CAPTURED,capture(held).state());
+        assertEquals(57,balance("earn2"));
+    }
+
+    private void assertCaptureRejectedWithoutSettlement(Receipt held,TaskBillingException.Reason reason) {
+        assertEquals(reason,assertThrows(TaskBillingException.class,()->capture(held)).reason());
+        assertEquals(1,number("SELECT COUNT(*) FROM economy_task_charge WHERE state='HELD' AND terminal_transaction_id IS NULL"));
+        assertEquals(0,number("SELECT COUNT(*) FROM economy_team_terminal"));
+        assertEquals(1,number("SELECT COUNT(*) FROM economy_transaction"));
+        assertEquals(2,number("SELECT COUNT(*) FROM economy_entry"));
+        assertEquals(840,balance("wallet"));
+        assertEquals(160,number("SELECT balance_wen FROM economy_account WHERE purpose='ESCROW'"));
+        assertEquals(1,number("SELECT COUNT(*) FROM economy_escrow WHERE status='ACTIVE' AND captured_wen=0 AND refunded_wen=0"));
+        assertEquals(0,number("SELECT COUNT(*) FROM economy_account WHERE purpose IN ('EARNINGS','PLATFORM_FEE') AND balance_wen<>0"));
+    }
+
+    private void assertIdempotentRefund(Receipt held) {
         var result=locked(A,()->funds.release(A));
         assertEquals(State.RELEASED,result.state());
         assertEquals(result,locked(A,()->funds.release(A)));
         assertEquals(1000,balance("wallet"));
-        assertThrows(TaskBillingException.class,()->capture(held));
+        assertEquals(TaskBillingException.Reason.CHARGE_CONFLICT,assertThrows(TaskBillingException.class,()->capture(held)).reason());
         assertEquals(2,number("SELECT COUNT(*) FROM economy_transaction"));
+        assertEquals(4,number("SELECT COUNT(*) FROM economy_entry"));
+        assertEquals(1,number("SELECT COUNT(*) FROM economy_team_terminal WHERE outcome='RELEASED'"));
+        assertEquals(1,number("SELECT COUNT(*) FROM economy_escrow WHERE status='REFUNDED' AND captured_wen=0 AND refunded_wen=160"));
     }
 
     private int race(Supplier<Boolean> left,Supplier<Boolean> right) throws Exception {
