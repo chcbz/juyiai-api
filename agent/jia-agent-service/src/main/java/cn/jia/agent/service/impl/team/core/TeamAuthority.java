@@ -4,6 +4,7 @@ import cn.jia.agent.dao.*;
 import cn.jia.agent.dao.impl.team.TeamStore;
 import cn.jia.agent.entity.AgentTaskMetaEntity;
 import cn.jia.agent.exception.AgentTaskCollaborationException;
+import cn.jia.agent.service.AgentTaskEventAfterCommitPublisher;
 import cn.jia.agent.service.AgentTaskMutationTransaction;
 import cn.jia.agent.team.*;
 import cn.jia.agent.team.TeamState.*;
@@ -127,9 +128,13 @@ public class TeamAuthority implements TeamAccess {
             return null;
         });
     }
+    @org.springframework.beans.factory.annotation.Autowired
+    private AgentTaskEventAfterCommitPublisher events;
+
     public void advance(TeamScope s,Run old,Run next,String kind,String ref) {
         store.advance(s,old.eventVersion(),next);
         store.intent(s,next,kind,ref,System.currentTimeMillis());
+        if (events != null) events.enqueue(TeamEventService.channel(s),next.eventVersion());
     }
     @Override public Optional<Question> pending(TeamScope s,long generation) {
         return Optional.ofNullable(store.pendingQuestion(s,generation)).map(json->read(json,Question.class));
