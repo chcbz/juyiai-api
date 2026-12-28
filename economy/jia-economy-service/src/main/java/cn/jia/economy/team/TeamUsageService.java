@@ -42,10 +42,10 @@ public class TeamUsageService implements TeamBilling.Usage {
     }
 
     private record Day(BigDecimal pending,BigDecimal spent) {}
-    private record Use(String owner,String task,long revision,boolean last,LocalDate day,long amount,String state,Long actual) {}
-    private Use usage(TeamStore s,String id) {
+    record Use(String owner,String task,long revision,boolean last,LocalDate day,long amount,String state,Long actual) {}
+    static Use usage(TeamStore s,String id) {
         TeamPrice.id(id);
-        var rows = db.query("SELECT * FROM economy_team_usage WHERE " + SCOPE + " AND execution_id=? FOR UPDATE",
+        var rows = s.db.query("SELECT * FROM economy_team_usage WHERE " + SCOPE + " AND execution_id=? FOR UPDATE",
                 (r,i)->new Use(r.getString("owner_jiacn"),r.getString("task_id"),r.getLong("allocation_revision"),
                         r.getInt("final_node")==1,r.getObject("utc_day",LocalDate.class),r.getLong("reserved_micros"),
                         r.getString("state"),r.getObject("actual_micros",Long.class)),s.tenant,s.client,id);
@@ -120,18 +120,22 @@ public class TeamUsageService implements TeamBilling.Usage {
     @Override public void reconcile(Task task,String executionId,long actual,boolean provenNotStarted) {
         var s = new TeamStore(db,gate,task);
         s.control(true);
-        var u = usage(s,executionId);
+        reconcileLocked(s,executionId,usage(s,executionId),actual,provenNotStarted);
+    }
+
+    /** Caller holds control and the original usage row. No current charge or dispatch gate here. */
+    static void reconcileLocked(TeamStore s,String executionId,Use u,long actual,boolean provenNotStarted) {
         conflict(u!=null && actual>=0 && (!provenNotStarted || actual==0));
         String terminal = provenNotStarted ? "VOID" : "SETTLED";
         if (terminal.equals(u.state())) {
             conflict(Objects.equals(u.actual(),actual));
             return;
         }
-        conflict((provenNotStarted ? "RESERVED" : "STARTED").equals(u.state()));
+        conflict(u.actual()==null && (provenNotStarted ? "RESERVED" : "STARTED").equals(u.state()));
         s.write("UPDATE economy_team_usage SET state=?,actual_micros=? WHERE " + ROOT + " AND execution_id=? AND state=?",
-                terminal,actual,s.tenant,s.client,task.ownerJiacn(),task.taskId(),executionId,u.state());
+                terminal,actual,s.tenant,s.client,s.task.ownerJiacn(),s.task.taskId(),executionId,u.state());
         s.write("UPDATE economy_team_day SET pending_micros=pending_micros-?,spent_micros=spent_micros+? WHERE "
                 + SCOPE + " AND utc_day=? AND pending_micros>=?",u.amount(),actual,s.tenant,s.client,u.day(),u.amount());
-        if (actual>u.amount()) db.update("UPDATE economy_team_control SET tripped=1 WHERE " + SCOPE,s.tenant,s.client);
+        if (actual>u.amount()) s.db.update("UPDATE economy_team_control SET tripped=1 WHERE " + SCOPE,s.tenant,s.client);
     }
 }

@@ -65,3 +65,13 @@ CREATE TABLE IF NOT EXISTS economy_team_day (
  pending_micros DECIMAL(38,0) NOT NULL, spent_micros DECIMAL(38,0) NOT NULL,
  PRIMARY KEY(tenant_id,client_id,utc_day)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+-- Only trusted isolated meter receipts. Neither a call nor its evidence can move across scopes.
+CREATE TABLE IF NOT EXISTS economy_team_meter_receipt (
+ tenant_id VARCHAR(50) NOT NULL, client_id VARCHAR(50) NOT NULL, owner_jiacn VARCHAR(100) NOT NULL,
+ task_id VARCHAR(100) NOT NULL, execution_id VARCHAR(100) NOT NULL, meter_call_id VARCHAR(100) NOT NULL,
+ receipt_sha256 CHAR(64) NOT NULL, actual_micros BIGINT NOT NULL CHECK (actual_micros>0),
+ PRIMARY KEY(tenant_id,client_id,execution_id),
+ UNIQUE KEY uk_team_meter_call(meter_call_id),
+ UNIQUE KEY uk_team_meter_evidence(receipt_sha256),
+ FOREIGN KEY(tenant_id,client_id,execution_id) REFERENCES economy_team_usage(tenant_id,client_id,execution_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
