@@ -60,15 +60,18 @@ class TaskSchedulingConfigurationTest {
         props.put("cyf.task.scheduling.node-id", "grey-local");
         try (var ctx = context(props, redis, "grey-client")) {
             assertTrue(ctx.getBeansOfType(TaskSchedulingRuntime.class).isEmpty());
+            assertTrue(ctx.getBeansOfType(SchedulingReadiness.class).isEmpty());
         }
         props.put("CYF_LOCAL_QUEUE_ENABLED", "true");
         assertThrows(org.springframework.beans.factory.BeanCreationException.class, () -> context(props, redis));
         try (var ctx = context(props, redis, "grey-client")) {
             assertEquals(1, ctx.getBeansOfType(TaskSchedulingRuntime.class).size());
+            assertFalse(ctx.getBean(SchedulingReadiness.class).ready());
         }
         props.put("profile", "minimal-grey");
         try (var ctx = context(props, redis, "grey-client")) {
             assertTrue(ctx.getBeansOfType(TaskSchedulingRuntime.class).isEmpty());
+            assertTrue(ctx.getBeansOfType(SchedulingReadiness.class).isEmpty());
         }
     }
     @Test void configuredRuntimeWaitsForApplicationReadyRatherThanClaimingDuringConstruction() {

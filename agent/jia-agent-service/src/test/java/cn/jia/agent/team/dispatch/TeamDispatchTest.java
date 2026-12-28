@@ -13,7 +13,8 @@ import java.util.*;
 import java.util.function.BiFunction;
 import org.junit.jupiter.api.*;
 import org.mockito.ArgumentCaptor;
-import org.springframework.core.env.Environment;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
+import org.springframework.mock.env.MockEnvironment;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -29,7 +30,14 @@ class TeamDispatchTest {
     private final Native gateway=mock(Native.class);
     private final Close close=mock(Close.class);
     private final TeamDispatchPump pump=new TeamDispatchPump(authority,policy,store,rows,work,60000);
-    private final TeamDispatch dispatch=new TeamDispatch(authority,policy,store,rows,work,mock(TeamCandidates.class),mock(TeamMaterials.class),null);
+    private final DefaultListableBeanFactory beans=new DefaultListableBeanFactory();
+    private final TeamDispatch dispatch=new TeamDispatch(authority,policy,store,rows,work,mock(TeamCandidates.class),
+            mock(TeamMaterials.class),beans.getBeanProvider(TeamDispatchJob.class));
+    private final CronScheduleService cron=mock(CronScheduleService.class);
+    private final TeamWakeups hints=mock(TeamWakeups.class);
+    private final MockEnvironment env=new MockEnvironment().withProperty("cyf.team.dispatch-enabled","true");
+    private final TeamDispatchJob job=new TeamDispatchJob(cron,new FixedTenantAdmissionPolicy("0","client"),
+            hints,rows,pump,env,beans.getBeanProvider(SchedulingReadiness.class));
     private final Wake wake=new Wake(s,"plan",1,0);
     private final AgentTaskMetaEntity root=new AgentTaskMetaEntity().setRewardStatus("running");
     private final TeamPlan plan=TeamTemplates.resolve("campaign:1",List.of("shots","social")).compile(
@@ -43,7 +51,8 @@ class TeamDispatchTest {
         return new Target(slot,new Executor("0","client","owner-"+agent,agent,binding),1,"cap","route",agent,false);
     }
     @BeforeEach void init() {
-        when(policy.dispatchEnabled()).thenReturn(true);
+        beans.registerSingleton("job",job);
+        when(policy.dispatchEnabled()).thenAnswer(call->"true".equals(env.getProperty("cyf.team.dispatch-enabled")));
         when(policy.provider(Native.class)).thenReturn(gateway);
         when(policy.provider(Close.class)).thenReturn(close);
         when(gateway.eligible(any(),anyString())).thenReturn(true);
@@ -177,12 +186,67 @@ class TeamDispatchTest {
         verify(work).finish(s,graph.items.get("merge"),"cancelled",false);
         verify(store).ref(s,2,new NodeRef("social","w-social","v1",1));
     }
+    @Test void newOrdersRequireBothPartitionRegistrationAndExactlyOneLiveConsumer() {
+        env.setActiveProfiles("grey");
+        var swap=mock(Swap.class);
+        when(policy.provider(Swap.class)).thenReturn(swap);
+        assertFalse(dispatch.ready(s));
+        job.onApplicationEvent(null);
+        assertTrue(job.registered(s));
+        assertFalse(dispatch.ready(s),"cron alone is not a consumer");
+        var consumer=mock(SchedulingReadiness.class);
+        beans.registerSingleton("consumer",consumer);
+        assertFalse(dispatch.ready(s),"not started");
+        when(consumer.ready()).thenReturn(true);
+        assertTrue(dispatch.ready(s));
+        assertFalse(dispatch.ready(new TeamScope("0","other","buyer","task")));
+        when(consumer.ready()).thenReturn(false);
+        assertFalse(dispatch.ready(s),"closed after registration");
+        when(consumer.ready()).thenReturn(true);
+        beans.registerSingleton("second",(SchedulingReadiness)()->true);
+        assertFalse(dispatch.ready(s),"ambiguous consumers");
+    }
+    @Test void stoppingOrdersDoesNotStopSignedWorkButStoppingDispatchFencesEvenAnOldHint() {
+        setup("ready","failed","pending",3);
+        env.setProperty("cyf.team.enabled","false");
+        assertEquals(List.of("shots"),pump.prepare(wake).nodes());
+        env.setProperty("cyf.team.dispatch-enabled","false");
+        assertTrue(pump.prepare(wake).nodes().isEmpty());
+        assertFalse(pump.claim(wake,"shots"));
+        verifyNoInteractions(gateway);
+    }
+    @Test void recoveryOnlyRestartConsumesSealsAndWithdrawsUnstartedWorkWithoutLaunching() {
+        env.setProperty("cyf.team.enabled","false");
+        env.setProperty("cyf.team.dispatch-enabled","false");
+        env.setProperty("cyf.team.recovery-enabled","true");
+        setup("running","claimed","pending",3);
+        var staged=new Attempt("shots","w-shots",1,"e","r",1,"STAGED",2,0);
+        var reserved=new Attempt("social","w-social",1,"other","r2",1,"RESERVED",3,Long.MAX_VALUE);
+        when(rows.active(s)).thenReturn(List.of(staged,reserved));
+        when(rows.attempts(eq("0"),eq("client"),eq("STAGED"),anyLong(),eq(32)))
+                .thenReturn(List.of(new Due(s,"e",2,"STAGED",0)));
+        when(rows.runs(eq("0"),eq("client"),anyLong(),eq(32))).thenReturn(List.of(wake));
+        var target=frozen.target("story");
+        when(authority.requireTarget(s,"plan",1,"shots","w-shots",target.executor(),false)).thenReturn(target);
+        when(rows.outcome(s,staged)).thenReturn("ADOPTED");
+        when(store.refs(s,1)).thenReturn(List.of(new NodeRef("shots","w-shots","v1",0)));
+        var init=new TeamWakeups.Due(TeamWakeups.Kind.INIT,s,"plan",1,0);
+        when(hints.due("0","client",init.kind(),32)).thenReturn(List.of(init));
+
+        job.onApplicationEvent(null);
+        assertTrue(job.registered(s));
+        assertFalse(dispatch.ready(s));
+        var definition=ArgumentCaptor.forClass(CronSchedule.class);
+        verify(cron).register(definition.capture());
+        job.executeScheduled(new ScheduledInvocation("0",definition.getValue().occurrence(100),1));
+        verify(hints).process(init);
+        verify(close).consume(current,"e");
+        verify(rows,never()).defer(any(),anyLong());
+        verify(gateway).reconcile(current,"other");
+        verify(work,never()).claim(any(),anyString(),any(),anyLong());
+        verify(gateway,never()).enqueue(any(),any());
+    }
     @Test void registeredPartitionIgnoresForeignHintsAndOneFailureDoesNotLoseNext() {
-        var cron=mock(CronScheduleService.class); var hints=mock(TeamWakeups.class);
-        var env=mock(Environment.class);
-        when(env.getProperty("cyf.team.dispatch-enabled")).thenReturn("true");
-        when(env.getProperty("cyf.team.clients","client")).thenReturn("client");
-        var job=new TeamDispatchJob(cron,new FixedTenantAdmissionPolicy("0","client"),hints,rows,pump,env);
         assertFalse(job.registered(s)); job.onApplicationEvent(null); assertTrue(job.registered(s));
         var definition=ArgumentCaptor.forClass(CronSchedule.class); verify(cron).register(definition.capture());
         var key=definition.getValue().occurrence(100);

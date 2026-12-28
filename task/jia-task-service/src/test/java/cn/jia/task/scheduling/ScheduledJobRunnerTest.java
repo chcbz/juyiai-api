@@ -95,6 +95,10 @@ class ScheduledJobRunnerTest {
     @Test void retryAlsoReturnsCapacityToBlockedGlobalPartition() throws Exception {
         checkWake("local", true, true);
     }
+    @Test void sharedCompletionButNotRetryOrLocalWorkProvesConsumption() throws Exception {
+        checkWake("", false, false);
+        checkWake("", false, true);
+    }
     private void checkWake(String owner, boolean blocked, boolean fail) throws Exception {
         String other = owner.isEmpty() ? "local" : "";
         var store = mock(ScheduledWorkStore.class);
@@ -126,6 +130,7 @@ class ScheduledJobRunnerTest {
             String first = events.poll(5, TimeUnit.SECONDS);
             if (blocked) assertEquals(Set.of(owner, other), Set.of(first, events.poll(5, TimeUnit.SECONDS)));
             else assertEquals(owner, first);
+            assertEquals(owner.isEmpty() && !fail, runner.consumedSharedWork());
             if (fail) verify(store).retryAfter(work, 1000);
             else verify(store).succeed(work);
         }

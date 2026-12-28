@@ -5,6 +5,7 @@ import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import cn.jia.task.scheduling.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.ApplicationListener;
@@ -28,12 +29,13 @@ public final class TeamDispatchJob implements ScheduledJobHandler,ApplicationLis
     private final DispatchStore rows;
     private final TeamDispatchPump pump;
     private final Environment env;
+    private final ObjectProvider<SchedulingReadiness> readiness;
     private volatile Set<String> registered=Set.of();
 
     public TeamDispatchJob(CronScheduleService cron,FixedTenantAdmissionPolicy partition,TeamWakeups wakeups,
-                           DispatchStore rows,TeamDispatchPump pump,Environment env) {
+                           DispatchStore rows,TeamDispatchPump pump,Environment env,ObjectProvider<SchedulingReadiness> readiness) {
         this.cron=cron; this.partition=partition; this.wakeups=wakeups;
-        this.rows=rows; this.pump=pump; this.env=env;
+        this.rows=rows; this.pump=pump; this.env=env; this.readiness=readiness;
     }
     @Override public String getName() { return NAME; }
     @Override public void onApplicationEvent(ApplicationReadyEvent event) {
@@ -51,6 +53,12 @@ public final class TeamDispatchJob implements ScheduledJobHandler,ApplicationLis
     }
     boolean registered(TeamScope s) {
         return partition.businessTenantId().equals(s.tenantId()) && registered.contains(s.clientId());
+    }
+    // Only new orders need this gate. Recovery must run even on the very first consumer pass.
+    boolean ready(TeamScope s) {
+        if (!registered(s)) return false;
+        var consumers=readiness.stream().limit(2).toList();
+        return consumers.size()==1 && consumers.getFirst().ready();
     }
     @Override public void executeScheduled(ScheduledInvocation invocation) {
         String tenant=invocation.tenantId(); var key=invocation.key(); String client=key.clientId();
