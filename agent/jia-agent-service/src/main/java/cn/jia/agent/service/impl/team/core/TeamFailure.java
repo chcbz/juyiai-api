@@ -3,7 +3,14 @@ package cn.jia.agent.service.impl.team.core;
 /** Safe to project: never attach the JSON body, binding, wallet or a private file locator. */
 public final class TeamFailure extends cn.jia.agent.team.TeamPortException {
     private final String code;
-    public TeamFailure(String code) { super(code); this.code = code; }
+    private final boolean runtimePending;
+    public TeamFailure(String code) { this(code,false); }
+    private TeamFailure(String code,boolean runtimePending) {
+        super(code); this.code=code; this.runtimePending=runtimePending;
+    }
+    // Internal recovery hint only. The caller still sees the original stale-plan contract.
+    static TeamFailure waitingForRuntime() { return new TeamFailure("PLAN_STALE",true); }
+    boolean runtimePending() { return runtimePending; }
     public String code() { return code; }
     public int status() {
         return switch (code) {
