@@ -1,5 +1,6 @@
 package cn.jia.agent.team.core;
 
+import cn.jia.agent.team.TeamFailure;
 import cn.jia.agent.api.TeamTaskController;
 import cn.jia.agent.service.impl.team.core.*;
 import cn.jia.agent.team.TeamScope;

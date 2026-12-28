@@ -7,8 +7,8 @@ import cn.jia.economy.task.TeamBilling;
 import org.springframework.stereotype.Service;
 import java.util.*;
 import static cn.jia.agent.service.impl.team.core.TeamCandidates.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
-import static cn.jia.agent.service.impl.team.core.TeamJson.*;
+import static cn.jia.agent.team.TeamFailure.*;
+import static cn.jia.agent.team.TeamJson.*;
 import static cn.jia.agent.service.impl.team.core.TeamRequests.*;
 
 @Service

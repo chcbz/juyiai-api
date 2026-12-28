@@ -11,8 +11,8 @@ import cn.jia.agent.team.TeamState.*;
 import org.springframework.stereotype.Service;
 import java.util.*;
 import java.util.function.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
-import static cn.jia.agent.service.impl.team.core.TeamJson.*;
+import static cn.jia.agent.team.TeamFailure.*;
+import static cn.jia.agent.team.TeamJson.*;
 
 /** Common transaction and live authorization boundary; no fallback to a human or a lead credential. */
 @Service

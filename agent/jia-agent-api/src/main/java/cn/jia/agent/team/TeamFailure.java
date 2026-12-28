@@ -1,19 +1,11 @@
-package cn.jia.agent.service.impl.team.core;
+package cn.jia.agent.team;
 
 /** Safe to project: never attach the JSON body, binding, wallet or a private file locator. */
-public final class TeamFailure extends cn.jia.agent.team.TeamPortException {
+public class TeamFailure extends TeamPortException {
     private final String code;
-    private final boolean readinessPending;
-    public TeamFailure(String code) { this(code,false); }
-    private TeamFailure(String code,boolean readinessPending) {
-        super(code); this.code=code; this.readinessPending=readinessPending;
-    }
-    // Internal recovery hint only. Preserve the public error code for each gate.
-    static TeamFailure waitingForRuntime() { return new TeamFailure("PLAN_STALE",true); }
-    static TeamFailure waitingForDispatch() { return new TeamFailure("TEAM_UNAVAILABLE",true); }
-    boolean readinessPending() { return readinessPending; }
-    public String code() { return code; }
-    public int status() {
+    public TeamFailure(String code) { super(code); this.code=code; }
+    public final String code() { return code; }
+    public final int status() {
         return switch (code) {
             case "TEAM_INVALID" -> 400;
             case "TEAM_NOT_FOUND" -> 404;

@@ -1,9 +1,10 @@
 package cn.jia.agent.service.impl.team.core;
 
+import cn.jia.agent.team.TeamFailure;
 import cn.jia.agent.team.TeamPlan;
 import cn.jia.agent.team.TeamPlan.*;
 import java.util.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
+import static cn.jia.agent.team.TeamFailure.*;
 
 /** Versioned, server-owned declarations. No graph/role/script is accepted from the wire. */
 public final class TeamTemplates {

@@ -1,14 +1,14 @@
 package cn.jia.agent.service.impl.team.nativeexec;
 
-import cn.jia.agent.service.impl.team.core.TeamFailure;
+import cn.jia.agent.team.TeamFailure;
 import cn.jia.agent.service.impl.team.dispatch.DispatchPorts.Claim;
 import cn.jia.agent.team.TeamScope;
 import cn.jia.agent.team.TeamState.Executor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import java.util.*;
-import static cn.jia.agent.service.impl.team.core.TeamJson.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
+import static cn.jia.agent.team.TeamJson.*;
+import static cn.jia.agent.team.TeamFailure.*;
 
 /** One row is the child grant, native inbox and independently fenced native lease.
  * Never enqueue a skill/v6 conversation or make an additional active parent grant. */

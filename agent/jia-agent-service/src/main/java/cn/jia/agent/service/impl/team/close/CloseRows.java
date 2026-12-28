@@ -10,8 +10,8 @@ import cn.jia.agent.team.TeamState.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import java.util.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
-import static cn.jia.agent.service.impl.team.core.TeamJson.*;
+import static cn.jia.agent.team.TeamFailure.*;
+import static cn.jia.agent.team.TeamJson.*;
 
 /** All operations follow the same task-root lock. No recovery based on wall time or a self-reported timestamp. */
 final class CloseRows {

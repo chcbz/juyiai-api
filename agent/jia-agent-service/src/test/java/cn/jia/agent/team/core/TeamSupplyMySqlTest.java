@@ -1,5 +1,7 @@
 package cn.jia.agent.team.core;
 
+import cn.jia.agent.team.TeamJson;
+import cn.jia.agent.team.TeamFailure;
 import cn.jia.agent.config.TeamPlanSchemaInitializer;
 import cn.jia.agent.dao.impl.team.TeamStore;
 import cn.jia.agent.entity.AgentIdentityRegistryEntity;

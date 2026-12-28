@@ -1,6 +1,6 @@
 package cn.jia.agent.service.impl.team.dispatch;
 
-import cn.jia.agent.service.impl.team.core.TeamFailure;
+import cn.jia.agent.team.TeamFailure;
 import cn.jia.agent.team.TeamPlan;
 import cn.jia.agent.team.TeamPlan.*;
 import org.junit.jupiter.api.Test;

@@ -9,9 +9,9 @@ import org.springframework.stereotype.Service;
 import java.util.*;
 import static cn.jia.agent.service.impl.team.core.TeamCandidates.*;
 import static cn.jia.agent.service.impl.team.core.TeamRequests.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
+import static cn.jia.agent.team.TeamFailure.*;
 import static cn.jia.agent.service.impl.team.core.TeamPlans.*;
-import static cn.jia.agent.service.impl.team.core.TeamJson.*;
+import static cn.jia.agent.team.TeamJson.*;
 
 /** One authorization, one consuming T1. The planning algorithm sees ranked candidates, never material bytes. */
 @Service

@@ -1,5 +1,7 @@
 package cn.jia.agent.api;
 
+import cn.jia.agent.team.TeamJson;
+import cn.jia.agent.team.TeamFailure;
 import cn.jia.agent.hosting.HostingRentApplicationException;
 import cn.jia.agent.hosting.HostingRentHttp;
 import cn.jia.agent.service.AgentTaskExecutionGrantService.Scope;
@@ -18,7 +20,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
+import static cn.jia.agent.team.TeamFailure.*;
 
 /** Provider confirmation of a pre-approved isolated offer. No wallet, price or actor fields on writes. */
 @RestController

@@ -72,6 +72,20 @@ class TeamContractsTest {
         assertThrows(TeamFailure.class,()->TeamRequests.parse("CONFIRM",TeamJson.object(prefix+a+","+a+"]}")));
         assertEquals("{\"\ue000\":\"\\u000a\",\"😀\":\"é\"}",TeamJson.canonical(Map.of("😀","é","\ue000","\n")));
     }
+    @Test void sharedWireRejectsAmbiguousOrCoercedValuesAndPreservesFailureCodes() {
+        for (String raw:List.of("{\"a\":1,\"a\":2}","{} {}","{\"a\":1.2}","{\"a\":\"\\ud800\"}")) {
+            var error=assertThrows(TeamPortException.class,()->TeamJson.object(raw));
+            assertEquals(400,error.status());
+            assertEquals("TEAM_INVALID",error.code());
+        }
+        for (Object value:List.of(1,"01","+1"," 1","9223372036854775808")) {
+            var field=Map.of("v",value);
+            assertThrows(TeamFailure.class,()->TeamFields.decimal(field,"v"));
+            assertThrows(TeamFailure.class,()->TeamRequests.decimal(field,"v"));
+        }
+        assertEquals(Long.MAX_VALUE,TeamFields.decimal(Map.of("v","9223372036854775807"),"v"));
+        assertEquals(503,assertThrows(TeamPortException.class,()->TeamJson.read("{} []",Map.class)).status());
+    }
     @Test void activeNodeCannotOpenSiblingAndFinalDoesNotReopenEitherSource() {
         var workspace=mock(PersonalWorkspaceDao.class); var links=mock(PersonalWorkspaceTaskLinkDao.class);
         var materials=new TeamMaterials(null,null,workspace,links);

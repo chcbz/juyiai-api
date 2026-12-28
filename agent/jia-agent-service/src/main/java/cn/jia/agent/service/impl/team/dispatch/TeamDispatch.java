@@ -9,7 +9,7 @@ import cn.jia.agent.team.TeamState.*;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import java.util.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
+import static cn.jia.agent.team.TeamFailure.*;
 
 /** Graph changes are atomic with their original authenticated operation; never dispatch from the request. */
 @Service

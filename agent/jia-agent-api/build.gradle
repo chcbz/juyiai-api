@@ -1,4 +1,6 @@
 dependencies {
+    // The shared team codec retains the service's strict Jackson 2 wire format.
+    implementation 'com.fasterxml.jackson.core:jackson-databind:2.20.1'
     api project(':agent:jia-agent-core')
     api project(':economy:jia-economy-api')
     api project(':common:jia-common-api')

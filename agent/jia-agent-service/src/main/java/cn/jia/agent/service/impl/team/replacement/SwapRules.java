@@ -5,7 +5,7 @@ import cn.jia.agent.team.*;
 import cn.jia.agent.team.TeamState.*;
 import cn.jia.economy.task.TeamBilling.Quote;
 import java.util.*;
-import static cn.jia.agent.service.impl.team.core.TeamJson.*;
+import static cn.jia.agent.team.TeamJson.*;
 import static cn.jia.agent.service.impl.team.core.TeamRequests.*;
 
 /** A slot, not a single node or a provider account, is the indivisible unit of compensation. */

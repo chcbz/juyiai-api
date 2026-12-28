@@ -24,7 +24,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static cn.jia.agent.service.impl.team.nativeexec.NativeWire.*;
-import static cn.jia.agent.service.impl.team.core.TeamJson.*;
+import static cn.jia.agent.team.TeamJson.*;
 
 class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
     @Test void realInboxSingleConsumptionAndSeal() throws Exception {

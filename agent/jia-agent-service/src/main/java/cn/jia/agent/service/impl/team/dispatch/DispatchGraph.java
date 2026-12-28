@@ -1,11 +1,11 @@
 package cn.jia.agent.service.impl.team.dispatch;
 
 import cn.jia.agent.entity.AgentTaskWorkItemEntity;
-import cn.jia.agent.service.impl.team.core.TeamJson;
+import cn.jia.agent.team.TeamJson;
 import cn.jia.agent.team.*;
 import cn.jia.agent.team.TeamState.*;
 import java.util.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
+import static cn.jia.agent.team.TeamFailure.*;
 
 /** Current-generation view. Historical physical rows only count against capacity. */
 final class DispatchGraph {
