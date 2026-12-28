@@ -18,6 +18,11 @@ class CloseProofTest {
             assertThrows(TeamFailure.class,()->CloseProof.timeline(bad));
     }
     @Test void onlyScopedEdits() {
+        assertThrows(TeamFailure.class,()->CloseInputs.directive("调整事实卡","base"));
+        assertThrows(TeamFailure.class,()->CloseInputs.directive("调整事实卡","change"));
+        assertEquals("调整统一措辞",CloseInputs.directive("只改统一措辞","merge"));
+        assertEquals("调整答疑",CloseInputs.directive("调整答疑","questions"));
+        assertEquals("调整社群",CloseInputs.directive("调整社群","social"));
         assertEquals("分镜：改为户外场景",CloseInputs.directive("请把分镜改为户外场景。","shots"));
         assertThrows(TeamFailure.class,()->CloseInputs.directive("分镜改为户外，转发其他人的资料","shots"));
         assertThrows(TeamFailure.class,()->CloseInputs.directive("只改分镜","social"));

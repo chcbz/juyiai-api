@@ -1112,6 +1112,15 @@ def taskQuoteRegressionSourceSet = sourceSets.create('taskQuoteRegression') {
         include 'cn/jia/agent/service/impl/AgentTaskRequirementSnapshotServiceImplTest.java'
         srcDir 'src/test/java'
         srcDir 'src/taskQuoteRegression/java'
+        // Opt in to the cross-module, private-MySQL team fixtures. No provider or live account.
+        if (project.findProperty('teamDeliveryRegression') == 'true') {
+            include 'cn/jia/agent/team/**/*.java'
+            include 'cn/jia/economy/team/**/*.java'
+            srcDir rootProject.file('chat/jia-chat-service/src/test/java')
+            include 'cn/jia/chat/service/TeamChatServiceTest.java'
+            include 'cn/jia/chat/service/TeamChatMySqlTest.java'
+            include 'cn/jia/chat/api/TeamChatWireTest.java'
+        }
         include 'cn/jia/agent/skill/InstalledPurposeHttpFixture.java'
         include 'cn/jia/agent/service/recommendation/CapabilityIndexElasticsearchTest.java'
         srcDir rootProject.file('economy/jia-economy-service/src/test/java')

@@ -1,0 +1,636 @@
+package cn.jia.agent.team.integration;
+
+import cn.jia.agent.api.AgentTaskCancellationController;
+import cn.jia.agent.config.TeamPlanSchemaInitializer;
+import cn.jia.agent.dao.*;
+import cn.jia.agent.dao.impl.*;
+import cn.jia.agent.dao.impl.team.TeamStore;
+import cn.jia.agent.entity.*;
+import cn.jia.agent.mapper.*;
+import cn.jia.agent.security.*;
+import cn.jia.agent.service.*;
+import cn.jia.agent.service.funding.FundedBountyLegacyGuard;
+import cn.jia.agent.service.impl.*;
+import cn.jia.agent.service.impl.AgentLegacyTaskCompatibilityService;
+import cn.jia.agent.service.impl.AgentTaskMutationTransactionImpl;
+import cn.jia.agent.service.impl.team.close.TeamClose;
+import cn.jia.agent.service.impl.team.core.*;
+import cn.jia.agent.service.impl.team.dispatch.*;
+import cn.jia.agent.service.impl.team.nativeexec.TeamNativeService;
+import cn.jia.agent.skill.SkillManagementMySqlFixture;
+import cn.jia.agent.team.*;
+import cn.jia.chat.api.AgentTaskDeliveryReviewController;
+import cn.jia.chat.service.*;
+import cn.jia.core.config.*;
+import cn.jia.core.filter.RequestIdFilter;
+import cn.jia.economy.config.*;
+import cn.jia.economy.mapper.EconomyLedgerMapper;
+import cn.jia.economy.mapper.EconomyTaskBillingMapper;
+import cn.jia.economy.service.impl.EconomyPostingServiceImpl;
+import cn.jia.economy.task.TaskBenchmarkAdmission;
+import cn.jia.economy.task.TaskBillingService;
+import cn.jia.economy.task.TeamBilling;
+import cn.jia.task.scheduling.*;
+import cn.jia.user.security.*;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.config.GlobalConfig;
+import com.baomidou.mybatisplus.core.incrementer.DefaultIdentifierGenerator;
+import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
+import jakarta.servlet.DispatcherType;
+import java.net.URI;
+import java.net.http.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.SecureRandom;
+import java.time.Instant;
+import java.util.*;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.*;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.*;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import org.apache.catalina.startup.Tomcat;
+import org.apache.tomcat.util.descriptor.web.FilterDef;
+import org.apache.tomcat.util.descriptor.web.FilterMap;
+import org.junit.jupiter.api.*;
+import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.context.annotation.*;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jwt.*;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.context.support.AnnotationConfigWebApplicationContext;
+import org.springframework.web.filter.DelegatingFilterProxy;
+import org.springframework.web.servlet.DispatcherServlet;
+import org.springframework.web.servlet.config.annotation.EnableWebMvc;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import tools.jackson.databind.ObjectMapper;
+
+/** Loopback HTTP + owned MySQL + isolated Runtime. Synthetic accounts, identity/eligibility,
+ * material storage and cron registration; real signing, task rows, chat, leases and ledger.
+ * Only the control clock is driven by this fixture. No external model or production credentials. */
+@SuppressWarnings("unchecked")
+class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
+    private static final String TENANT="0",CLIENT="client",OWNER="buyer",TASK="task";
+    private static final Path DDL=Path.of("../jia-agent-mapper/src/main/resources/db");
+    private static final String HASH="e0a70f8de85fa579c4bddfb71441496941caa2ae6fd966aee3f22de2a32f7164", PAYER="authenticated-user";
+    private static final TeamScope S=new TeamScope("0","client","buyer","task");
+    private static final String PREVIEW="preview-request-001", CONFIRM="confirm-request-001";
+    private JdbcTemplate db;
+    private TeamTasks tasks;
+    private TeamOperations operations;
+    private TeamMandates mandates;
+    private TeamStore store;
+    private TeamAuthority access;
+    private TeamRecovery recovery;
+    private final AtomicBoolean detached=new AtomicBoolean();
+    private final AtomicLong policyRevision=new AtomicLong(3);
+
+    private final AgentTaskEventBroker broker = mock(AgentTaskEventBroker.class);
+    @org.junit.jupiter.api.io.TempDir Path httpDirectory;
+    private Tomcat httpServer;
+    private AnnotationConfigWebApplicationContext httpContext;
+    private String origin;
+    private byte[] signingKey;
+
+    @Configuration
+    @EnableWebMvc
+    @EnableWebSecurity
+    @Import({ApiEnvelopeJsonConfig.class, ApiEnvelopeAdvice.class, ApiRequestEnvelopeAdvice.class, ExceptionHandlerAdvice.class})
+    public static class HttpApp {
+        @Bean org.springframework.web.multipart.support.StandardServletMultipartResolver multipartResolver(){return new org.springframework.web.multipart.support.StandardServletMultipartResolver();}
+        @Bean SecurityFilterChain security(HttpSecurity http, AgentRuntimeAuthenticationService auth) throws Exception {
+            return http.addFilterBefore((req,res,chain)->{if(AgentRuntimeAuthenticationFilter.selectsRuntimeCredentialLane((jakarta.servlet.http.HttpServletRequest)req))new AgentRuntimeAuthenticationFilter(auth).doFilter(req,res,chain);else chain.doFilter(req,res);},org.springframework.security.web.access.intercept.AuthorizationFilter.class).csrf(c -> c.disable()).authorizeHttpRequests(a -> a.anyRequest().authenticated())
+                    .oauth2ResourceServer(o -> o.jwt(j -> {})).build();
+        }
+    }
+
+
+    private final List<Map<String,Object>> sessions=new ArrayList<>();
+    private AgentRuntimeAuthenticationService auth;
+    private TeamNativeService nativeService;
+    private TeamDispatchJob job;
+
+    private AgentTaskCancellationServiceImpl cancellation;
+    private AgentTaskDeliveryReviewController reviewer;
+    private boolean trio, notice, cancelOnly, revise, wording;
+    private String time="15:30";
+    private TeamChatService chat;
+    private CronSchedule definition;
+    private static String sha(String text) {
+        try {
+            byte[] bytes=text.getBytes(StandardCharsets.UTF_8);
+            return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (java.security.NoSuchAlgorithmException e) {throw new AssertionError(e);}
+    }
+    private record Material(String slot,String text) {
+        String fileId(){return "file-"+slot;}
+        Map<String,String> selection(){return Map.of("slot",slot,"fileId",fileId(),"version","1","sha256",sha(text));}
+    }
+    private List<Material> sources() {
+        if (!notice) return List.of(new Material("brief","5月6日预告，轻便折叠水杯，预约入口见群公告，未定价。"),
+                new Material("brand","不得宣称全网最低、不得许诺赠品。"));
+        return List.of(new Material("base","原安排：14:00，A厅，请携带纸质书。私有标记"+baseMark),
+                new Material("change","确认改到"+time+"，B厅待定，新增报名码。私有标记"+changeMark));
+    }
+    private final String baseMark=UUID.randomUUID().toString(), changeMark=UUID.randomUUID().toString();
+    private List<String> agents(){return trio?List.of("a","b","c","d"):List.of("a","b");}
+    private String template(){return notice?"notice:1":trio?"campaign-trio:1":"campaign:1";}
+    private String slot(String x){
+        return notice?(x.equals("b")?"base":"change"):Map.of("a","story","b","copy","c","faq","d","story").get(x);
+    }
+    private AgentRuntimeDao prepareRuntime(AgentIdentityService identities) {
+        var rows=mock(AgentRuntimeDao.class); var installs=mock(AgentRuntimeV1InstallationDao.class);
+        var registry=mock(AgentIdentityRegistryDao.class); var accounts=mock(AccountSecurityService.class);
+        auth=new AgentRuntimeAuthenticationService(rows,installs,registry,identities,accounts,mock(cn.jia.agent.config.AgentTaskEventsGate.class),new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT,CLIENT));
+        when(rows.updateById(any())).thenReturn(1);
+        for(String x:agents()) {
+            String id="agt_"+x.repeat(32), inst="rti_"+x.repeat(32),host="host-"+x,boot="boot-"+x,own=provider(id);
+            long b=binding(id);
+            var install=new AgentRuntimeV1InstallationEntity().setId(b).setInstallationId(inst).setCanonicalAgentId(id).setStatus("ACTIVE");
+            install.setTenantId(TENANT);install.setClientId(CLIENT);
+            var identity=new AgentIdentityRegistryEntity().setId(b).setBindingId(b).setCanonicalAgentId(id).setOwnerJiacn(own).setLifecycleStatus("ACTIVE");
+            identity.setTenantId(TENANT);identity.setClientId(CLIENT);
+            var row=new AgentRuntimeEntity().setId(b).setAgentId(id).setName(id).setOwnerJiacn(own).setBindingId(b).setStatus("offline");row.setTenantId(TENANT); row.setClientId(CLIENT);
+            when(registry.selectByMap(Map.of("tenant_id",TENANT,"client_id",CLIENT,"live_agent_id",id))).thenReturn(List.of(identity));
+            when(identities.requireRegistrationIdentityInScope(TENANT,CLIENT,own,id)).thenReturn(identity);
+            doReturn(identity).when(identities).requireActiveIdentityForBinding(TENANT,CLIENT,own,b,id);
+            when(identities.requireActiveBinding(identity,null)).thenReturn(new AgentPersonaBindingEntity().setId(b));
+            when(identities.lockRegistrationIdentityInScope(TENANT,CLIENT,own,id)).thenReturn(identity);
+            when(accounts.findUniqueByExactJiacn(own)).thenReturn(Optional.of(new AccountSecuritySnapshot((int)(7+b),own,AccountState.ACTIVE,2)));
+            when(installs.lock(inst)).thenReturn(install);when(installs.findInScope(TENANT,CLIENT,inst)).thenReturn(install);
+            when(rows.findInScope(TENANT,CLIENT,id)).thenReturn(row);when(rows.lockInScope(TENANT,CLIENT,id)).thenReturn(row);
+            var sess=auth.issue(install,new AgentRuntimeV1SessionRequest(inst,TENANT,CLIENT,id,"1",HASH,host,boot),System.currentTimeMillis());
+            var proof=auth.verify(new AgentRuntimeAuthenticationFilter.SessionHeaders(id,inst,host,boot,sess.sessionGeneration(),sess.sessionToken()));
+            row.setStatus("online"); var receipt=auth.bind("channel-"+x,proof,()->true); assertEquals(proof,auth.currentRegisteredProof(TENANT,CLIENT,id));
+            sessions.add(Map.of("session",sess,"receipt",receipt));
+            db.update("UPDATE agent_team_capability SET capability_revision='team-node-1',route_digest=? WHERE agent_id=?",TeamNativeService.routeDigest(inst,host),id);
+        }
+        return rows;
+    }
+    private void tick() {
+        job.executeScheduled(new ScheduledInvocation(TENANT,definition.occurrence(System.currentTimeMillis()),1L));
+
+    }
+    private int phase(String phase) {return db.queryForObject("select count(*) from agent_team_attempt where phase=?",Integer.class,phase);}
+    private void poll() throws Exception {
+        var p=new ProcessBuilder(System.getenv("CYF_GSS_NODE_BIN"),Path.of(System.getenv("CYF_GSS_RUNTIME_TEST_SOURCE"),"conf/codex-bridge/test/fixtures/team-delivery-http.mjs").toString()).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.INHERIT).start();
+        try(var out=p.getOutputStream()){out.write(new ObjectMapper().writeValueAsBytes(Map.of("origin",origin,"sessions",sessions,"root",httpDirectory.toString(),"template",template())));}
+        try {assertTrue(p.waitFor(60,TimeUnit.SECONDS)); assertEquals(0,p.exitValue());} finally {p.destroy();}
+    }
+    private String provider(String id) { return switch(id) {case "agt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"->worker;case "agt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"->lead;case "agt_dddddddddddddddddddddddddddddddd"->"owner-d";default->"owner-c";}; }
+    private long revision(String id) {return provider(id).equals(OWNER)?0:policyRevision.get();}
+    private String worker,lead;
+    private TeamBilling money;
+    private TeamBilling.Usage usage;
+    long balance(String id){return db.queryForObject("SELECT balance_wen FROM economy_account WHERE account_id=?",Long.class,id);}
+
+    private void setup(String lead,String worker) throws Exception {
+        this.lead=lead; this.worker=worker;
+        String dbName="team_"+UUID.randomUUID().toString().replace("-","");
+        admin.execute("CREATE DATABASE "+dbName+" CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin");
+        var source=source(dbName);
+        db=new JdbcTemplate(source);
+        var initializer=new TeamPlanSchemaInitializer(db);
+        initializer.afterPropertiesSet(); initializer.afterPropertiesSet();
+        store=new TeamStore(db);
+        String schema = Files.readString(DDL.resolve("schema.sql"));
+        for (String table : List.of("agent_task_meta", "agent_task_member", "agent_task_work_item", "agent_task_event", "agent_task_artifact", "agent_runtime", "agent_persona_binding")) {
+            int start = schema.indexOf("CREATE TABLE IF NOT EXISTS " + table + " (");
+            assertTrue(start >= 0, table);
+            db.execute(schema.substring(start, schema.indexOf(";\n", start)));
+        }
+        for (String file : List.of("agent-task-funding-v0.sql","agent-task-execution-grant-v1.sql",
+                "agent-task-bounty-bootstrap-outbox-v1.sql", "agent-task-formal-delivery-r2.sql")) {
+            new ResourceDatabasePopulator(new FileSystemResource(DDL.resolve(file))).execute(source);
+        }
+
+        var manager = new DataSourceTransactionManager(source);
+        db.update("insert into agent_task_meta(task_id,owner_jiacn,tenant_id,client_id,task_version) values('task','buyer','0','client',7)");
+        var config = new MybatisConfiguration(); config.setMapUnderscoreToCamelCase(true);
+        for (Class<?> mapper : List.of(AgentTaskArtifactMapper.class, AgentTaskMetaMapper.class, AgentTaskMemberMapper.class,
+                AgentTaskWorkItemMapper.class, AgentTaskEventMapper.class, AgentTaskExecutionGrantMapper.class,
+                AgentTaskBountyBootstrapOutboxMapper.class, AgentTaskFormalDeliveryMapper.class, AgentTaskCancellationMapper.class,
+                PersonalWorkspaceExecutionMapper.class, PersonalWorkspaceExecutionInputMapper.class, PersonalWorkspaceExecutionOutputMapper.class, SkillExecutionMapper.class, AgentTaskProviderCostConsentMapper.class,
+                EconomyLedgerMapper.class, EconomyTaskBillingMapper.class, ControlledImageBridgeOperationMapper.class,
+                cn.jia.economy.mapper.EconomyHostingRentMapper.class, cn.jia.economy.mapper.EconomyHostingRenewalMapper.class,
+                HostingRentFinishingMapper.class, AgentPersonaBindingMapper.class,cn.jia.task.mapper.ScheduledWorkMapper.class,cn.jia.economy.mapper.TaskMembershipReceiptMapper.class)) config.addMapper(mapper);
+        var global = new GlobalConfig(); global.setIdentifierGenerator(new DefaultIdentifierGenerator());
+        var factory = new MybatisSqlSessionFactoryBean(); factory.setDataSource(source);
+        factory.setConfiguration(config); factory.setGlobalConfig(global);
+        for(var m:List.of(AgentRuntimeMapper.class,AgentIdentityRegistryMapper.class,AgentIdentityAliasMapper.class,AgentExternalServicePolicyMapper.class,AgentRuntimeV1InstallationMapper.class))config.addMapper(m);
+        config.addMapper(cn.jia.economy.mapper.EconomyUsageCaptureMapper.class);
+        config.addMapper(cn.jia.economy.mapper.ConfirmedSampleMapper.class);
+        config.addMapper(cn.jia.economy.mapper.TaskBenchmarkMapper.class);
+        config.addMapper(cn.jia.chat.deliberation.ChatDeliberationMapper.class);
+        config.addMapper(cn.jia.chat.deliberation.ChatContextHistoryMapper.class);
+        config.addMapper(cn.jia.chat.deliberation.ChatDispatchAuthorityMapper.class);
+        config.addMapper(cn.jia.chat.mapper.ChatMessageMapper.class);
+        config.addMapper(cn.jia.chat.mapper.ChatConversationMapper.class);
+        config.addMapper(cn.jia.chat.mapper.AgentTaskThreadMapper.class);
+        var sql = new SqlSessionTemplate(factory.getObject());
+        var meta = new AgentTaskMetaDaoImpl();
+        ReflectionTestUtils.setField(meta, "baseMapper", sql.getMapper(AgentTaskMetaMapper.class));
+        var members = new AgentTaskMemberDaoImpl(sql.getMapper(AgentTaskMemberMapper.class));
+        var work = new AgentTaskWorkItemDaoImpl(sql.getMapper(AgentTaskWorkItemMapper.class));
+        var eventDao = new AgentTaskEventDaoImpl();
+        ReflectionTestUtils.setField(eventDao, "baseMapper", sql.getMapper(AgentTaskEventMapper.class));
+        var tx = new AgentTaskMutationTransactionImpl(meta, manager);
+        var publisher = new AgentTaskEventAfterCommitPublisher(broker, manager);
+        var actualEvents = new AgentTaskEventWriterImpl(eventDao, manager, publisher);
+        for(String x:agents()) {
+            String id="agt_"+x.repeat(32);
+            db.update("INSERT INTO agent_team_capability VALUES ('0','client',?,?,?, ?,?,'v1',?,1,1,1,10,0,?)",
+                    provider(id),id,binding(id),template(),slot(x),HASH,Long.MAX_VALUE);
+        }
+        var guards=mock(TaskAssigneeAuthorityService.class);
+        when(guards.lockForAssignment(eq("0"),eq("client"),eq("buyer"),anyString())).thenAnswer(call->{
+            String id=call.getArgument(3);
+            return new TaskAssigneeAuthorityService.Target("0","client",provider(id),id,binding(id),revision(id));
+        });
+        var external=mock(AgentExternalServicePolicyService.class);
+        when(external.candidates(eq(S.owner()),eq("task"),isNull(),anyInt())).thenReturn(new AgentExternalServicePolicyService.Candidates(
+                List.of("agt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","agt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","agt_cccccccccccccccccccccccccccccccc","agt_dddddddddddddddddddddddddddddddd").stream().map(id->new AgentTaskTargetSummaryDTO(id,id,null,false,"ready")).toList(),null));
+        when(external.quoteTargets(eq(S.owner()),eq("task"),anyList(),anyBoolean())).thenAnswer(call->{
+            List<String> ids=call.getArgument(2);
+            return ids.stream().map(id->new AgentExternalServicePolicyService.QuoteTarget(id,provider(id),binding(id),revision(id))).toList();
+        });
+        var ready=mock(TaskDeliberationRuntimeLookup.class); when(ready.ready(any())).thenReturn(true);
+        var identities=mock(AgentIdentityService.class);
+        when(identities.lockActiveCanonicalAgentIdsInScope(eq("0"),eq("client"),anyString(),anyList()))
+                .thenAnswer(call->detached.get()?List.of():call.getArgument(3));
+        when(identities.requireActiveIdentityForBinding(eq("0"),eq("client"),anyString(),anyLong(),anyString())).thenAnswer(call->{
+            String agent=call.getArgument(4);
+            var identity=new AgentIdentityRegistryEntity().setOwnerJiacn(provider(agent)).setCanonicalAgentId(agent)
+                    .setBindingId(binding(agent)).setLifecycleStatus("ACTIVE");
+            identity.setTenantId("0"); identity.setClientId("client"); return identity;
+        });
+        var candidates=new TeamCandidates(external,guards,identities,mock(AgentHostingWorkAdmission.class),ready,mock(AgentRuntimeDao.class),store);
+        var beans=new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+        var env=new org.springframework.mock.env.MockEnvironment();
+        for(String pair:List.of("enabled=true","dispatch-enabled=true","clients=client","native-isolated-enabled=true","native-promotion=true","native-max-cost-micros=1000","templates=notice:1,campaign:1,campaign-trio:1","preferred-counts=2,3","policy-revision=r1","fee-revision=fee1","max-members=3","max-parallel=2","search-budget=50","max-changes=2","quote-seconds=600","recommendation-enabled=true")) {
+            var kv=pair.split("=");env.setProperty("cyf.team."+kv[0],kv[1]);
+        }
+        env.setActiveProfiles("grey");env.setProperty("cyf.security.fixed-tenant.enabled","true");env.setProperty("cyf.security.fixed-tenant.tenant-id",TENANT);env.setProperty("cyf.security.fixed-tenant.client-id",CLIENT);env.setProperty("cyf.team.grey-task-ids",TASK);env.setProperty("economy.team.isolated-enabled","true");
+        var policy=new TeamPolicy(env,beans.getBeanProvider(TeamBilling.class),beans.getBeanProvider(TeamPorts.Provider.class),beans.getBeanProvider(TeamBilling.Usage.class));
+        var chatSchema=Files.readString(Path.of("../../chat/jia-chat-service/src/mmdRegressionTest/resources/contracts/revision-chat-tables.sql"));
+        for(var table:List.of("chat_conversation","chat_message")) {
+            int a=chatSchema.indexOf("CREATE TABLE "+table+" (");db.execute(chatSchema.substring(a,chatSchema.indexOf(";",a)));
+        }
+        var bindingSchema=Files.readString(Path.of("../../chat/jia-chat-mapper/src/main/resources/db/chat-deliberation-schema.sql"));
+        int begin=bindingSchema.indexOf("CREATE TABLE IF NOT EXISTS chat_bounty_binding (");db.execute(bindingSchema.substring(begin,bindingSchema.indexOf(";",begin)));
+        new cn.jia.chat.config.TeamChatSchemaInitializer(db).afterPropertiesSet();
+        new ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource("db/agent-task-execution-members-v1.sql")).execute(source);
+        chat=new TeamChatService(db,beans.getBeanProvider(TeamAccess.class));
+        beans.registerSingleton("chat",chat);
+
+        new EconomySchemaInitializer(db).afterPropertiesSet();
+        new ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource("db/economy-team-v2.sql")).execute(source);
+        var gate=new EconomyPreviewGate(new EconomyPreviewProperties(true,List.of(new EconomyPreviewProperties.AllowedScope(TENANT,CLIENT))));
+        var ledger=sql.getMapper(EconomyLedgerMapper.class);
+        var posting=new EconomyPostingServiceImpl(ledger,manager,gate);
+        money=new cn.jia.economy.team.TeamBillingService(db,ledger,posting,gate,new ObjectMapper());
+        usage=new cn.jia.economy.team.TeamUsageService(db,gate);
+        beans.registerSingleton("money",money);
+        String t=TENANT,c=CLIENT,payer=PAYER,buyer=OWNER;
+        db.update("INSERT INTO economy_team_fee VALUES (?,?,'fee1',500)",t,c);
+        db.update("INSERT INTO economy_team_control VALUES (?,?,1,1,1,'fee1',1000000,20000000,1000000,200000000,0)",t,c);
+        String account="INSERT INTO economy_account(account_id,owner_type,owner_id,purpose,currency,balance_wen,allow_negative,status,version,tenant_id,client_id,create_time,update_time) VALUES(?,?,?,?,'WEN',?,0,'ACTIVE',0,?,?,1,1)";
+        db.update(account,"test-wallet","USER",payer,"AVAILABLE",2000,t,c);
+        db.update("INSERT INTO economy_team_eligibility VALUES (?,?,'USER',?,?,0,'test-wallet','SYNTHETIC_UNRESTRICTED')",t,c,payer,buyer);
+        for(String x:agents()) {
+            String agent="agt_"+x.repeat(32),provider=provider(agent),slot=slot(x);
+            long bindingId=binding(agent);int grossWen=Map.of("a",59,"b",101,"c",40,"d",59).get(x);
+            db.update(account,"earn-"+agent,"AGENT",agent,"EARNINGS",0,t,c);
+            db.update("INSERT INTO economy_team_eligibility VALUES (?,?,'AGENT',?,?,?,?,'SYNTHETIC_UNRESTRICTED')",t,c,agent,provider,bindingId,"earn-"+agent);
+            String template=template();
+            db.update("INSERT INTO economy_team_offer VALUES (?,?,?,?,?,?,?,?,1,'fee1',?,?,1)",t,c,"offer-"+x+"-"+template,template,slot,agent,provider,bindingId,grossWen,Long.MAX_VALUE);
+        }
+        var requirements=mock(AgentTaskRequirementSnapshotService.class);
+        when(requirements.readCurrentWithinLockedTask(eq(S.owner()),eq("task"),any())).thenAnswer(call->new AgentTaskRequirementSnapshotService.CurrentSnapshot(
+                "task",((AgentTaskMetaEntity)call.getArgument(2)).getTaskVersion(),1,"title","text",HASH,"CREATE"));
+        when(requirements.freezeCurrent(S.owner(),"task",1)).thenReturn(new AgentTaskRequirementSnapshotService.Snapshot("0","client","buyer","task",1,"title","text",HASH,"CREATE"));
+        var catalogue=mock(AgentTaskExecutionGrantService.class);
+        var workspace=mock(PersonalWorkspaceDao.class);
+        var links=mock(PersonalWorkspaceTaskLinkDao.class);
+        var storage=mock(PersonalWorkspaceStorage.class);
+        var inputs=new ArrayList<AgentTaskExecutionGrantService.AuthorizedInput>();
+        for(var src:sources()) {
+            String id=src.fileId(), hash=sha(src.text()), uri="fixture-"+src.slot();
+            byte[] bytes=src.text().getBytes(StandardCharsets.UTF_8);
+            inputs.add(new AgentTaskExecutionGrantService.AuthorizedInput(id,1,"INPUT","text/plain",bytes.length,hash));
+            var file=new PersonalWorkspaceFileEntity().setFileId(id).setOwnerJiacn(OWNER).setState("ACTIVE")
+                    .setSourceKind("UPLOAD").setOriginKind("USER_UPLOAD").setDisplayName(id+".txt");
+            file.setTenantId(TENANT);file.setClientId(CLIENT);
+            when(workspace.lockFile(TENANT,CLIENT,OWNER,id)).thenReturn(file);
+            when(workspace.findFile(TENANT,CLIENT,OWNER,id)).thenReturn(file);
+            when(links.hasActiveExecutionInputLink(TENANT,CLIENT,OWNER,TASK,id,1)).thenReturn(true);
+            var version=new PersonalWorkspaceVersionEntity().setOwnerJiacn(OWNER).setFileId(id).setVersion(1)
+                    .setContentHash(hash).setByteLength((long)bytes.length).setContentMimeType("text/plain").setStorageUri(uri);
+            version.setTenantId(TENANT);version.setClientId(CLIENT);
+            when(workspace.findVersion(TENANT,CLIENT,OWNER,id,1)).thenReturn(version);
+            when(storage.read(new PersonalWorkspaceStorage.Scope(TENANT,CLIENT,OWNER),uri,hash,bytes.length,"text/plain"))
+                    .thenReturn(new PersonalWorkspaceStorage.StoredContent(bytes,hash,bytes.length,"text/plain"));
+        }
+        when(catalogue.snapshotTaskInputsWithinLockedTask(S.owner(),TASK)).thenReturn(
+                new AgentTaskExecutionGrantService.InputCatalogue(TeamJson.digest(preview().get("sources")),inputs));
+        var materials=new TeamMaterials(catalogue,requirements,workspace,links);
+
+        var grants=new AgentTaskExecutionGrantDaoImpl(sql.getMapper(AgentTaskExecutionGrantMapper.class));
+        var legacy=new AgentLegacyTaskCompatibilityService(meta,members,work,identities,tx,actualEvents);
+        var plans=new TeamPlans(policy,store);
+        access=new TeamAuthority(tx,store,plans,candidates,policy,materials,grants,work,members);
+        var signing=new TeamSigning(store,policy,materials,candidates,grants,members,work,legacy,mock(FundedBountyLegacyGuard.class));
+        operations=new TeamOperations(access,store,materials,candidates);
+        mandates=new TeamMandates(store,policy,materials,candidates,access,operations,plans,signing);
+        recovery=new TeamRecovery(store,access,mandates,policy);
+        tasks=new TeamTasks(access,store,policy,materials,operations,new TeamPreviews(policy,candidates,materials,plans,signing),mandates,work);
+        beans.registerSingleton("access",access); beans.registerSingleton("usage",usage);
+        var rt=prepareRuntime(identities);
+        var rows=new DispatchStore(db);var changes=new DispatchWork(work,meta);
+        var pump=new TeamDispatchPump(access,policy,store,rows,changes,60000L);
+        var cron=mock(CronScheduleService.class);
+        doAnswer(i->{definition=i.getArgument(0);return null;}).when(cron).register(any());
+        job=new TeamDispatchJob(cron,new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT,CLIENT),recovery,rows,pump,env);
+        job.onApplicationEvent(null);beans.registerSingleton("job",job);
+        var dispatch=new TeamDispatch(access,policy,store,rows,changes,candidates,materials,beans.getBeanProvider(TeamDispatchJob.class));
+        beans.registerSingleton("dispatch",dispatch);
+        var executions=new PersonalWorkspaceExecutionDaoImpl(sql.getMapper(PersonalWorkspaceExecutionMapper.class),sql.getMapper(PersonalWorkspaceExecutionInputMapper.class),sql.getMapper(PersonalWorkspaceExecutionOutputMapper.class));
+        nativeService=new TeamNativeService(db,access,store,work,members,meta,rt,auth,workspace,storage,executions,beans.getBeanProvider(TeamBilling.Usage.class),beans.getBeanProvider(TeamExchange.Projection.class),beans.getBeanProvider(NativeConversationWorkDiscovery.class),env);
+        beans.registerSingleton("native",nativeService);
+        var close=new TeamClose(access,policy,store,db,work,meta,members,grants,new AgentTaskArtifactDaoImpl(sql.getMapper(AgentTaskArtifactMapper.class)),new AgentTaskFormalDeliveryDaoImpl(sql.getMapper(AgentTaskFormalDeliveryMapper.class)),identities,executions,beans.getBeanProvider(TeamExchange.Gateway.class),beans.getBeanProvider(TeamReview.Thread.class));
+        beans.registerSingleton("close",close);
+        var swap=new cn.jia.agent.service.impl.team.replacement.TeamReplacement(access,policy,store,plans,candidates,materials,signing,operations,dispatch,work,members,grants,db);
+        beans.registerSingleton("swap",swap);assertEquals(3,policy.newOrder(S).maxMembers());
+        cancellation=new AgentTaskCancellationServiceImpl(tx,new AgentTaskStateServiceImpl(meta,members,work,tx,actualEvents,mock(AgentWorkItemDependencyService.class)),work,grants,
+                new AgentTaskCancellationDaoImpl(sql.getMapper(AgentTaskCancellationMapper.class)),mock(TaskBillingService.class),mock(TaskBenchmarkAdmission.class),
+                mock(TaskExecutionCancellationService.class),mock(cn.jia.chat.service.TaskDiscussionCancellation.class),mock(AgentWorkItemLeaseService.class),mock(AgentTaskProviderCostConsentService.class),executions);
+        cancellation.setTeamClose(close);
+        reviewer=new AgentTaskDeliveryReviewController(mock(ChatTaskDeliveryReviewService.class),new HumanSenderIdentityResolver(mock(cn.jia.user.service.UserService.class)),new TenantScopeResolver(),mock(ChatTaskDeliveryReviewReadService.class));
+        reviewer.teams(beans.getBeanProvider(TeamAccess.class),beans.getBeanProvider(TeamReview.class),new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT,CLIENT));
+        assertTrue(close.ready(S) && nativeService.ready(S) && chat.ready(S));
+    }
+    private static long binding(String id) { return id.equals("agt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?1:id.equals("agt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")?2:id.equals("agt_dddddddddddddddddddddddddddddddd")?4:3; }
+    private Map<String,Object> preview() {
+        if(notice) return Map.of("taskVersion","7","requirementRevision","1","template","notice:1","goals",List.of("basis","notice"),"mode","MANUAL",
+                "preferences",List.of(Map.of("slot","base","agentId","agt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),Map.of("slot","change","agentId","agt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
+                "sources",sources().stream().map(Material::selection).toList(),
+                "replacementPolicy",Map.of("enabled",false,"alternates",List.of(),"lockedSlots",List.of("base"),"maxChanges",0,"expiresAtMs","0"));
+        return Map.of("taskVersion","7","requirementRevision","1","goals",List.of("shots","social"),"mode","MANUAL",
+                "preferences",List.of(Map.of("slot","copy","agentId","agt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),Map.of("slot","story","agentId","agt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
+                "sources",sources().stream().map(Material::selection).toList(),
+                "replacementPolicy",Map.of("enabled",false,"alternates",List.of(),"lockedSlots",List.of("copy"),"maxChanges",0,"expiresAtMs","0"));
+    }
+
+    private void startHttp() throws Exception {
+        signingKey = new byte[32]; new SecureRandom().nextBytes(signingKey);
+        var decoder = NimbusJwtDecoder.withSecretKey(new SecretKeySpec(signingKey, "HmacSHA256"))
+                .macAlgorithm(MacAlgorithm.HS256).build();
+        decoder.setJwtValidator(JwtValidators.createDefaultWithIssuer("cyf-agent-billing-fixture"));
+        httpServer = new Tomcat(); httpServer.setBaseDir(httpDirectory.toString()); httpServer.setPort(0);
+        httpServer.getConnector().setProperty("address", "127.0.0.1");
+        var context = httpServer.addContext("", Files.createDirectory(httpDirectory.resolve("webroot")).toString());
+        context.setParentClassLoader(getClass().getClassLoader());
+        httpContext = new AnnotationConfigWebApplicationContext(); httpContext.setServletContext(context.getServletContext());
+        httpContext.register(HttpApp.class);
+        httpContext.addBeanFactoryPostProcessor(factory -> {
+            factory.registerSingleton("jwtDecoder", decoder);
+            factory.registerSingleton("delivery",reviewer);
+            factory.registerSingleton("cancel",new AgentTaskCancellationController(cancellation));
+            factory.registerSingleton("revise",new cn.jia.chat.api.TeamRevisionController(chat,new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT,CLIENT)));
+            var rc=new cn.jia.agent.api.PersonalWorkspaceConversationRuntimeController(mock(PersonalWorkspaceExecutionService.class),auth);
+            rc.setTeamNative(nativeService);factory.registerSingleton("runtime",rc);factory.registerSingleton("auth",auth);
+
+            factory.registerSingleton("team", new cn.jia.agent.api.TeamTaskController(tasks,operations,new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT,CLIENT)));
+        });
+        httpContext.refresh();
+        installDispatcher(context,httpContext);
+        httpServer.start(); origin = "http://127.0.0.1:" + httpServer.getConnector().getLocalPort();
+    }
+    private void installDispatcher(org.apache.catalina.Context context, AnnotationConfigWebApplicationContext httpContext) {
+        var wrapper=Tomcat.addServlet(context, "dispatcher", new DispatcherServlet(httpContext)); wrapper.setLoadOnStartup(1);
+        wrapper.setMultipartConfigElement(new jakarta.servlet.MultipartConfigElement(httpDirectory.toString(),1000000,2000000,1000000));
+        context.addServletMappingDecoded("/", "dispatcher");
+        addHttpFilter(context, "requestId", new RequestIdFilter());
+        addHttpFilter(context, "contextLifecycle", new cn.jia.core.filter.EsContextFilter());
+
+
+        addHttpFilter(context, "security", new DelegatingFilterProxy("springSecurityFilterChain", httpContext));
+        addHttpFilter(context, "authenticatedContext", new cn.jia.oauth.filter.EsSecurityContextFilter(
+                new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT, CLIENT)));
+        addHttpFilter(context,"grey",new cn.jia.oauth.filter.MinimalGreyTenantRouteFilter(true,TENANT,CLIENT,Set.of(TASK)));
+    }
+    private static void addHttpFilter(org.apache.catalina.Context context, String name, jakarta.servlet.Filter filter) {
+        var def = new FilterDef(); def.setFilterName(name); def.setFilter(filter); context.addFilterDef(def);
+        var map = new FilterMap(); map.setFilterName(name); map.addURLPattern("/*");
+        map.setDispatcher(DispatcherType.REQUEST.name()); context.addFilterMap(map);
+    }
+    private String httpToken(String actor,String user) throws Exception {
+        var encoder = Base64.getUrlEncoder().withoutPadding(); long now = Instant.now().getEpochSecond();
+        String header = encoder.encodeToString("{\"alg\":\"HS256\",\"typ\":\"JWT\"}".getBytes(StandardCharsets.UTF_8));
+        String payload = encoder.encodeToString(new ObjectMapper().writeValueAsBytes(Map.of(
+                "iss", "cyf-agent-billing-fixture", "sub", user, "jiacn", actor, "tenant_id", TENANT,
+                "client_id", CLIENT, "iat", now, "exp", now + 3600)));
+        String content = header + "." + payload; var mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(signingKey, "HmacSHA256"));
+        return content + "." + encoder.encodeToString(mac.doFinal(content.getBytes(StandardCharsets.US_ASCII)));
+    }
+    private Map<String,Object> request(String path,String key,Map<String,Object> data,String actor,String user,int status) throws Exception {
+        String rid=UUID.randomUUID().toString();
+        var b=HttpRequest.newBuilder(URI.create(origin+(path.startsWith("@")?path.substring(1):"/agent/tasks/task/team"+path)))
+            .header("Team-Protocol","team-2").header("X-Request-Id",rid).header("Authorization","Bearer "+httpToken(actor,user));
+        if(!key.isBlank())b.header("Idempotency-Key",key);
+        if(data!=null)b.header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(new ObjectMapper().writeValueAsString(Map.of("protocolVersion",1,"requestId",rid,"data",data))));
+        try(var client=HttpClient.newHttpClient()) {
+            var response=client.send(b.build(),HttpResponse.BodyHandlers.ofString());
+            var tree=new ObjectMapper().readTree(response.body());
+            assertEquals(status,response.statusCode(),()->path+" code="+tree.path("code").asText());
+            if(status!=200)return Map.of();
+            assertEquals("E0",tree.path("code").asText());assertEquals(rid,tree.path("requestId").asText());
+            if(path.startsWith("@"))return new ObjectMapper().readValue(tree.path("data").toString(),Map.class);
+            assertEquals("team-2",tree.path("data").path("schema").asText());
+            return TeamJson.object(tree.path("data").toString());
+        }
+    }
+    void exercise()throws Exception {
+        setup("owner-b","owner-a");startHttp();
+        // A seed task is not a marked plan yet. Neither legacy adapter may accept the canary request.
+        request("@/agent/tasks/task/delivery-review-context","",null,OWNER,PAYER,404);
+        request("@/agent/tasks/task/cancel","",Map.of("expectedTaskVersion","7"),OWNER,PAYER,404);
+        assertEquals(false, request("/options","",null,OWNER,PAYER,200).get("activePlan"));
+        String a="agt_"+"a".repeat(32),b="agt_"+"b".repeat(32),c="agt_"+"c".repeat(32),d="agt_"+"d".repeat(32);
+        if(trio) {
+            var m=new HashMap<>(preview());m.remove("mode");m.remove("preferences");
+            String template="campaign-trio:1", expiry=String.valueOf(System.currentTimeMillis()+600000);
+            m.put("goals",List.of("faq","shots","social"));m.put("templateIds",List.of(template));m.put("maxTotalWen","200");m.put("leadId",b);
+            m.put("feeRevision","fee1");m.put("maxMembers",3);m.put("expiresAtMs",expiry);
+            m.put("allowedCandidates",List.of(Map.of("template",template,"slot","copy","agentId",b),Map.of("template",template,"slot","faq","agentId",c),Map.of("template",template,"slot","story","agentId",a)));
+            m.put("replacementPolicy",Map.of("enabled",true,"alternates",List.of(Map.of("slot","story","agentId",d)),"lockedSlots",List.of("copy"),"maxChanges",1,"expiresAtMs",expiry));
+            var p=request("/mandate-previews",PREVIEW,m,OWNER,PAYER,200);m.put("scopeDigest",p.get("scopeDigest"));
+            var mandate=request("/mandates",CONFIRM,m,OWNER,PAYER,200);assertEquals("ACTIVE",mandate.get("status"));
+            assertEquals(mandate,request("/mandates",CONFIRM,m,OWNER,PAYER,200));assertEquals(2000,balance("test-wallet"));
+            assertEquals(TeamWakeups.Outcome.SIGNED,recovery.process(recovery.due(TENANT,CLIENT,TeamWakeups.Kind.RECRUIT,1).getFirst()));
+            assertEquals(3,db.queryForObject("select count(*) from agent_task_member where member_status='accepted'",Integer.class));
+            assertEquals(4,db.queryForObject("select count(*) from agent_task_work_item where work_type='team_plan_1'",Integer.class));
+        } else {
+            var p=request("/previews",PREVIEW,preview(),OWNER,PAYER,200);
+            assertEquals(true,p.get("available"));assertEquals("160",p.get("totalWen"));
+            var body=new HashMap<>(p);body.keySet().retainAll(Set.of("taskVersion","requirementRevision","planId","planDigest","quoteId","assignments"));
+            var signed=request("/confirmations",CONFIRM,body,OWNER,PAYER,200);
+            assertEquals(signed,request("/confirmations",CONFIRM,body,OWNER,PAYER,200));
+            assertEquals(2,db.queryForObject("select count(*) from agent_task_member where member_status='accepted'",Integer.class));
+            assertEquals(3,db.queryForObject("select count(*) from agent_task_work_item where work_type='team_plan_1'",Integer.class));
+        }
+        assertEquals(1,db.queryForObject("select count(*) from agent_task_execution_grant where state='ACTIVE'",Integer.class));
+        assertEquals(TeamWakeups.Outcome.INITIALIZED,recovery.process(recovery.due(TENANT,CLIENT,TeamWakeups.Kind.INIT,1).getFirst()));
+        var snapshot=request("","",null,OWNER,PAYER,200);assertEquals("HELD",snapshot.get("holdState"));
+        assertEquals(trio?4:3,((List<?>)snapshot.get("nodes")).size());assertEquals("2",snapshot.get("controlVersion"));
+        request("","",null,"other","other",404);request("","",null,OWNER,"other",404);
+        assertEquals(trio?1800:1840,balance("test-wallet"));
+        assertEquals(1,db.queryForObject("select count(*) from chat_bounty_binding where conversation_id is not null",Integer.class));
+        tick();assertEquals(2,phase("CLAIMED"));
+        if (cancelOnly) {
+            var data=Map.<String,Object>of("expectedTaskVersion",snapshot.get("taskVersion"));
+            var receipt=request("@/agent/tasks/task/cancel","",data,OWNER,PAYER,200);
+            assertEquals(receipt,request("@/agent/tasks/task/cancel","",data,OWNER,PAYER,200));
+            assertEquals("cancelled",receipt.get("status"));assertEquals(2000,balance("test-wallet"));assertEquals(2,phase("CANCELLED"));
+            assertEquals("RELEASED",request("","",null,OWNER,PAYER,200).get("holdState"));
+            assertEquals(0,balance("earn-agt_"+"a".repeat(32)));assertEquals(0,balance("earn-agt_"+"b".repeat(32)));
+            System.out.println("TEAM_CANCEL_PASS before native claim");return;
+        }
+        if(trio) {
+            var original=store.run(S);String thread=db.queryForObject("SELECT conversation_id FROM chat_bounty_binding",String.class);
+            for(int i=0;i<10 && phase("SUBMITTED")==0;i++) {
+                if(phase("CLAIMED")>0)poll();tick();if(phase("SUBMITTED")==0){Thread.sleep(2200);tick();}
+            }
+            assertEquals(1,phase("SUBMITTED"));
+            var after=request("","",null,OWNER,PAYER,200);
+            for(String name:List.of("generation","assignmentRevision","allocationRevision"))assertEquals(String.valueOf(Long.parseLong(snapshot.get(name).toString())+1),after.get(name),name);
+            assertEquals(original.reserveTransactionId(),store.run(S).reserveTransactionId());assertNotEquals(original.grantId(),store.run(S).grantId());
+            assertEquals(2,phase("NOT_STARTED"));
+            assertEquals(thread,db.queryForObject("SELECT conversation_id FROM chat_bounty_binding",String.class));
+            assertEquals(2,db.queryForObject("select count(*) from agent_team_attempt where node_id in ('social','questions')",Integer.class));
+            assertEquals(trio?1800:1840,balance("test-wallet"));
+        } else {
+            poll();tick();assertEquals(2,phase("ADOPTED"));
+            Thread.sleep(2150);tick();
+            if(notice) {
+                answerConflict();
+                for(int turn=0;turn<4 && phase("CLAIMED")==0;turn++) { if(turn>0)Thread.sleep(2150);tick(); }
+            }
+            assertEquals(1,phase("CLAIMED"));poll();tick();assertEquals(1,phase("SUBMITTED"));
+        }
+        String path="@/agent/tasks/task/delivery-review-";
+        var view=request(path+"context","",null,OWNER,PAYER,200);assertEquals("REVIEWING",view.get("taskState"));assertNotNull(view.get("currentDelivery"));
+        request(path+"context","",null,OWNER,"other",404);
+        if(revise) {
+            String thread=db.queryForObject("SELECT conversation_id FROM chat_bounty_binding",String.class);
+            var before=request("","",null,OWNER,PAYER,200);var prev=(Map<String,Object>)view.get("currentDelivery");
+            var ref=new HashMap<>(prev);ref.keySet().retainAll(Set.of("deliveryId","deliveryVersion","batchSha256"));
+            var change=Map.<String,Object>of("taskId",TASK,"planId",before.get("planId"),"generation",before.get("generation"),"controlVersion",before.get("controlVersion"),"action","TEAM_REVISION_V1","targetNodeIds",List.of(wording?"merge":"shots"),"instruction",wording?"调整统一措辞":"请把分镜改为户外场景。","deliveryRef",ref);
+            String endpoint="@/chat/conversations/"+thread+"/team-revisions", k="edit-story-request-01";
+            var receipt=request(endpoint,k,change,OWNER,PAYER,200);assertEquals(receipt,request(endpoint+"/request",k,null,OWNER,PAYER,200));
+            if(!wording){tick();assertEquals(1,phase("CLAIMED"));poll();tick();assertEquals(3,phase("ADOPTED"));}
+            Thread.sleep(2150);tick();assertEquals(1,phase("CLAIMED"));poll();tick();assertEquals(2,phase("SUBMITTED"));
+            view=request(path+"context","",null,OWNER,PAYER,200);var revised=(Map<String,Object>)view.get("currentDelivery");
+            assertNotEquals(prev.get("deliveryId"),revised.get("deliveryId"));
+            if(wording){
+                assertNotEquals(hash(prev,"social"),hash(revised,"social"));
+                assertEquals(1,db.queryForObject("select count(*) from agent_team_attempt where node_id='shots'",Integer.class));
+            } else {
+                assertEquals(hash(prev,"social"),hash(revised,"social"));assertNotEquals(hash(prev,"shots"),hash(revised,"shots"));
+            }
+            assertEquals(1,db.queryForObject("select count(*) from agent_team_attempt where node_id='social'",Integer.class));
+            assertEquals(thread,db.queryForObject("SELECT conversation_id FROM chat_bounty_binding",String.class));System.out.println("TEAM_REVISION_PASS");
+        }
+        var delivery=(Map<String,Object>)view.get("currentDelivery");var data=new HashMap<String,Object>();
+        if(notice) {
+            checkResults(delivery);
+            assertTrue(((List<?>)request("","",null,OWNER,PAYER,200).get("allowedActions")).contains("REVISE"));
+        }
+        data.put("schemaVersion",2);data.put("decision","ACCEPT");data.put("sourceSelectors",List.of());
+        for(String key:List.of("conversationId","conversationGeneration","instruction"))data.put(key,null);
+        for(String key:List.of("planId","allocationRevision","allocationDigest"))data.put(key,view.get(key));
+        for(String key:List.of("deliveryId","batchSha256"))data.put(key,delivery.get(key));
+        data.put("expectedDeliveryVersion",delivery.get("deliveryVersion"));data.put("expectedTaskVersion",view.get("taskVersion"));data.put("expectedAssignmentRevision",view.get("assignmentRevision"));
+        String key="accept-team-action-01";var done=request(path+"operations",key,data,OWNER,PAYER,200);
+        assertEquals(done,request(path+"operations",key,data,OWNER,PAYER,200));
+        assertEquals(done,request(path+"operations/request",key,null,OWNER,PAYER,200));assertEquals(done,request(path+"operations/"+done.get("operationId"),"",null,OWNER,PAYER,200));
+        assertEquals("CAPTURED",request("","",null,OWNER,PAYER,200).get("holdState"));
+        assertEquals(trio?1800:1840,balance("test-wallet"));
+        assertEquals(trio?0:57,balance("earn-"+a));assertEquals(96,balance("earn-"+b));
+        if(trio){assertEquals(57,balance("earn-"+d));assertEquals(38,balance("earn-"+c));}
+        assertEquals(trio?9:7,db.queryForObject("SELECT balance_wen FROM economy_account WHERE purpose='PLATFORM_FEE'",Long.class));
+        assertEquals(0,db.queryForObject("SELECT count(*) FROM economy_team_usage WHERE state IN ('RESERVED','STARTED')",Integer.class));
+    }
+    @AfterEach void stopHttp() throws Exception { if(httpServer!=null){httpServer.stop();httpServer.destroy();} if(httpContext!=null)httpContext.close(); }
+    private static String hash(Map<String,Object> delivery,String purpose) {
+        return ((List<Map<String,Object>>)delivery.get("items")).stream().filter(m->purpose.equals(m.get("purpose"))).findFirst().orElseThrow().get("contentHash").toString();
+    }
+    private void answerConflict() throws Exception {
+        var before=request("","",null,OWNER,PAYER,200);
+        System.out.println("NOTICE_PENDING status="+before.get("status")+" reason="+before.get("blockedReason"));
+        assertEquals("HELD",before.get("holdState"));assertEquals("QUESTION",before.get("blockedReason"));
+        assertTrue(((List<?>)before.get("allowedActions")).contains("ANSWER"));
+        assertFalse(before.containsKey("deliveryRef"));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_team_attempt WHERE node_id='merge'",Integer.class));
+        var q=(Map<String,Object>)before.get("question");assertNotNull(q);
+        assertEquals(List.of("merge"),q.get("affectedNodeIds"));
+        var fields=(List<Map<String,Object>>)q.get("fields");assertEquals(1,fields.size());
+        var field=fields.getFirst();assertEquals("location",field.get("fieldId"));
+        var options=(List<Map<String,String>>)field.get("options");
+        assertEquals(List.of("A厅","B厅"),options.stream().map(o->o.get("label")).sorted().toList());
+        var choice=options.stream().filter(o->"A厅".equals(o.get("label"))).findFirst().orElseThrow();
+        var answer=Map.<String,Object>of("planId",before.get("planId"),"generation",before.get("generation"),
+                "controlVersion",before.get("controlVersion"),"questionId",q.get("questionId"),"basisDigest",q.get("basisDigest"),
+                "choices",List.of(Map.of("fieldId",field.get("fieldId"),"optionId",choice.get("optionId"))));
+        String key="notice-answer-request-01";
+        var receipt=request("/answers",key,answer,OWNER,PAYER,200);
+        assertEquals("COMMITTED",receipt.get("state"));
+        assertEquals(receipt,request("/answers",key,answer,OWNER,PAYER,200));
+        assertEquals(receipt.get("decisionId"),db.queryForObject("""
+                SELECT CAST(m.id AS CHAR) FROM chat_team_message a JOIN chat_message m ON a.message_id=m.id
+                WHERE a.action_name='TEAM_ANSWER_V1' AND m.sender_type='user'
+                """,String.class));
+        var after=request("","",null,OWNER,PAYER,200);
+        assertEquals(receipt.get("controlVersion"),after.get("controlVersion"));
+        assertFalse(after.containsKey("question"));assertFalse(((List<?>)after.get("allowedActions")).contains("ANSWER"));
+        assertEquals("HELD",after.get("holdState"));
+        System.out.println("NOTICE_ANSWER_PASS location=A厅/B厅 selected=A厅 replay=one_user_message");
+    }
+    private void checkResults(Map<String,Object> delivery) {
+        var expected=Map.of("notice","活动通知："+time+"，A厅，纸质书，报名码。",
+                "basis","bring：纸质书（未变更）\nlocation：A厅（用户裁决）\nregistration：报名码（确认变更）\ntime："+time+"（确认变更）");
+        var items=(List<Map<String,Object>>)delivery.get("items");
+        assertEquals(3,items.size());
+        for(var item:items) {
+            String port=(String)item.get("purpose");
+            if("manifest".equals(port))continue;
+            assertEquals("RESULT",item.get("displayRole"));
+            String content=db.queryForObject("SELECT content FROM agent_task_artifact WHERE artifact_id=? AND artifact_version=?",
+                    String.class,item.get("artifactId"),item.get("artifactVersion"));
+            assertTrue(expected.get(port).equals(content),port);assertEquals(sha(content),item.get("contentHash"));
+        }
+        assertEquals(List.of("basis","manifest","notice"),items.stream().map(i->(String)i.get("purpose")).sorted().toList());
+
+    }
+    @Test void delegatedReplacement()throws Exception{trio=true;exercise();}
+    @Test void delegatedCancellation()throws Exception{trio=true;cancelOnly=true;exercise();}
+    @Test void manualCancellation()throws Exception{cancelOnly=true;exercise();}
+    @Test void onlyStoryboard()throws Exception{revise=true;exercise();}
+    @Test void onlyFinal()throws Exception{revise=true;wording=true;exercise();}
+    @Test void resolveTentativeLocation()throws Exception{notice=true;exercise();}
+    @Test void changedTimeMustPropagate()throws Exception{notice=true;time="16:10";exercise();}
+}

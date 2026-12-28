@@ -106,9 +106,9 @@ final class CloseInputs {
             case "social" -> "社群";
             case "questions" -> "答疑";
             case "merge" -> "统一措辞";
-            case "base","change" -> "事实卡";
             default -> throw invalid();
         };
+        if ("shots".equals(node) && "分镜：改为户外场景".equals(value)) return value;
         if ("shots".equals(node) && value.matches("(请)?(只|仅)?(修改|改|调整|把|将)?分镜(画面|稿|场景)?(改为|改成|换成|调整为|增加|突出|加入|用)?户外(画面|场景|镜头|风格)?(其余不变|其他不变|社群稿不变)?")) return "分镜：改为户外场景";
         if (value.matches("(请)?(只|仅)?(修改|改|调整|重做|优化)?"+label+"(稿|文案|表达|措辞)?(其余不变|其他不变|社群稿不变)?")) return "调整"+label;
         throw invalid();
