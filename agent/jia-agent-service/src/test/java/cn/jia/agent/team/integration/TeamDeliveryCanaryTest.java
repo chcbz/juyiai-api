@@ -121,7 +121,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private AgentRuntimeAuthenticationService auth;
     private TeamNativeService nativeService;
     private TeamDispatchJob job;
-    private boolean resident,shortMandate;
+    private boolean resident,shortMandate,exercisePause;
+    private volatile boolean finalUpload;
+    private final CountDownLatch uploadArrived=new CountDownLatch(1),continueUpload=new CountDownLatch(1);
     private ResidentQueue queue;
 
     private AgentTaskCancellationServiceImpl cancellation;
@@ -596,6 +598,19 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var wrapper=Tomcat.addServlet(context, "dispatcher", new DispatcherServlet(httpContext)); wrapper.setLoadOnStartup(1); wrapper.setAsyncSupported(true);
         wrapper.setMultipartConfigElement(new jakarta.servlet.MultipartConfigElement(httpDirectory.toString(),1000000,2000000,1000000));
         context.addServletMappingDecoded("/", "dispatcher");
+        if (exercisePause) addHttpFilter(context,"holdFinalUpload",(request,response,chain)->{
+            var http=(jakarta.servlet.http.HttpServletRequest)request;
+            // Hold the HTTP upload before Spring starts a transaction, not the admission or model.
+            if (finalUpload && http.getRequestURI().contains("/outputs/")) {
+                uploadArrived.countDown();
+                try {
+                    if (!continueUpload.await(20,TimeUnit.SECONDS)) throw new jakarta.servlet.ServletException("pause timed out");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt(); throw new jakarta.servlet.ServletException(interrupted);
+                }
+            }
+            chain.doFilter(request,response);
+        });
         addHttpFilter(context, "requestId", new RequestIdFilter());
         addHttpFilter(context, "contextLifecycle", new cn.jia.core.filter.EsContextFilter());
 
@@ -821,6 +836,13 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         int expectedClaims=unbindWorker?1:2;
         if (!resident) tick();
         assertEquals(expectedClaims,phase("CLAIMED"));
+        if (exercisePause) {
+            controlPause(true,"pause-before-lease-1");
+            poll();
+            assertEquals(2,phase("CLAIMED"));
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_team_usage",Integer.class));
+            controlPause(false,"resume-before-lease-1");
+        }
         if (unbindWorker) {
             assertEquals(List.of("social"),db.queryForList("SELECT node_id FROM agent_team_attempt",String.class));
             assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_team_usage",Integer.class));
@@ -898,7 +920,14 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 answerConflict();
                 for(int turn=0;turn<4 && phase("CLAIMED")==0;turn++) { if(turn>0)Thread.sleep(2150);tick(); }
             }
-            assertEquals(1,phase("CLAIMED"));poll();tick();assertEquals(1,phase("SUBMITTED"));
+            assertEquals(1,phase("CLAIMED"));
+            if (exercisePause) pauseAfterFinalConsume(); else poll();
+            tick();assertEquals(1,phase("SUBMITTED"));
+            if (exercisePause) {
+                assertEquals(true,request("","",null,OWNER,PAYER,200).get("paused"));
+                assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM economy_team_usage WHERE state='SETTLED'",Integer.class));
+                assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM agent_team_attempt",Integer.class));
+            }
         }
         String path="@/agent/tasks/task/delivery-review-";
         var view=request(path+"context","",null,OWNER,PAYER,200);assertEquals("REVIEWING",view.get("taskState"));assertNotNull(view.get("currentDelivery"));
@@ -961,6 +990,36 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(trio?9:7,db.queryForObject("SELECT balance_wen FROM economy_account WHERE purpose='PLATFORM_FEE'",Long.class));
         if (receiptRequired) settleAcceptedCosts();
         assertEquals(0,db.queryForObject("SELECT count(*) FROM economy_team_usage WHERE state IN ('RESERVED','STARTED')",Integer.class));
+    }
+    @Test void pauseBlocksLeasesButDoesNotDiscardAlreadyConsumedFinal() throws Exception {
+        exercisePause=true; exercise();
+    }
+    private void controlPause(boolean pause,String key) throws Exception {
+        var before=request("","",null,OWNER,PAYER,200);
+        assertEquals(!pause,before.get("paused"));
+        var data=new HashMap<String,Object>();
+        for (String field:List.of("planId","generation","controlVersion")) data.put(field,before.get(field));
+        data.put("action",pause?"PAUSE_NEW":"RESUME");
+        var ack=request("/controls",key,data,OWNER,PAYER,200);
+        assertEquals(ack,request("/controls",key,data,OWNER,PAYER,200));
+        var after=request("","",null,OWNER,PAYER,200);
+        assertEquals(ack.get("controlVersion"),after.get("controlVersion"));
+        assertEquals(pause,after.get("paused"));
+        assertEquals(1840,balance("test-wallet"));
+    }
+    private void pauseAfterFinalConsume() throws Exception {
+        finalUpload=true;
+        try (var executor=Executors.newSingleThreadExecutor()) {
+            var worker=executor.submit(()->{poll();return true;});
+            try {
+                assertTrue(uploadArrived.await(35,TimeUnit.SECONDS),"no final output request");
+                assertEquals(1,phase("STARTED"));
+                assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_team_usage WHERE final_node=1 AND state='STARTED'",Integer.class));
+                controlPause(true,"pause-after-final-1");
+            } finally { continueUpload.countDown(); }
+            assertTrue(worker.get(40,TimeUnit.SECONDS));
+            assertEquals(1,phase("STAGED"));
+        }
     }
     @Test void failedSecondPayoutThenConcurrentAcceptanceRevisionAndCancellation() throws Exception {
         raceClose=true;
