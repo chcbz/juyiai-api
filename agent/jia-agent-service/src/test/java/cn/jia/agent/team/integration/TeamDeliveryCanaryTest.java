@@ -183,7 +183,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private DataSourceTransactionManager transactions;
     private AgentIdentityService identities;
     private AgentRuntimeDao rt;
-    private boolean policyCycle, unbindWorker;
+    private boolean policyCycle, unbindWorker, raceClose;
+    private final java.util.concurrent.atomic.AtomicInteger payoutAttempts = new java.util.concurrent.atomic.AtomicInteger();
 
     private <T> T transactional(T target, Class<T> type) {
         var factory=new org.springframework.aop.framework.ProxyFactory(target);
@@ -228,15 +229,18 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals(1,db.update("UPDATE agent_runtime SET status='online' WHERE tenant_id=? AND client_id=? AND agent_id=?",TENANT,CLIENT,id));
             var receipt=auth.bind("channel-"+x,proof,()->true);
             assertEquals(proof,auth.currentRegisteredProof(TENANT,CLIENT,id));
-            ready.register("channel-"+x,TENANT,own,CLIENT,id,Map.of("schemaVersion",5,"state","READY",
+            registerDiscussion("channel-"+x,id,own,proof);
+            sessions.add(Map.of("session",sess,"receipt",receipt));
+            db.update("UPDATE agent_team_capability SET capability_revision='team-node-1',route_digest=? WHERE agent_id=?",TeamNativeService.routeDigest(inst,host),id);
+        }
+    }
+    private void registerDiscussion(String channel,String id,String own,AgentRuntimeAuthenticationService.Proof proof) {
+        ready.register(channel,TENANT,own,CLIENT,id,Map.of("schemaVersion",5,"state","READY",
                     "carrier","CHAT_MESSAGE_FINAL_SIDECAR_V5","referenceModes",List.of("NONE","AVAILABLE"),
                     "outcomeKinds",List.of("ANSWER","CLARIFY","ACTION_REQUEST","REVISION_REQUEST","SUBMISSION_REQUEST"),
                     "engine","CODEX_APP_SERVER_NATIVE_OUTPUT_SCHEMA","strictNoToolsVerified",false,"toolPolicy","read-only-constrained"),
                     ()->proof.equals(auth.currentRegisteredProof(TENANT,CLIENT,id)));
-            assertTrue(ready.ready(new TaskDeliberationRuntimeLookup.Scope(TENANT,CLIENT,own,id)));
-            sessions.add(Map.of("session",sess,"receipt",receipt));
-            db.update("UPDATE agent_team_capability SET capability_revision='team-node-1',route_digest=? WHERE agent_id=?",TeamNativeService.routeDigest(inst,host),id);
-        }
+        assertTrue(ready.ready(new TaskDeliberationRuntimeLookup.Scope(TENANT,CLIENT,own,id)));
     }
     private void tick() {
         job.executeScheduled(new ScheduledInvocation(TENANT,definition.occurrence(System.currentTimeMillis()),1L));
@@ -372,7 +376,16 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 .bind("economy.preview",EconomyPreviewProperties.class).get());
         var ledger=sql.getMapper(EconomyLedgerMapper.class);
         var posting=new EconomyPostingServiceImpl(ledger,manager,gate);
-        money=new cn.jia.economy.team.TeamBillingService(db,ledger,posting,gate,new ObjectMapper());
+        cn.jia.economy.service.EconomyPostingService payouts = !raceClose ? posting : command -> {
+            if (command.journalType()==cn.jia.economy.common.EconomyJournalType.PAY_AGENT && payoutAttempts.incrementAndGet()==2) {
+                // The first recipient has actually been credited inside this same task transaction.
+                long credited=db.queryForObject("SELECT SUM(balance_wen) FROM economy_account WHERE purpose='EARNINGS'",Long.class);
+                assertTrue(credited==96 || credited==57);
+                throw new org.springframework.dao.DataIntegrityViolationException("isolated second posting fault");
+            }
+            return posting.post(command);
+        };
+        money=new cn.jia.economy.team.TeamBillingService(db,ledger,payouts,gate,new ObjectMapper());
         usage=new cn.jia.economy.team.TeamUsageService(db,gate);
         beans.registerSingleton("money",money);
         String t=TENANT,c=CLIENT,payer=PAYER,buyer=OWNER;
@@ -552,8 +565,13 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         return content + "." + encoder.encodeToString(mac.doFinal(content.getBytes(StandardCharsets.US_ASCII)));
     }
     private Map<String,Object> request(String path,String key,Map<String,Object> data,String actor,String user,int status) throws Exception {
+        return exchange(path,key,data,actor,user,Set.of(status)).body();
+    }
+    private record Reply(int status, Map<String,Object> body) {}
+    private Reply exchange(String path,String key,Map<String,Object> data,String actor,String user,Set<Integer> allowed) throws Exception {
         String rid=UUID.randomUUID().toString();
         var b=HttpRequest.newBuilder(URI.create(origin+(path.startsWith("@")?path.substring(1):"/agent/tasks/task/team"+path)))
+            .timeout(java.time.Duration.ofSeconds(35))
             .header("X-Request-Id",rid).header("Authorization","Bearer "+httpToken(actor,user));
         boolean policyRequest=path.contains("/external-service-policy");
         if (!policyRequest && !path.equals("@/agent/tasks/task") && !path.contains("/assignee-candidates")) b.header("Team-Protocol","team-2");
@@ -562,12 +580,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         try(var client=HttpClient.newHttpClient()) {
             var response=client.send(b.build(),HttpResponse.BodyHandlers.ofString());
             var tree=new ObjectMapper().readTree(response.body());
-            assertEquals(status,response.statusCode(),()->path+" code="+tree.path("code").asText());
-            if(status!=200)return Map.of();
+            assertTrue(allowed.contains(response.statusCode()),()->path+" status="+response.statusCode()+" code="+tree.path("code").asText());
+            if(response.statusCode()!=200)return new Reply(response.statusCode(),Map.of());
             assertEquals("E0",tree.path("code").asText());assertEquals(rid,tree.path("requestId").asText());
-            if(path.startsWith("@"))return new ObjectMapper().readValue(tree.path("data").toString(),Map.class);
+            if(path.startsWith("@"))return new Reply(200,new ObjectMapper().readValue(tree.path("data").toString(),Map.class));
             assertEquals("team-2",tree.path("data").path("schema").asText());
-            return TeamJson.object(tree.path("data").toString());
+            return new Reply(200,TeamJson.object(tree.path("data").toString()));
         }
     }
     private void assertReconnect(String lead,Object version) throws Exception {
@@ -782,6 +800,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         for(String key:List.of("planId","allocationRevision","allocationDigest"))data.put(key,view.get(key));
         for(String key:List.of("deliveryId","batchSha256"))data.put(key,delivery.get(key));
         data.put("expectedDeliveryVersion",delivery.get("deliveryVersion"));data.put("expectedTaskVersion",view.get("taskVersion"));data.put("expectedAssignmentRevision",view.get("assignmentRevision"));
+        if (raceClose) { raceDecisions(path,delivery,data); return; }
         String key="accept-team-action-01";var done=request(path+"operations",key,data,OWNER,PAYER,200);
         assertEquals(done,request(path+"operations",key,data,OWNER,PAYER,200));
         assertEquals(done,request(path+"operations/request",key,null,OWNER,PAYER,200));assertEquals(done,request(path+"operations/"+done.get("operationId"),"",null,OWNER,PAYER,200));
@@ -799,6 +818,77 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         if(trio){assertEquals(57,balance("earn-"+d));assertEquals(38,balance("earn-"+c));}
         assertEquals(trio?9:7,db.queryForObject("SELECT balance_wen FROM economy_account WHERE purpose='PLATFORM_FEE'",Long.class));
         assertEquals(0,db.queryForObject("SELECT count(*) FROM economy_team_usage WHERE state IN ('RESERVED','STARTED')",Integer.class));
+    }
+    @Test void failedSecondPayoutThenConcurrentAcceptanceRevisionAndCancellation() throws Exception {
+        raceClose=true;
+        exercise();
+    }
+    private void raceDecisions(String path,Map<String,Object> delivery,Map<String,Object> accept) throws Exception {
+        String key="accept-contested-001", editKey="revise-contested-001";
+        String thread=db.queryForObject("SELECT conversation_id FROM chat_bounty_binding",String.class);
+        String revise="@/chat/conversations/"+thread+"/team-revisions", cancel="@/agent/tasks/task/cancel";
+        var before=request("","",null,OWNER,PAYER,200);
+        assertTrue(((List<?>)before.get("allowedActions")).containsAll(List.of("ACCEPT","REVISE","CANCEL")));
+        var ref=new HashMap<>(delivery);ref.keySet().retainAll(Set.of("deliveryId","deliveryVersion","batchSha256"));
+        var change=Map.<String,Object>of("taskId",TASK,"planId",before.get("planId"),"generation",before.get("generation"),
+                "controlVersion",before.get("controlVersion"),"action","TEAM_REVISION_V1","targetNodeIds",List.of("merge"),
+                "instruction","调整统一措辞","deliveryRef",ref);
+        var stop=Map.<String,Object>of("expectedTaskVersion",before.get("taskVersion"));
+        request(path+"operations",key,accept,OWNER,PAYER,503);
+        assertEquals(2,payoutAttempts.get());
+        checkFunds("HELD");
+        var unchanged=request(path+"context","",null,OWNER,PAYER,200);
+        assertEquals(delivery,unchanged.get("currentDelivery"));
+        assertEquals(before.get("taskVersion"),unchanged.get("taskVersion"));
+        request(path+"operations/request",key,null,OWNER,PAYER,404);
+
+        var go=new java.util.concurrent.CyclicBarrier(3);
+        var okOrConflict=Set.of(200,409);
+        List<Reply> replies;
+        try (var pool=java.util.concurrent.Executors.newFixedThreadPool(3)) {
+            var attempts=List.<java.util.concurrent.Callable<Reply>>of(
+                    ()->exchange(path+"operations",key,accept,OWNER,PAYER,okOrConflict),
+                    ()->exchange(cancel,"",stop,OWNER,PAYER,okOrConflict),
+                    ()->exchange(revise,editKey,change,OWNER,PAYER,okOrConflict));
+            var futures=attempts.stream().map(call->pool.submit(()->{
+                go.await(10,TimeUnit.SECONDS);
+                return call.call();
+            })).toList();
+            replies=new ArrayList<>();
+            for(var f:futures) replies.add(f.get(45,TimeUnit.SECONDS));
+        }
+        assertEquals(1,replies.stream().filter(r->r.status()==200).count());
+        String outcome;
+        if (replies.get(0).status()==200) {
+            outcome="CAPTURED";
+            assertEquals(replies.get(0).body(),request(path+"operations/request",key,null,OWNER,PAYER,200));
+            assertEquals(replies.get(0).body(),request(path+"operations",key,accept,OWNER,PAYER,200));
+            assertEquals(4,payoutAttempts.get());
+        } else if (replies.get(1).status()==200) {
+            outcome="RELEASED";
+            assertEquals(replies.get(1).body(),request(cancel,"",stop,OWNER,PAYER,200));
+            assertEquals(2,payoutAttempts.get());
+        } else {
+            outcome="HELD";
+            assertEquals(replies.get(2).body(),request(revise+"/request",editKey,null,OWNER,PAYER,200));
+            assertNotEquals(before.get("generation"),request("","",null,OWNER,PAYER,200).get("generation"));
+            request(resultsPath(delivery),"",null,OWNER,PAYER,404);
+            assertEquals(2,payoutAttempts.get());
+        }
+        checkFunds(outcome);
+        System.out.println("TEAM_CLOSE_RACE_PASS "+outcome);
+    }
+    private void checkFunds(String state) throws Exception {
+        assertEquals(state,request("","",null,OWNER,PAYER,200).get("holdState"));
+        boolean paid="CAPTURED".equals(state), refunded="RELEASED".equals(state);
+        assertEquals(refunded?2000:1840,balance("test-wallet"));
+        assertEquals(paid?57:0,balance("earn-agt_"+"a".repeat(32)));
+        assertEquals(paid?96:0,balance("earn-agt_"+"b".repeat(32)));
+        assertEquals(paid?7:0,db.queryForObject("SELECT COALESCE(SUM(balance_wen),0) FROM economy_account WHERE purpose='PLATFORM_FEE'",Long.class));
+        assertEquals(paid?160:0,db.queryForObject("SELECT captured_wen FROM economy_escrow",Long.class));
+        assertEquals(refunded?160:0,db.queryForObject("SELECT refunded_wen FROM economy_escrow",Long.class));
+        assertEquals(paid||refunded?1:0,db.queryForObject("SELECT COUNT(*) FROM economy_team_terminal",Integer.class));
+        assertEquals(paid?4:refunded?2:1,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
     }
     @AfterEach void stopHttp() throws Exception { if(httpServer!=null){httpServer.stop();httpServer.destroy();} if(httpContext!=null)httpContext.close(); if(services!=null)services.close(); }
     private static String hash(Map<String,Object> delivery,String purpose) {
@@ -892,6 +982,20 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(List.of("NOT_ELIGIBLE"),undeclared.get("reasons"));
         poll(true);
         var old=manualConfirmation(PREVIEW);
+        // Same installation, boot and valid Proof, but a different live WebSocket.
+        var proof=auth.currentRegisteredProof(TENANT,CLIENT,id);
+        ready.remove("channel-a");
+        auth.disconnect("channel-a");
+        auth.bind("channel-a-reconnected",proof,()->true);
+        registerDiscussion("channel-a-reconnected",id,worker,proof);
+        assertEquals(proof,auth.currentRegisteredProof(TENANT,CLIENT,id));
+        assertTrue(ready.ready(executor));
+        var staleChannel=request("/previews","preview-new-channel-001",preview(),OWNER,PAYER,200);
+        assertEquals(false,staleChannel.get("available"));
+        assertEquals(List.of("NOT_ELIGIBLE"),staleChannel.get("reasons"));
+        rejectStale(old,"confirm-new-channel-001");
+        poll(true);
+        old=manualConfirmation("preview-renewed-channel-001");
         var environment=services.getEnvironment();
         String providers="cyf.team.grey-policy-agent-ids";
         environment.getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("remove-provider",
