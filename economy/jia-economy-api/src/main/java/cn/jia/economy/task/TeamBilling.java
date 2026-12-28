@@ -21,6 +21,14 @@ public interface TeamBilling {
     default Set<Member> availableOffers(TaskBillingService.Task task, String template, List<Member> members) {
         return Set.of();
     }
+    /** Recheck an initial preview against its frozen terms. Never creates a quote or a hold. */
+    default boolean previewAvailable(TaskBillingService.Task task, String payerUserId, String quoteId, String planDigest) {
+        return false;
+    }
+    /** Delegated first quote only, after locking all candidate identities in the signing transaction. */
+    default Set<Member> selectableOffers(TaskBillingService.Task task, String template, List<Member> members) {
+        return Set.of();
+    }
     /** Quote by published offer; maximum validity is set by Agent, provider may shorten. */
     Quote quote(TaskBillingService.Task task, String payerUserId, String template, String planDigest,
                 List<Member> members, long expiresAtMs);

@@ -71,7 +71,8 @@ class TeamSupply {
         return bps;
     }
 
-    private static final String EARNINGS = " FROM economy_team_eligibility e JOIN economy_account a"
+    private static final String ELIGIBILITY = " FROM economy_team_eligibility e";
+    private static final String EARNINGS = ELIGIBILITY + " JOIN economy_account a"
             + " ON a.tenant_id=e.tenant_id AND a.client_id=e.client_id AND a.account_id=e.account_id"
             + " AND a.owner_type=e.owner_type AND a.owner_id=e.owner_id AND a.currency='WEN' AND a.purpose='EARNINGS'"
             + " AND a.status='ACTIVE' AND a.allow_negative=0 AND a.balance_wen>=0";
@@ -83,21 +84,34 @@ class TeamSupply {
                 (r,i)->r.getString(1),tenant,client,member.agentId(),member.ownerJiacn(),member.bindingId()));
     }
 
+    String activeAccount(String type,String owner,String purpose,boolean exclusive) {
+        var rows = db.query("SELECT account_id FROM economy_account WHERE " + SCOPE
+                + " AND currency='WEN' AND owner_type=? AND owner_id=? AND purpose=?"
+                + " AND status='ACTIVE' AND allow_negative=0 AND balance_wen>=0 "
+                + (exclusive ? "FOR UPDATE" : "FOR SHARE"), (r,i)->r.getString(1),tenant,client,type,owner,purpose);
+        return rows.size()==1 ? rows.getFirst() : null;
+    }
+
+    private record Candidate(String account,long until) {}
     private static final int BATCH = 128;
-    Set<Member> available(String template, List<Member> members) {
+    Set<Member> available(String template, List<Member> members, boolean selection) {
         id(template);
         var requested = members.stream().filter(TeamPrice::validMember).distinct().toList();
         if (requested.isEmpty()) return Set.of();
-        var policy = control("");
-        tariff(policy,"");
-        var result = new HashSet<Member>();
+        // Publication takes control exclusively. Under RR both query blocks still need a current read:
+        // locking only the outer rows could pair a current eligibility with a historical head.
+        String lock = selection ? " FOR SHARE" : "";
+        var policy = control(lock);
+        tariff(policy,lock);
+        var result = new HashMap<Member,Candidate>();
         for (int start=0; start<requested.size(); start+=BATCH) {
             var batch = requested.subList(start,Math.min(start+BATCH,requested.size()));
             var args = new ArrayList<Object>();
             Collections.addAll(args,tenant,client,template,policy.fee(),System.currentTimeMillis());
             for (var m : batch) Collections.addAll(args,m.slot(),m.agentId());
             // The head lookup intentionally has no eligibility, price, binding or validity filter.
-            String sql = "SELECT o.slot_id,o.agent_id,o.owner_jiacn,o.binding_id,o.offer_id,e.account_id" + EARNINGS
+            String sql = "SELECT o.slot_id,o.agent_id,o.owner_jiacn,o.binding_id,o.offer_id,e.account_id,o.valid_until_ms"
+                    + (selection ? ELIGIBILITY : EARNINGS)
                     + " JOIN economy_team_offer o ON o.tenant_id=e.tenant_id AND o.client_id=e.client_id"
                     + " AND o.agent_id=e.owner_id AND o.owner_jiacn=e.owner_jiacn AND o.binding_id=e.binding_id"
                     + " WHERE" + SYNTHETIC_AGENT + " AND o.tenant_id=? AND o.client_id=? AND o.template_id=?"
@@ -105,13 +119,26 @@ class TeamSupply {
                     + " AND (o.slot_id,o.agent_id) IN (" + String.join(",",Collections.nCopies(batch.size(),"(?,?)")) + ")"
                     + " AND o.revision_no=(SELECT h.revision_no FROM economy_team_offer h"
                     + " WHERE h.tenant_id=o.tenant_id AND h.client_id=o.client_id AND h.template_id=o.template_id"
-                    + " AND h.slot_id=o.slot_id AND h.agent_id=o.agent_id ORDER BY h.revision_no DESC LIMIT 1)";
+                    + " AND h.slot_id=o.slot_id AND h.agent_id=o.agent_id ORDER BY h.revision_no DESC LIMIT 1" + lock + ")" + lock;
             db.query(sql, r->{
                 var m = new Member(r.getString(1),r.getString(2),r.getString(3),r.getLong(4));
-                if (batch.contains(m) && validId(r.getString(5)) && validId(r.getString(6))) result.add(m);
+                if (batch.contains(m) && validId(r.getString(5)) && validId(r.getString(6))) {
+                    result.put(m,new Candidate(r.getString(6),r.getLong(7)));
+                }
             },args.toArray());
         }
-        return Set.copyOf(result);
+        if (selection) {
+            // Hold will need X locks. Never share-lock accounts in the join and upgrade later.
+            // Valid AGENT IDs are ASCII: this is the first group in EconomyAccountKey.LOCK_ORDER.
+            var earnings = new HashMap<String,String>();
+            for (String agent : result.keySet().stream().map(Member::agentId).distinct().sorted().toList()) {
+                earnings.put(agent,activeAccount("AGENT",agent,"EARNINGS",true));
+            }
+            result.entrySet().removeIf(e->!e.getValue().account().equals(earnings.get(e.getKey().agentId())));
+        }
+        long now = System.currentTimeMillis();
+        result.values().removeIf(candidate->candidate.until()<=now);
+        return Set.copyOf(result.keySet());
     }
 
     void write(String sql, Object... args) { conflict(db.update(sql,args)==1); }

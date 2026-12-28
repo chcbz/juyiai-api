@@ -46,7 +46,32 @@ public class TeamBillingService implements TeamBilling {
     @Override @Transactional(propagation=Propagation.MANDATORY,readOnly=true)
     public Set<Member> availableOffers(Task task,String template,List<Member> members) {
         try {
-            return new TeamStore(db,gate,task,true).available(template,members);
+            return new TeamStore(db,gate,task,true).available(template,members,false);
+        } catch (TaskBillingException | EconomyPostingException denied) {
+            return Set.of();
+        }
+    }
+
+    @Override @Transactional(propagation=Propagation.MANDATORY,readOnly=true)
+    public boolean previewAvailable(Task task,String payer,String quoteId,String plan) {
+        try {
+            var s = new TeamStore(db,gate,task,true);
+            id(quoteId);
+            id(payer);
+            var control = s.control(false);
+            var snap = TeamSnapshot.read(s,json,quoteId,payer);
+            if (snap.parent()!=null || !snap.quote().planDigest().equals(plan)) return false;
+            snap.signing(s,control,Set.of());
+            snap.eligibility(s);
+            return snap.activeAccounts(s) && snap.quote().expiresAtMs()>System.currentTimeMillis();
+        } catch (TaskBillingException | EconomyPostingException denied) {
+            return false;
+        }
+    }
+
+    @Override public Set<Member> selectableOffers(Task task,String template,List<Member> members) {
+        try {
+            return new TeamStore(db,gate,task).available(template,members,true);
         } catch (TaskBillingException | EconomyPostingException denied) {
             return Set.of();
         }
