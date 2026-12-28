@@ -618,6 +618,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         boolean policyRequest=path.contains("/external-service-policy") || path.contains("/team-supply");
         if (!policyRequest && !path.equals("@/agent/tasks/task") && !path.contains("/assignee-candidates")) b.header("Team-Protocol","team-2");
         if(!key.isBlank())b.header("Idempotency-Key",key);
+        if (path.equals("/operations/request")) b.header("Team-Operation","PREVIEW");
         if(data!=null)b.header("Content-Type","application/json").method(policyRequest?"PUT":"POST",HttpRequest.BodyPublishers.ofString(new ObjectMapper().writeValueAsString(Map.of("protocolVersion",1,"requestId",rid,"data",data))));
         try(var client=HttpClient.newHttpClient()) {
             var response=client.send(b.build(),HttpResponse.BodyHandlers.ofString());
@@ -703,10 +704,22 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             m.put("feeRevision","fee1");m.put("maxMembers",3);m.put("expiresAtMs",expiry);
             m.put("allowedCandidates",List.of(Map.of("template",template,"slot","copy","agentId",b),Map.of("template",template,"slot","faq","agentId",c),Map.of("template",template,"slot","story","agentId",a)));
             m.put("replacementPolicy",Map.of("enabled",true,"alternates",List.of(Map.of("slot","story","agentId",d)),"lockedSlots",List.of("copy"),"maxChanges",1,"expiresAtMs",expiry));
+            if (cancelOnly) {
+                // The mandate contains two permitted choices for the same job. No alternate grants.
+                var allowed=new ArrayList<>((List<Map<String,String>>)m.get("allowedCandidates"));
+                allowed.add(Map.of("template",template,"slot","story","agentId",d));
+                m.put("allowedCandidates",allowed);
+                m.put("replacementPolicy",preview().get("replacementPolicy"));
+            }
             var p=request("/mandate-previews",PREVIEW,m,OWNER,PAYER,200);m.put("scopeDigest",p.get("scopeDigest"));
             var mandate=request("/mandates",CONFIRM,m,OWNER,PAYER,200);assertEquals("ACTIVE",mandate.get("status"));
             assertEquals(mandate,request("/mandates",CONFIRM,m,OWNER,PAYER,200));assertEquals(2000,balance("test-wallet"));
+            if (cancelOnly) supply("a",false,1,200);
             assertEquals(TeamWakeups.Outcome.SIGNED,recovery.process(recovery.due(TENANT,CLIENT,TeamWakeups.Kind.RECRUIT,1).getFirst()));
+            if (cancelOnly) {
+                assertEquals(d,db.queryForObject("SELECT agent_id FROM agent_team_target WHERE plan_id=? AND slot='story'",String.class,store.run(S).planId()));
+                assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_team_allocation",Integer.class));
+            }
             assertEquals(3,db.queryForObject("select count(*) from agent_task_member where member_status='accepted'",Integer.class));
             assertEquals(4,db.queryForObject("select count(*) from agent_task_work_item where work_type='team_plan_1'",Integer.class));
         } else {
@@ -745,7 +758,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             policy(a,false,3);
             // Recheck new-order exclusions after opt-out; the signed order must still settle.
             services.getEnvironment().getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource(
-                    "stop-new-providers",Map.of("cyf.team.grey-policy-agent-ids","")));
+                    "stop-new-providers",Map.of("cyf.team.grey-policy-agent-ids","","cyf.team.supply.enabled","false")));
+            assertEquals(true,request("/options","",null,OWNER,PAYER,200).get("activePlan"));
         }
         if (unbindWorker) detach(a);
         int expectedClaims=unbindWorker?1:2;
@@ -1102,6 +1116,16 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         setup("owner-b","owner-a"); startHttp();
         String path=supplyPath("a"), subject="user-"+worker;
         var old=manualConfirmation(PREVIEW);
+        assertEquals(old.get("quoteId"),request("/operations/request",PREVIEW,null,OWNER,PAYER,200).get("quoteId"));
+        var config=services.getEnvironment().getPropertySources();
+        config.addFirst(new org.springframework.core.env.MapPropertySource("pause-supply",Map.of("cyf.team.supply.enabled","false")));
+        assertEquals("false",services.getEnvironment().getProperty("cyf.team.supply.enabled"));
+        request("/options","",null,OWNER,PAYER,503);
+        request("/previews","preview-while-off-01",preview(),OWNER,PAYER,503);
+        request("/confirmations","confirm-while-off-01",old,OWNER,PAYER,503);
+        request("/operations/request",PREVIEW,null,OWNER,PAYER,409);
+        assertEquals(2000,balance("test-wallet"));
+        config.remove("pause-supply");
         String key="supply-request-a-0";
         var terms=request(path,"",null,worker,subject,200);
         String list=path.substring(0,path.lastIndexOf('/'));
@@ -1122,6 +1146,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(false,request("/previews","withdrawn-preview-01",preview(),OWNER,PAYER,200).get("available"));
         rejectStale(old,"withdrawn-confirm-01");
         supply("a",true,2,200);
+        request("/operations/request",PREVIEW,null,OWNER,PAYER,409);
+        request("/previews",PREVIEW,preview(),OWNER,PAYER,409);
         rejectStale(old,"withdrawn-confirm-02");
         manualConfirmation("renewed-preview-01");
         assertEquals(4,db.queryForObject("SELECT COUNT(*) FROM economy_team_offer",Integer.class));
