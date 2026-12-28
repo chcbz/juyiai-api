@@ -65,9 +65,14 @@ public final class ScheduledWorkStore implements ScheduleService {
         });
     }
 
-    /** Non-locking admission read, using the same database clock and partition as discovery. */
+    /** Admission only. Writers hold the cursor through commit, before any scheduled work row.
+     * Settlement already holds a work row and must keep using the non-locking cursorAdvanced. */
     boolean clusterCronActive(String clientId, String handler, long maxLagMillis) {
         ScheduleAdmission.requireClient(scope, clientId);
+        if (TransactionSynchronizationManager.isActualTransactionActive()
+                && !TransactionSynchronizationManager.isCurrentTransactionReadOnly()) {
+            return Boolean.TRUE.equals(mapper.lockActiveClusterCron(scope.businessTenantId(), clientId, handler, maxLagMillis));
+        }
         return mapper.clusterCronActive(scope.businessTenantId(), clientId, handler, maxLagMillis);
     }
 

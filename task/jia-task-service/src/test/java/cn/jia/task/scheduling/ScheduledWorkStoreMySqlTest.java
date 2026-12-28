@@ -14,6 +14,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.net.InetAddress;
@@ -448,6 +449,72 @@ class ScheduledWorkStoreMySqlTest {
         assertFalse(store.clusterCronActive("client", "hourly", 30000), "exhausted cursor");
         jdbc.update("UPDATE task_cron_schedule SET next_fire_at=? WHERE target_node=''", mapper.nowMillis()-60000);
         assertFalse(store.clusterCronActive("client", "hourly", 30000), "stalled cursor");
+    }
+    @Test void admissionHoldsSharedCursorLockUntilCommitThenCancelCompletes() throws Exception {
+        var cron = cron();
+        cron.register(cronDefinition());
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var cancellation = new TransactionTemplate(manager).execute(status -> {
+                assertTrue(store.clusterCronActive("client", "hourly", 30000));
+                var pending = executor.submit(() -> cron.cancel("client", "hourly", ""));
+                // Observe the actual InnoDB wait, not merely a thread that has yet to run.
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (jdbc.queryForObject("""
+                        SELECT COUNT(*) FROM performance_schema.data_lock_waits w
+                        JOIN performance_schema.data_locks l ON l.ENGINE=w.ENGINE
+                          AND l.ENGINE_LOCK_ID=w.BLOCKING_ENGINE_LOCK_ID
+                        WHERE l.OBJECT_SCHEMA=? AND l.OBJECT_NAME='task_cron_schedule'
+                          AND l.LOCK_MODE LIKE 'S%'
+                        """, Integer.class, database) == 0) {
+                    assertFalse(pending.isDone(), "cancel finished before admission committed");
+                    assertTrue(System.nanoTime() < deadline, "cancel did not wait for a shared cursor lock");
+                    java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+                }
+                return pending;
+            });
+            cancellation.get(5, TimeUnit.SECONDS);
+        }
+        assertFalse(store.clusterCronActive("client", "hourly", 30000));
+    }
+    private void cancelIndependently(CronScheduleDispatcher cron) {
+        var other = new TransactionTemplate(manager);
+        other.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        other.executeWithoutResult(status -> {
+            jdbc.execute("SET SESSION innodb_lock_wait_timeout=2");
+            cron.cancel("client", "hourly", "");
+        });
+    }
+    @Test void admissionSeesCommittedCancellationDespiteOlderRepeatableReadSnapshot() {
+        var cron = cron();
+        cron.register(cronDefinition());
+        var tx = new TransactionTemplate(manager);
+        tx.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        tx.executeWithoutResult(status -> {
+            String snapshot = "SELECT enabled FROM task_cron_schedule";
+            assertTrue(jdbc.queryForObject(snapshot, Boolean.class));
+            cancelIndependently(cron);
+            assertTrue(jdbc.queryForObject(snapshot, Boolean.class), "snapshot still predates cancellation");
+            assertFalse(store.clusterCronActive("client", "hourly", 30000));
+        });
+    }
+    @Test void repeatedAdmissionDoesNotReuseMyBatisSessionResult() {
+        cron().register(cronDefinition());
+        new TransactionTemplate(manager).executeWithoutResult(status -> {
+            assertTrue(store.clusterCronActive("client", "hourly", 30000));
+            makeCronOverdue(); // JDBC change in the same transaction, invisible to the mapper cache.
+            assertFalse(store.clusterCronActive("client", "hourly", 30000));
+        });
+    }
+    @Test void readOnlyReadinessDoesNotBlockCancellation() {
+        var cron = cron();
+        cron.register(cronDefinition());
+        var read = new TransactionTemplate(manager);
+        read.setReadOnly(true);
+        read.executeWithoutResult(status -> {
+            assertTrue(store.clusterCronActive("client", "hourly", 30000));
+            cancelIndependently(cron);
+        });
+        assertFalse(store.clusterCronActive("client", "hourly", 30000));
     }
     @Test void cronRestartAndRepeatedWakeCannotMintAnotherOccurrence() {
         var cron=cron();cron.register(cronDefinition());long due=makeCronOverdue();

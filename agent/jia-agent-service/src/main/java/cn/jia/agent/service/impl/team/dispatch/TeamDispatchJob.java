@@ -40,6 +40,10 @@ public final class TeamDispatchJob implements ScheduledJobHandler,ApplicationLis
     @Override public String getName() { return NAME; }
     @Override public void onApplicationEvent(ApplicationReadyEvent event) {
         if (!"true".equals(env.getProperty("cyf.team.recovery-enabled")) && !"true".equals(env.getProperty("cyf.team.dispatch-enabled"))) return;
+        String expression=env.getProperty("cyf.team.recovery-cron","0/2 * * * * *");
+        // RECRUIT needs the previous settled pass to be fresh (<30s). Never allow calendar gaps.
+        if (!expression.matches("(?:[*]|[0*]/[1-5])(?: [*]){5}"))
+            throw new IllegalArgumentException("cyf.team.recovery-cron requires *, 0/N or */N seconds (N=1..5) and five wildcards");
         String clients=env.getProperty("cyf.team.clients",Objects.toString(partition.clientId(),""));
         if (clients.isEmpty()) return;
         var configured=Set.of(clients.split(",",-1));
@@ -47,7 +51,6 @@ public final class TeamDispatchJob implements ScheduledJobHandler,ApplicationLis
             if (!TeamPlan.id(client) || client.length()>50) throw new IllegalArgumentException("Invalid team partition");
             partition.requireAdmitted(partition.businessTenantId(),client);
         }
-        String expression=env.getProperty("cyf.team.recovery-cron","0/2 * * * * *");
         for (String client:configured) cron.register(new CronSchedule(client,NAME,"",expression,"UTC",CronSchedule.Misfire.COALESCE));
         registered=configured;
     }
