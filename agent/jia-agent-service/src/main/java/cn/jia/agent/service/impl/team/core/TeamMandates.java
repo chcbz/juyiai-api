@@ -32,7 +32,8 @@ public class TeamMandates implements TeamPorts.Recruitment {
     private record Scope(TeamTemplates.Template template,TeamMaterials.Facts facts,TeamPlan example,
                          List<Target> allowed,List<Target> alternates,List<Match> matches,Target lead,String digest) {}
     private static TeamFailure expired() { return new TeamFailure("MANDATE_STALE"); }
-    private Scope resolve(TeamScope s,String payer,AgentTaskMetaEntity root,Map<String,Object> m,TeamPolicy.Rules rules,boolean lock) {
+    private enum Phase { PREVIEW, AUTHORIZE, CONSUME }
+    private Scope resolve(TeamScope s,String payer,AgentTaskMetaEntity root,Map<String,Object> m,TeamPolicy.Rules rules,Phase phase) {
         TeamSigning.open(root);
         long now=System.currentTimeMillis();
         if (decimal(m,"expiresAtMs")<=now || !rules.feeRevision().equals(m.get("feeRevision")) || (int)m.get("maxMembers")>rules.maxMembers()) throw expired();
@@ -47,7 +48,8 @@ public class TeamMandates implements TeamPorts.Recruitment {
         var replacement=map(m.get("replacementPolicy"));
         replacement(t,replacement,rules,true,now);
         var alt=picks(replacement,"alternates"); var all=new ArrayList<>(allowed); all.addAll(alt);
-        var pool=candidates.pool(s,t,all,0,lock);
+        var pool=phase==Phase.CONSUME ? candidates.lockMandateBindings(s,t,all)
+                : candidates.pool(s,t,all,0,phase==Phase.AUTHORIZE);
         var targets=pool.targets(allowed); var alternates=pool.targets(alt);
         var lead=targets.stream().filter(a->a.slot().equals(t.lead())).findFirst().orElseThrow();
         if (!lead.recruiter()) throw new TeamFailure("TEAM_CAPABILITY_REQUIRED");
@@ -63,7 +65,7 @@ public class TeamMandates implements TeamPorts.Recruitment {
     }
     public TeamOperations.Result preview(TeamScope s,String payer,AgentTaskMetaEntity root,Map<String,Object> m) {
         var rules=policy.newOrder(s);
-        var scope=resolve(s,payer,root,m,rules,false);
+        var scope=resolve(s,payer,root,m,rules,Phase.PREVIEW);
         var all=new ArrayList<>(scope.allowed()); all.addAll(scope.alternates());
         var views=views(s,scope.example(),all,true).stream().sorted(Comparator.comparing((Map<String,Object> row)->text(row,"slot"))
                 .thenComparing(row->text(row,"agentId"),UTF8)).toList();
@@ -75,7 +77,7 @@ public class TeamMandates implements TeamPorts.Recruitment {
         var rules=policy.newOrder(s);
         var old=store.mandate(s,null);
         var body=new LinkedHashMap<>(m); var expected=body.remove("scopeDigest");
-        var scope=resolve(s,payer,root,body,rules,true);
+        var scope=resolve(s,payer,root,body,rules,Phase.AUTHORIZE);
         if (!scope.digest().equals(expected) || decimal(body,"expiresAtMs")<=System.currentTimeMillis()) throw expired();
         if (old!=null) store.finish(s,old,old.expiresAt()<=System.currentTimeMillis()?"EXPIRED":"SUPERSEDED","","");
         var mandate=new Mandate(id("mandate_"),1,"ACTIVE",payer,scope.digest(),canonical(body),decimal(body,"expiresAtMs"),"","");
@@ -122,11 +124,13 @@ public class TeamMandates implements TeamPorts.Recruitment {
             if (!m.status().equals("ACTIVE") || m.version()!=version || m.expiresAt()<=System.currentTimeMillis()) throw expired();
             var rules=policy.newOrder(s);
             var body=object(m.request());
-            var scope=resolve(s,m.payer(),root,body,rules,true);
+            if (m.expiresAt()!=decimal(body,"expiresAtMs")) throw expired();
+            var scope=resolve(s,m.payer(),root,body,rules,Phase.CONSUME);
             if (!m.digest().equals(scope.digest()) || proposal!=null && (!actor.equals(scope.lead().executor())
                     || !proposal.template().equals(scope.template().id()))) throw expired();
             var permitted=scope.matches().stream().filter(x->proposal==null || assignments(x.targets()).equals(proposal.assignments())).toList();
             if (permitted.isEmpty()) throw expired();
+            candidates.requireMandateRuntime(s,scope.template().id(),scope.allowed(),scope.alternates());
             // Narrow only complete, already authorized matches. Once quote publishes, any failure must roll back.
             var members=scope.allowed().stream().map(Target::member).toList();
             var offers=policy.billing().selectableOffers(s.billing(),scope.template().id(),members);

@@ -55,16 +55,25 @@ public class TeamRecovery implements TeamWakeups {
             // unchanged pending hint. Never substitute a new authorization, key, or price.
             authority.root(s,root->{
                 if (store.pending(hint)) {
-                    long next=System.currentTimeMillis()+30000;
-                    if (hint.kind()==Kind.RECRUIT && (rejected instanceof TeamFailure f && f.status()!=503
-                            || rejected instanceof cn.jia.economy.task.TaskBillingException
-                            || rejected instanceof cn.jia.economy.exception.EconomyPostingException))
-                        next=store.mandate(s,hint.ref()).expiresAt(); // requires owner action or expiry
+                    long now=System.currentTimeMillis();
+                    long next=hint.kind()==Kind.RECRUIT
+                            ? nextRecruit(now,store.mandate(s,hint.ref()).expiresAt(),rejected) : now+30000;
                     if (next>hint.at()) store.defer(hint,next);
                 }
                 return null;
             });
             throw rejected;
         }
+    }
+    private static long nextRecruit(long now,long deadline,RuntimeException rejected) {
+        if (rejected instanceof TeamFailure f && f.runtimePending()) {
+            // Keep the normal 30 s backoff, but leave time to reconnect on short mandates.
+            return Math.min(deadline,now+Math.clamp((deadline-now)/2,1000L,30000L));
+        }
+        if (rejected instanceof TeamFailure f && f.status()!=503
+                || rejected instanceof cn.jia.economy.task.TaskBillingException
+                || rejected instanceof cn.jia.economy.exception.EconomyPostingException)
+            return deadline; // requires owner action or expiry
+        return Math.min(deadline,now+30000);
     }
 }

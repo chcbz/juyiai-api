@@ -62,6 +62,29 @@ public class TeamCandidates {
         return targets.stream().map(t->new Pick(t.slot(),t.executor().agentId())).sorted().toList();
     }
     public Pool pool(TeamScope s,TeamTemplates.Template template,Collection<Pick> required,int discover,boolean lock) {
+        return pool(s,template,required,discover,lock?Check.LOCK:Check.DISCOVER);
+    }
+    private enum Check { DISCOVER, LOCK, MANDATE_BINDINGS }
+    // An existing mandate must validate the entire durable scope even when a runtime is down.
+    // These bindings are not admission: requireMandateRuntime follows the digest check at both gates.
+    Pool lockMandateBindings(TeamScope s,TeamTemplates.Template template,Collection<Pick> required) {
+        return pool(s,template,required,0,Check.MANDATE_BINDINGS);
+    }
+    private boolean online(Executor e) {
+        return runtime.ready(new TaskDeliberationRuntimeLookup.Scope(e.tenantId(),e.clientId(),e.ownerJiacn(),e.agentId()));
+    }
+    void requireMandateRuntime(TeamScope s,String template,List<Target> targets,List<Target> alternates) {
+        var route=teamPolicy.provider(Route.class);
+        try {
+            for (var group:List.of(targets,alternates)) for (var target:group) {
+                if (!online(target.executor()) || !route.available(s,template,target)) throw waitingForRuntime();
+            }
+        } catch (AgentTaskExecutionGrantException | AgentBizException | HostingRentApplicationException rejected) {
+            throw stale();
+        }
+    }
+    private Pool pool(TeamScope s,TeamTemplates.Template template,Collection<Pick> required,int discover,Check check) {
+        boolean lock=check!=Check.DISCOVER;
         var ids=new TreeSet<String>(TeamJson.UTF8);
         required.forEach(p->{require(template.slots().contains(p.slot())); ids.add(p.agentId());});
         boolean truncated=false;
@@ -71,7 +94,8 @@ public class TeamCandidates {
             page.items().forEach(c->ids.add(c.agentId()));
         }
         if (ids.isEmpty()) return new Pool(Map.of(),truncated);
-        var route=teamPolicy.provider(Route.class);
+        boolean checkRuntime=check!=Check.MANDATE_BINDINGS;
+        var route=checkRuntime?teamPolicy.provider(Route.class):null;
         try {
             var locked=new HashMap<String,TaskAssigneeAuthorityService.Target>();
             if (lock) for (String id:ids) locked.put(id,authority.lockForAssignment(s.tenantId(),s.clientId(),s.ownerJiacn(),id));
@@ -88,7 +112,7 @@ public class TeamCandidates {
                     if (!e.equals(new Executor(target.tenantId(),target.clientId(),target.ownerJiacn(),target.agentId(),target.bindingId()))
                             || (revision==null ? 0L : revision)!=q.externalPolicyRevision()) throw stale();
                 }
-                if (!runtime.ready(new TaskDeliberationRuntimeLookup.Scope(e.tenantId(),e.clientId(),e.ownerJiacn(),e.agentId()))) continue;
+                if (checkRuntime && !online(e)) continue;
                 var profile=agents.findByAgentId(e.agentId());
                 String name=e.agentId();
                 if (profile!=null && e.tenantId().equals(profile.getTenantId()) && e.clientId().equals(profile.getClientId())
@@ -99,7 +123,7 @@ public class TeamCandidates {
                     if (cap==null || !TeamPlan.id(cap.revision()) || !cap.routeDigest().matches("[0-9a-f]{64}")
                             || cap.quality()<0 || cap.queue()<0) continue;
                     var target=new Target(slot,e,q.externalPolicyRevision(),cap.revision(),cap.routeDigest(),name,cap.recruiter());
-                    if (!route.available(s,template.id(),target)) continue;
+                    if (checkRuntime && !route.available(s,template.id(),target)) continue;
                     result.put(new Pick(slot,e.agentId()),new Ranked(target,cap.quality(),cap.queue()));
                 }
             }

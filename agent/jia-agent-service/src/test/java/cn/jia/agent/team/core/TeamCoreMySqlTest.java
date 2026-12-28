@@ -38,6 +38,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
     private TeamRecovery recovery;
     private final AtomicReference<AgentTaskExecutionGrantEntity> parent=new AtomicReference<>();
     private final AtomicBoolean detached=new AtomicBoolean();
+    private final Set<String> offlineAgents=new HashSet<>();
     private final Set<String> unavailableSlots=new HashSet<>();
     private final Set<TeamBilling.Member> unpriced=new HashSet<>();
     private final Map<String,AgentTaskWorkItemEntity> items=new ConcurrentHashMap<>();
@@ -87,7 +88,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
             List<String> ids=call.getArgument(2);
             return ids.stream().map(id->new AgentExternalServicePolicyService.QuoteTarget(id,"owner-"+id,binding(id),policyRevision.get())).toList();
         });
-        var ready=mock(TaskDeliberationRuntimeLookup.class); when(ready.ready(any())).thenReturn(true);
+        TaskDeliberationRuntimeLookup ready=scope->!offlineAgents.contains(scope.agentId());
         var identities=mock(AgentIdentityService.class);
         when(identities.lockActiveCanonicalAgentIdsInScope(eq("0"),eq("client"),anyString(),anyList()))
                 .thenAnswer(call->detached.get()?List.of():call.getArgument(3));
@@ -383,6 +384,85 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         body.put("choices",List.of(Map.of("fieldId","day","optionId","b")));
         assertThrows(TeamFailure.class,()->tasks.post(S,PAYER,"ANSWER","answer-request-0002","",body));
         assertEquals(1,count("decision"));
+    }
+    private TeamWakeups.Due nextRecruit() {
+        return recovery.due("0","client",TeamWakeups.Kind.RECRUIT,1).getFirst();
+    }
+    private long recruitAt() {
+        return db.queryForObject("SELECT recruit_at FROM agent_team_mandate WHERE mandate_status='ACTIVE'",Long.class);
+    }
+    @Test void restartWaitsForBothRuntimeAndDeclarationThenConsumesTheSameMandateOnlyOnce() {
+        var id=authorizeRankedStories();
+        var original=store.mandate(S,id);
+        offlineAgents.add("c"); // Even an unselected candidate must still match the full authorization.
+        var first=nextRecruit();
+        assertThrows(TeamFailure.class,()->recovery.process(first));
+        assertTrue(recruitAt()>first.at() && recruitAt()<original.expiresAt());
+        assertEquals(TeamWakeups.Outcome.SUPERSEDED,recovery.process(first));
+        offlineAgents.clear(); unavailableSlots.add("copy"); // reconnected but not declared yet
+        db.update("UPDATE agent_team_mandate SET recruit_at=1");
+        var second=nextRecruit();
+        long before=System.currentTimeMillis();
+        assertThrows(TeamFailure.class,()->recovery.process(second));
+        assertTrue(recruitAt()>before && recruitAt()<=System.currentTimeMillis()+30000);
+        assertEquals(original,store.mandate(S,id));
+        verify(money,never()).selectableOffers(any(),anyString(),anyList());
+        verify(money,never()).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        assertEquals(0,count("HELD")); assertEquals(0,count("work"));
+        unavailableSlots.clear(); db.update("UPDATE agent_team_mandate SET recruit_at=2");
+        var retry=nextRecruit();
+        assertEquals(TeamWakeups.Outcome.SIGNED,recovery.process(retry));
+        assertEquals(TeamWakeups.Outcome.SUPERSEDED,recovery.process(retry));
+        assertEquals(store.mandate(S,id).operationId(),mandates.recruit(S,id,1).get("operationId"));
+        verify(money).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        verify(money).hold(any(),anyString(),anyString(),anyString());
+        assertEquals(1,count("HELD"));
+    }
+    @Test void reconnectAfterExpiryCannotStartRecruitment() {
+        var id=(String)authorize(160).get("mandateId");
+        unavailableSlots.add("story");
+        var hint=nextRecruit();
+        assertThrows(TeamFailure.class,()->recovery.process(hint));
+        unavailableSlots.clear(); db.update("UPDATE agent_team_mandate SET recruit_at=1,expires_at=2");
+        assertEquals(TeamWakeups.Outcome.EXPIRED,recovery.process(nextRecruit()));
+        assertEquals("EXPIRED",store.mandate(S,id).status());
+        verify(money,never()).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        assertEquals(0,count("HELD"));
+    }
+    @Test void offlineDoesNotMaskChangedAuthorizationOrPermitAnotherCandidate() {
+        var id=authorizeRankedStories();
+        offlineAgents.add("c"); policyRevision.incrementAndGet();
+        var hint=nextRecruit();
+        assertEquals("MANDATE_STALE",assertThrows(TeamFailure.class,()->recovery.process(hint)).code());
+        assertEquals(store.mandate(S,id).expiresAt(),recruitAt());
+        verify(money,never()).selectableOffers(any(),anyString(),anyList());
+        assertEquals(0,count("HELD"));
+    }
+    @Test void lostCapabilityIsNotAMissingDeclaration() {
+        var id=(String)authorize(160).get("mandateId");
+        db.update("UPDATE agent_team_capability SET enabled=0 WHERE agent_id='a'");
+        unavailableSlots.add("copy");
+        var hint=nextRecruit();
+        assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->recovery.process(hint)).code());
+        assertEquals(store.mandate(S,id).expiresAt(),recruitAt());
+        assertEquals(0,count("HELD"));
+    }
+    @Test void declarationLostDuringSigningRollsBackAndRevocationBeatsRetry() {
+        var id=(String)authorize(160).get("mandateId");
+        doAnswer(call->{
+            unavailableSlots.add("story");
+            return new HashSet<TeamBilling.Member>(call.<List<TeamBilling.Member>>getArgument(2));
+        }).when(money).selectableOffers(any(),anyString(),anyList());
+        var hint=nextRecruit();
+        assertThrows(TeamFailure.class,()->recovery.process(hint));
+        assertTrue(recruitAt()>hint.at() && recruitAt()<store.mandate(S,id).expiresAt());
+        unavailableSlots.clear(); db.update("UPDATE agent_team_mandate SET recruit_at=1");
+        var retry=nextRecruit();
+        tasks.post(S,PAYER,"REVOKE","revoke-mandate-001",id,Map.of("mandateVersion","1"));
+        assertEquals(TeamWakeups.Outcome.SUPERSEDED,recovery.process(retry));
+        verify(money).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        verify(money,never()).hold(any(),anyString(),anyString(),anyString());
+        assertEquals(0,count("work"));
     }
     @Test void recoveryIsPartitionedReplaySafeAndCannotRebindAfterIdentityLoss() {
         authorize(160);

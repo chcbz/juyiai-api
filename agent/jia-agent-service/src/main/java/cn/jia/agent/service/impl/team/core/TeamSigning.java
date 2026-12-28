@@ -58,7 +58,7 @@ public class TeamSigning {
         for (var target:f.targets()) if (!TeamJson.canonical(target).equals(store.target(s,f.planId(),target))) throw stale();
         var selected=picks(f.targets()); var alternate=picks(f.alternates());
         var union=new ArrayList<>(selected); union.addAll(alternate);
-        var pool=candidates.pool(s,template,union,0,true);
+        var pool=delegated ? candidates.lockMandateBindings(s,template,union) : candidates.pool(s,template,union,0,true);
         var current=pool.targets(selected); distinct(current);
         var substitutes=pool.targets(alternate);
         var facts=materials.facts(s,root);
@@ -70,6 +70,7 @@ public class TeamSigning {
                 || !authority(payer,facts.catalogue(),team,f.replacementPolicy(),substitutes,delegated?mandate.digest():"").equals(f.authorityDigest())) throw stale();
         if (!members.listByTask(s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId()).isEmpty()
                 || !work.listByTaskForUpdate(s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),500).isEmpty()) throw stale();
+        if (delegated) candidates.requireMandateRuntime(s,template.id(),current,substitutes);
         materials.freeze(s,facts);
         long revision=Math.incrementExact(f.taskVersion());
         store.assign(s,f.taskVersion(),team.lead().agentId(),team.participants().size(),now);
