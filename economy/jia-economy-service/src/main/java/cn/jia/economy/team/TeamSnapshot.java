@@ -127,6 +127,15 @@ record TeamSnapshot(String schema, Task task, String payer, String template, Str
         }
     }
 
+    boolean activeAccounts(TeamStore store) {
+        // Same order as the ledger: ASCII agent IDs, then the payer. No provisioning or funds sufficiency test.
+        var members = quote.lines().stream().map(Line::member).sorted(Comparator.comparing(Member::agentId)).toList();
+        for (var m : members) {
+            if (!accounts.get(m.slot()).equals(store.activeAccount("AGENT",m.agentId(),"EARNINGS",false))) return false;
+        }
+        return payerAccount.equals(store.activeAccount("USER",payer,"AVAILABLE",false));
+    }
+
     /** Never trust a caller's changed-slot list, even for an ordinary quote. */
     Set<String> inheritedSlots(Allocation base, TeamSnapshot next, boolean signing) {
         require(next.parent==null || next.parent.equals(Parent.of(base)));

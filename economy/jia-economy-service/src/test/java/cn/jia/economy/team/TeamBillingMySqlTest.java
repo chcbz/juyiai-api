@@ -265,6 +265,122 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
         assertThrows(DataAccessException.class,()->available(PAIR));
     }
 
+    @Test void previewRetrievalKeepsFrozenPriceButSeesWithdrawalAcrossReopeningAndOldSnapshot() {
+        var q=quote(A,PAIR,PLAN);
+        publish(COPY,1,120);
+        var read=new TransactionTemplate(manager);
+        read.setReadOnly(true);
+        read.executeWithoutResult(status->{
+            assertTrue(funds.previewAvailable(A,"payer",q.quoteId(),PLAN));
+            assertFalse(funds.previewAvailable(A,"other",q.quoteId(),PLAN));
+            assertFalse(funds.previewAvailable(B,"payer",q.quoteId(),PLAN));
+            assertFalse(funds.previewAvailable(A,"payer",q.quoteId(),NEW));
+        });
+        var independent=new TransactionTemplate(manager);
+        independent.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        mutate(A,()->{
+            assertEquals(0,number("SELECT COUNT(*) FROM economy_team_offer WHERE accepted=0"));
+            independent.executeWithoutResult(status->{
+                withdraw(COPY,2);
+                publish(COPY,3,101);
+            });
+            assertFalse(funds.previewAvailable(A,"payer",q.quoteId(),PLAN));
+        });
+        assertEquals(1,number("SELECT COUNT(*) FROM economy_task_quote"));
+        assertEquals(160,number("SELECT amount_wen FROM economy_task_quote"));
+        assertEquals(0,number("SELECT COUNT(*) FROM economy_task_charge"));
+        assertEquals(0,number("SELECT COUNT(*) FROM economy_transaction"));
+        assertEquals(1000,balance("wallet"));
+    }
+
+    @Test void previewRechecksOriginalTermsAndAccountsAndNeverAcceptsReplacement() {
+        var q=quote(A,PAIR,PLAN);
+        for (String sql : List.of(
+                "UPDATE economy_task_quote SET amount_wen=161",
+                "UPDATE economy_team_fee SET fee_bps=501",
+                "UPDATE economy_team_offer SET gross_wen=102 WHERE offer_id='campaign:1-1-1'",
+                "UPDATE economy_team_eligibility SET binding_id=99 WHERE account_id='earn2'",
+                "UPDATE economy_team_eligibility SET funds_class='RESTRICTED' WHERE account_id='wallet'",
+                "UPDATE economy_account SET status='FROZEN' WHERE account_id='earn1'",
+                "UPDATE economy_account SET status='FROZEN' WHERE account_id='wallet'")) {
+            tx.executeWithoutResult(status->{
+                assertEquals(1,db.update(sql));
+                assertFalse(funds.previewAvailable(A,"payer",q.quoteId(),PLAN),sql);
+                assertFalse(status.isRollbackOnly());
+                status.setRollbackOnly();
+            });
+        }
+        var next=replacement(hold(A,q),List.of(COPY,ALT),NEW);
+        assertFalse(locked(A,()->funds.previewAvailable(A,"payer",next.quoteId(),NEW)));
+    }
+
+    @Test void selectionUsesCurrentHeadsAfterSnapshotAndCanQuoteAndHoldTheSurvivors() {
+        withdraw(ALT,1);
+        var independent=new TransactionTemplate(manager);
+        independent.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        var rr=new TransactionTemplate(manager);
+        rr.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        rr.executeWithoutResult(status->mutate(A,()->{
+            var pool=List.of(COPY,STORY,ALT);
+            assertEquals(Set.of(COPY,STORY),funds.availableOffers(A,"campaign:1",pool));
+            independent.executeWithoutResult(other->{
+                withdraw(STORY,1);
+                publish(ALT,2,65);
+            });
+            assertEquals(Set.of(COPY,ALT),funds.selectableOffers(A,"campaign:1",pool));
+            assertEquals(0,number("SELECT COUNT(*) FROM economy_task_quote"));
+            var q=funds.quote(A,"payer","campaign:1",PLAN,List.of(COPY,ALT),Long.MAX_VALUE);
+            assertEquals(166,funds.hold(A,"payer",q.quoteId(),PLAN).totalWen());
+        }));
+        assertEquals(834,balance("wallet"));
+        assertEquals(1,number("SELECT COUNT(*) FROM economy_transaction"));
+    }
+
+    @Test void selectionRejectsExpiredHeadAndNewlyRestrictedOrFrozenEarningsWithoutFallback() {
+        var independent=new TransactionTemplate(manager);
+        independent.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        mutate(A,()->{
+            var pool=List.of(COPY,STORY,FAQ,ALT,ALT,new Member("story",ALT.agentId(),"other",4));
+            assertEquals(Set.of(COPY,STORY,FAQ,ALT),funds.availableOffers(A,"campaign:1",pool));
+            independent.executeWithoutResult(status->{
+                db.update("INSERT INTO economy_team_offer VALUES ('t','c','expired','campaign:1','copy',?,'provider',1,2,'fee1',120,1,1)",COPY.agentId());
+                db.update("UPDATE economy_team_eligibility SET funds_class='RESTRICTED' WHERE account_id='earn2'");
+                db.update("UPDATE economy_account SET status='FROZEN' WHERE account_id='earn3'");
+            });
+            assertEquals(Set.of(ALT),funds.selectableOffers(A,"campaign:1",pool));
+        });
+        assertEquals(0,number("SELECT COUNT(*) FROM economy_task_quote"));
+    }
+
+    @Test void newChecksRequireTransactionAndPropagateStorageFailures() {
+        var q=quote(A,PAIR,PLAN);
+        assertThrows(IllegalTransactionStateException.class,()->funds.previewAvailable(A,"payer",q.quoteId(),PLAN));
+        assertThrows(IllegalTransactionStateException.class,()->funds.selectableOffers(A,"campaign:1",PAIR));
+        db.update("UPDATE economy_team_control SET signing=0");
+        mutate(A,()->{
+            assertFalse(funds.previewAvailable(A,"payer",q.quoteId(),PLAN));
+            assertTrue(funds.selectableOffers(A,"campaign:1",PAIR).isEmpty());
+        });
+        db.update("UPDATE economy_team_control SET signing=1");
+        db.execute("RENAME TABLE economy_team_offer TO missing_offers");
+        assertThrows(DataAccessException.class,()->locked(A,()->funds.previewAvailable(A,"payer",q.quoteId(),PLAN)));
+        assertThrows(DataAccessException.class,()->locked(A,()->funds.selectableOffers(A,"campaign:1",PAIR)));
+    }
+
+    @Test void simultaneousDelegatedSelectionsCanBothHoldSharedEarningsInOppositeInputOrder() throws Exception {
+        assertEquals(2,race(()->selectAndHold(A,PAIR),()->selectAndHold(B,List.of(STORY,COPY))));
+        assertEquals(680,balance("wallet"));
+        assertEquals(2,number("SELECT COUNT(*) FROM economy_task_charge WHERE state='HELD'"));
+    }
+
+    private boolean selectAndHold(Task task,List<Member> pool) {
+        return locked(task,()->{
+            assertEquals(Set.copyOf(pool),funds.selectableOffers(task,"campaign:1",pool));
+            var q=funds.quote(task,"payer","campaign:1",PLAN,pool,Long.MAX_VALUE);
+            return funds.hold(task,"payer",q.quoteId(),PLAN).state()==State.HELD;
+        });
+    }
+
     @Test void withdrawalFencesOlderPreviewsAcrossReopeningAndRepeatableReadButNotSignedOrders() {
         var signedPreview=quote(A,PAIR,PLAN);
         var old=quote(B,PAIR,PLAN);
@@ -316,6 +432,7 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
         assertEquals(until,original.expiresAtMs());
         TimeUnit.MILLISECONDS.sleep(until-System.currentTimeMillis()+1);
         assertTrue(original.expiresAtMs()<=System.currentTimeMillis());
+        assertFalse(locked(A,()->funds.previewAvailable(A,"payer",original.quoteId(),PLAN)));
         db.update("INSERT INTO economy_team_offer VALUES ('t','c','closed','campaign-trio:1','copy',?,'provider',1,2,'fee1',101,?,0)",
                 COPY.agentId(),until);
         offer(FAQ,2,200);
