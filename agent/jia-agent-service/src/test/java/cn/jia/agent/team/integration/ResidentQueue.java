@@ -19,6 +19,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import org.mybatis.spring.SqlSessionTemplate;
@@ -44,6 +45,58 @@ final class ResidentQueue implements AutoCloseable {
     private final PlatformTransactionManager tx;
     private final FixedTenantAdmissionPolicy scope;
     private final TeamWakeups recovery;
+    private Handoff handoff;
+    private long occurrenceAt;
+    private volatile LeaseBarrier barrier;
+
+    private final class LeaseBarrier {
+        private final ScheduledWorkStore.LeasedWork lost;
+        private final CountDownLatch arrived=new CountDownLatch(1),release=new CountDownLatch(1);
+        LeaseBarrier(ScheduledWorkStore.LeasedWork lost) { this.lost=lost; }
+        private String currentToken() {
+            var key=lost.key();
+            var tokens=db.queryForList("""
+                    SELECT claim_token FROM task_scheduled_work WHERE tenant_id=? AND client_id=?
+                    AND handler=? AND business_key=? AND target_node='' AND claim_until>?
+                    """,String.class,scope.businessTenantId(),key.clientId(),key.handler(),key.businessKey(),
+                    sql.getMapper(ScheduledWorkMapper.class).nowMillis());
+            return tokens.isEmpty()?null:tokens.getFirst();
+        }
+        void beforeScan() {
+            String token=currentToken();
+            if (token==null || token.equals(lost.claim().token())) return;
+            arrived.countDown();
+            try {
+                if (!release.await(20,TimeUnit.SECONDS)) throw new IllegalStateException("lease test timed out");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt(); throw new IllegalStateException(interrupted);
+            }
+        }
+        void verify(ScheduledWorkStore work) throws Exception {
+            try {
+                assertTrue(arrived.await(30,TimeUnit.SECONDS),"same occurrence was not reclaimed");
+                String token=currentToken();
+                assertNotNull(token); assertNotEquals(lost.claim().token(),token);
+                assertFalse(work.renewFor(lost,3000));
+                assertFalse(work.succeed(lost));
+                assertFalse(work.retryAfter(lost,500));
+                assertEquals(token,currentToken(),"stale operations must leave the successor lease intact");
+            } finally { release.countDown(); }
+        }
+    }
+
+    // Fence the handoff only, never the clock, worker or admission signal. When the
+    // business process restarts the new consumer sees the same unconsumed hints.
+    private final class Handoff implements TeamWakeups {
+        private boolean fenced;
+        synchronized void fence() { fenced=true; }
+        @Override public synchronized java.util.List<Due> due(String tenant,String client,Kind kind,int limit) {
+            var check=barrier;
+            if (check!=null) check.beforeScan();
+            return fenced ? java.util.List.of() : recovery.due(tenant,client,kind,limit);
+        }
+        @Override public Outcome process(Due hint) { return recovery.process(hint); }
+    }
     private final DispatchStore rows;
     private final TeamDispatchPump pump;
 
@@ -100,7 +153,8 @@ final class ResidentQueue implements AutoCloseable {
         beans.registerSingleton("transactionManager",tx);
         beans.registerSingleton("work",sql.getMapper(ScheduledWorkMapper.class));
         beans.registerSingleton("cron",sql.getMapper(CronScheduleMapper.class));
-        beans.registerSingleton("wakeups",recovery);
+        handoff=new Handoff();
+        beans.registerSingleton("wakeups",handoff);
         beans.registerSingleton("dispatchStore",rows);
         beans.registerSingleton("pump",pump);
         scheduler.register(cn.jia.task.config.JobAutoConfiguration.class,TaskSchedulingConfiguration.class,TeamDispatchJob.class);
@@ -116,35 +170,46 @@ final class ResidentQueue implements AutoCloseable {
         var runtime=scheduler.getBeanProvider(TaskSchedulingRuntime.class).getIfAvailable();
         if (!consume) { assertNull(runtime); return; }
         assertNotNull(runtime);
-        assertFalse(runtime.ready());
+        assertFalse(runtime.ready(scope.clientId(),job.getName()));
         runtime.onApplicationEvent(null);
-        await("shared queue consumer",runtime::ready);
+        if (barrier!=null) barrier.verify(scheduler.getBean(ScheduledWorkStore.class));
+        await("shared queue consumer",()->runtime.ready(scope.clientId(),job.getName()));
     }
 
-    // Park the timer before the HTTP commit, making the restart boundary deterministic.
-    void park() throws Exception {
+    void cancelCursor() {
         String name=scheduler.getBean(TeamDispatchJob.class).getName();
         scheduler.getBean(CronScheduleDispatcher.class).cancel(scope.clientId(),name,"");
-        await("cron park",()->db.queryForObject(
-                "SELECT COUNT(*) FROM task_scheduled_work WHERE handler=? OR claim_token IS NOT NULL",Integer.class,name)==0);
+        assertFalse(scheduler.getBean(TaskSchedulingRuntime.class).ready(scope.clientId(),name));
     }
 
-    // A dead consumer retains a real SQL claim. No callback, no direct clock/row mutation.
+    void fenceHandoff() throws Exception {
+        handoff.fence();
+        String query="SELECT next_fire_at FROM task_cron_schedule WHERE handler='agent.team-dispatch' AND enabled=1";
+        occurrenceAt=db.queryForObject(query,Long.class);
+        await("real occurrence while fenced",()->db.queryForObject(query,Long.class)>occurrenceAt);
+    }
+
+    // Replay one genuine occurrence, leave it claimed and restart without completing it.
+    // No synthetic lease row, direct handler call, clock mutation or callback from the test.
     void restartAfterLostLease() throws Exception {
-        boot(false,true);
         var work=scheduler.getBean(ScheduledWorkStore.class);
         stop();
         var clock=sql.getMapper(ScheduledWorkMapper.class);
-        await("cron deadline",()->work.nextWake("")!=null && work.nextWake("")<=clock.nowMillis());
-        var acquired=work.claimDue("",1,3000);
+        String name="agent.team-dispatch";
+        var key=new cn.jia.task.scheduling.ScheduleKey(scope.clientId(),name,"cron:"+occurrenceAt,"");
+        work.signal(key,occurrenceAt);
+        var acquired=work.claimDue("",1,3000,java.util.Set.of(name),true);
         assertEquals(1,acquired.size());
         var lost=acquired.getFirst();
-        assertEquals(CronScheduleDispatcher.HANDLER,lost.key().handler());
-        assertEquals("agent.team-dispatch",lost.key().businessKey());
+        assertEquals(key,lost.key());
         assertTrue(lost.claim().expiresAt()>clock.nowMillis());
-        boot(true,true);
+        barrier=new LeaseBarrier(lost);
+        try { boot(true,true); }
+        finally { barrier.release.countDown(); barrier=null; }
+        await("lost occurrence replaced and retired",()->db.queryForObject(
+                "SELECT COUNT(*) FROM task_scheduled_work WHERE handler=? AND business_key=?",
+                Integer.class,name,key.businessKey())==0);
         assertTrue(clock.nowMillis()>=lost.claim().expiresAt());
-        assertFalse(work.succeed(lost),"retired worker must not settle a successor's work");
     }
 
     void stop() throws Exception {
