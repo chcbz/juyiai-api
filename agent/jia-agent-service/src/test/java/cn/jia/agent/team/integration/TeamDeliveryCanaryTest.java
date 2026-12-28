@@ -346,7 +346,6 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     owner,id,binding(id),template(),slot(x),HASH,Long.MAX_VALUE);
         }
         var hosting=new cn.jia.agent.hosting.HostingRentWorkAdmission(sql.getMapper(cn.jia.economy.mapper.EconomyHostingRentMapper.class),true);
-        var candidates=new TeamCandidates(external,guards,identities,hosting,ready,rt,store);
         var env=greyEnvironment(true);
         services=new AnnotationConfigApplicationContext();
         services.setEnvironment(env);
@@ -355,6 +354,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         services.register(TeamChatService.class,Class.forName("cn.jia.GreyStartupSafetyConfiguration"));
         services.refresh();
         var policy=new TeamPolicy(env,beans.getBeanProvider(TeamBilling.class),beans.getBeanProvider(TeamPorts.Provider.class),beans.getBeanProvider(TeamBilling.Usage.class));
+        var candidates=new TeamCandidates(external,guards,identities,hosting,ready,rt,store,policy);
         var chatSchema=Files.readString(Path.of("../../chat/jia-chat-service/src/mmdRegressionTest/resources/contracts/revision-chat-tables.sql"));
         for(var table:List.of("chat_conversation","chat_message")) {
             int a=chatSchema.indexOf("CREATE TABLE "+table+" (");db.execute(chatSchema.substring(a,chatSchema.indexOf(";",a)));
@@ -874,6 +874,29 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     }
     @Test void delegatedReplacement()throws Exception{trio=true;exercise();}
     @Test void delegatedCancellation()throws Exception{trio=true;cancelOnly=true;exercise();}
+    @Test void liveDiscussionIsNotEnoughToClaimATeamRoute() throws Exception {
+        setup("owner-b","owner-a");startHttp();
+        String id="agt_"+"a".repeat(32);
+        var executor=new TaskDeliberationRuntimeLookup.Scope(TENANT,CLIENT,worker,id);
+        var old=manualConfirmation(PREVIEW);
+        var environment=(org.springframework.mock.env.MockEnvironment)services.getEnvironment();
+        environment.setProperty("cyf.team.native-promotion","false");
+        assertTrue(ready.ready(executor));
+        rejectStale(old,"confirm-disabled-route-001");
+        environment.setProperty("cyf.team.native-promotion","true");
+        for(String mismatch:List.of("wrong-host","wrong-protocol")) {
+            boolean host=mismatch.equals("wrong-host");
+            assertEquals(1,db.update("""
+                    UPDATE agent_team_capability SET capability_revision=?,route_digest=?
+                    WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND agent_id=? AND binding_id=? AND template_id=?
+                    """,host?"team-node-1":"legacy",TeamNativeService.routeDigest("rti_"+"a".repeat(32),host?"other-host":"host-a"),
+                    TENANT,CLIENT,worker,id,binding(id),template()));
+            assertTrue(ready.ready(executor));
+            var page=request("/previews","preview-"+mismatch,preview(),OWNER,PAYER,200);
+            assertEquals(false,page.get("available")); assertEquals(List.of("NOT_ELIGIBLE"),page.get("reasons"));
+            assertEquals(2000,balance("test-wallet"));
+        }
+    }
     @Test void materialDetachedAfterPreviewCannotBeSignedByReusingTheOldHash() throws Exception {
         setup("owner-b","owner-a");startHttp();
         var old=manualConfirmation(PREVIEW);
