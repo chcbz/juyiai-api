@@ -127,7 +127,12 @@ public class TeamMandates implements TeamPorts.Recruitment {
                     || !proposal.template().equals(scope.template().id()))) throw expired();
             var permitted=scope.matches().stream().filter(x->proposal==null || assignments(x.targets()).equals(proposal.assignments())).toList();
             if (permitted.isEmpty()) throw expired();
-            var frozen=choose(permitted,decimal(body,"maxTotalWen"),selected->{
+            // Narrow only complete, already authorized matches. Once quote publishes, any failure must roll back.
+            var members=scope.allowed().stream().map(Target::member).toList();
+            var offers=policy.billing().selectableOffers(s.billing(),scope.template().id(),members);
+            if (offers==null) throw unavailable();
+            var selectable=permitted.stream().filter(match->match.targets().stream().allMatch(t->offers.contains(t.member()))).toList();
+            var frozen=choose(selectable,decimal(body,"maxTotalWen"),selected->{
                 var plan=scope.template().compile(assignments(selected.targets()),scope.example().sources(),rules.maxParallel());
                 return plans.quote(s,m.payer(),scope.facts(),rules,plan,"DELEGATED",selected.targets(),map(body.get("replacementPolicy")),
                         scope.alternates(),m.id(),m.digest(),m.expiresAt());

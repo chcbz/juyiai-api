@@ -3,9 +3,15 @@ package cn.jia.agent.team.core;
 import cn.jia.agent.service.impl.team.core.*;
 import cn.jia.agent.team.TeamPlan;
 import cn.jia.agent.team.TeamPlan.*;
+import cn.jia.agent.team.TeamPorts;
+import cn.jia.agent.team.TeamScope;
+import cn.jia.economy.task.TeamBilling;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
+import org.springframework.mock.env.MockEnvironment;
 import org.junit.jupiter.api.Test;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 class TeamCoreRiskTest {
     private static final Source BRIEF = new Source("brief", "file", "1", "a".repeat(64), 20);
@@ -29,6 +35,41 @@ class TeamCoreRiskTest {
         assertFalse(TeamPolicy.isolatedScope(env,new cn.jia.agent.team.TeamScope("other","client","owner","seed")));
         env.setActiveProfiles("grey","production");
         assertFalse(TeamPolicy.isolatedScope(env,s));
+    }
+
+    @Test void onlyGreyNewOrdersRequireExplicitSupplyAndClosingItPreservesSignedDependencies() {
+        var s=new TeamScope("t","client","owner","seed");
+        var env=new MockEnvironment().withProperty("cyf.security.fixed-tenant.enabled","true")
+                .withProperty("cyf.security.fixed-tenant.tenant-id","t").withProperty("cyf.security.fixed-tenant.client-id","client")
+                .withProperty("cyf.team.native-isolated-enabled","true").withProperty("economy.team.isolated-enabled","true")
+                .withProperty("cyf.team.grey-task-ids","seed");
+        Map.ofEntries(Map.entry("enabled","true"),Map.entry("dispatch-enabled","true"),Map.entry("templates","campaign:1"),
+                Map.entry("preferred-counts","2"),Map.entry("policy-revision","r1"),Map.entry("fee-revision","f1"),
+                Map.entry("max-members","2"),Map.entry("max-parallel","2"),Map.entry("search-budget","10"),
+                Map.entry("max-changes","1"),Map.entry("quote-seconds","60")).forEach((k,v)->env.setProperty("cyf.team."+k,v));
+        var beans=new DefaultListableBeanFactory();
+        var billing=mock(TeamBilling.class);
+        beans.registerSingleton("money",billing);
+        beans.registerSingleton("usage",mock(TeamBilling.Usage.class));
+        for (var part:TeamPorts.Part.values()) {
+            TeamPorts.Provider adapter=switch (part) {
+                case CHAT -> mock(TeamPorts.Chat.class);
+                case DISPATCH -> mock(TeamPorts.Dispatch.class);
+                default -> mock(TeamPorts.Provider.class);
+            };
+            when(adapter.part()).thenReturn(part); when(adapter.ready(s)).thenReturn(true);
+            beans.registerSingleton(part.name(),adapter);
+        }
+        var policy=new TeamPolicy(env,beans.getBeanProvider(TeamBilling.class),beans.getBeanProvider(TeamPorts.Provider.class),
+                beans.getBeanProvider(TeamBilling.Usage.class));
+        assertEquals(2,policy.newOrder(s).maxMembers());
+        env.setActiveProfiles("grey");
+        assertEquals("TEAM_UNAVAILABLE",assertThrows(TeamFailure.class,()->policy.newOrder(s)).code());
+        env.setProperty("cyf.team.supply.enabled","true");
+        assertEquals(2,policy.newOrder(s).maxMembers());
+        env.setProperty("cyf.team.supply.enabled","false");
+        assertEquals("TEAM_UNAVAILABLE",assertThrows(TeamFailure.class,()->policy.newOrder(s)).code());
+        assertTrue(TeamPolicy.isolatedScope(env,s)); assertTrue(policy.dispatchEnabled()); assertSame(billing,policy.billing());
     }
 
     @Test void closedWireAndNoIdentityInjection() {

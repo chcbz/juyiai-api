@@ -46,7 +46,7 @@ public class TeamOperations {
             var old=store.operation(s,payer,op,key);
             if (old!=null) {
                 if (!old.hash().equals(hash)) throw new TeamFailure("KEY_REUSED");
-                return replay(s,root,old);
+                return replay(s,root,payer,op,old);
             }
             String id=TeamPlans.id("op_");
             Result result=action.apply(root,id);
@@ -67,10 +67,10 @@ public class TeamOperations {
         return authority.root(s,root->{
             var receipt=store.operation(s,payer,op,key);
             if (receipt==null) throw missing();
-            return replay(s,root,receipt);
+            return replay(s,root,payer,op,receipt);
         });
     }
-    private Map<String,Object> replay(TeamScope s,AgentTaskMetaEntity root,TeamStore.Operation receipt) {
+    private Map<String,Object> replay(TeamScope s,AgentTaskMetaEntity root,String payer,String op,TeamStore.Operation receipt) {
         var guard=object(receipt.guard());
         if (!guard.isEmpty()) {
             try {
@@ -85,6 +85,10 @@ public class TeamOperations {
                 if (!digest(TeamPlans.bindings(targets)).equals(digest(guard.get("bindings")))) throw stale();
             } catch (TeamFailure lost) { throw stale(); }
         }
-        return object(receipt.response());
+        var data=object(receipt.response());
+        if ("PREVIEW".equals(op) && Boolean.TRUE.equals(data.get("available"))) {
+            if (guard.isEmpty() || !candidates.previewAvailable(s,payer,text(data,"quoteId"),text(data,"planDigest"))) throw stale();
+        }
+        return data;
     }
 }

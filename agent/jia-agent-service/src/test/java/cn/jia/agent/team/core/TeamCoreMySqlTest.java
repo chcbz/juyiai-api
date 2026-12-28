@@ -12,6 +12,7 @@ import cn.jia.agent.service.impl.team.core.*;
 import cn.jia.agent.skill.SkillManagementMySqlFixture;
 import cn.jia.agent.team.*;
 import cn.jia.economy.task.TeamBilling;
+import cn.jia.economy.task.TaskBillingException;
 import org.junit.jupiter.api.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -32,6 +33,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
     private TeamOperations operations;
     private TeamMandates mandates;
     private TeamStore store;
+    private TeamBilling money;
     private TeamAuthority access;
     private TeamRecovery recovery;
     private final AtomicReference<AgentTaskExecutionGrantEntity> parent=new AtomicReference<>();
@@ -107,11 +109,13 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
             db.update("INSERT INTO probe VALUES ('decision','one')"); return "decision-1";
         });
         when(policy.provider(TeamPorts.Chat.class)).thenReturn(chat);
-        var money=mock(TeamBilling.class); when(policy.billing()).thenReturn(money);
-        when(money.availableOffers(eq(S.billing()),anyString(),anyList())).thenAnswer(call->{
+        money=mock(TeamBilling.class); when(policy.billing()).thenReturn(money);
+        org.mockito.stubbing.Answer<Set<TeamBilling.Member>> offers=call->{
             List<TeamBilling.Member> requested=call.getArgument(2);
             var available=new HashSet<>(requested); available.removeAll(unpriced); return available;
-        });
+        };
+        when(money.availableOffers(eq(S.billing()),anyString(),anyList())).thenAnswer(offers);
+        when(money.selectableOffers(eq(S.billing()),anyString(),anyList())).thenAnswer(offers);
         when(money.quote(eq(S.billing()),eq(PAYER),eq("campaign:1"),anyString(),anyList(),anyLong())).thenAnswer(call->{
             List<TeamBilling.Member> members=call.getArgument(4);
             return new TeamBilling.Quote("quote",call.getArgument(3),"fee1",500,call.getArgument(5),List.of(
@@ -184,14 +188,23 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         body.keySet().retainAll(Set.of("taskVersion","requirementRevision","planId","planDigest","quoteId","assignments"));
         return body;
     }
-    private Map<String,Object> authorize(long limit) {
+    private Map<String,Object> authorize(long limit) { return authorize(limit,List.of("a")); }
+    private Map<String,Object> authorize(long limit,List<String> stories) {
         var m=new HashMap<>(preview()); m.remove("preferences"); m.remove("mode");
         m.put("templateIds",List.of("campaign:1")); m.put("maxTotalWen",String.valueOf(limit)); m.put("leadId","b");
         m.put("feeRevision","fee1"); m.put("maxMembers",2); m.put("expiresAtMs",String.valueOf(System.currentTimeMillis()+600000));
-        m.put("allowedCandidates",List.of(Map.of("template","campaign:1","slot","copy","agentId","b"),Map.of("template","campaign:1","slot","story","agentId","a")));
+        var allowed=new ArrayList<Map<String,String>>();
+        allowed.add(Map.of("template","campaign:1","slot","copy","agentId","b"));
+        for (var id:stories) allowed.add(Map.of("template","campaign:1","slot","story","agentId",id));
+        m.put("allowedCandidates",allowed);
         var preview=tasks.post(S,PAYER,"MANDATE_PREVIEW","mandate-preview-"+limit,"",m);
         m.put("scopeDigest",preview.get("scopeDigest"));
         return tasks.post(S,PAYER,"MANDATE","mandate-consent-"+limit,"",m);
+    }
+    private String authorizeRankedStories() {
+        db.update("INSERT INTO agent_team_capability VALUES ('0','client','owner-c','c',?,'campaign:1','story','v1',?,1,1,1,5,0,?)",
+                binding("c"),HASH,Long.MAX_VALUE);
+        return (String)authorize(160,List.of("a","c")).get("mandateId");
     }
     private int count(String kind) { return db.queryForObject("SELECT COUNT(*) FROM probe WHERE kind=?",Integer.class,kind); }
     @Test void faqCannotBeDroppedOrUpsoldWhenLiveCapacityChanges() {
@@ -243,6 +256,36 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",command);
         assertEquals(1,count("HELD"));
     }
+    @Test void previewReplayAndLookupUseOriginalQuoteEvenWhenCurrentSupplyIsAvailableAgain() {
+        var original=tasks.post(S,PAYER,"PREVIEW",PREVIEW,"",preview());
+        String digest=(String)original.get("planDigest");
+        // A price change preserves the quote; withdrawal followed by reopening does not.
+        when(money.previewAvailable(S.billing(),PAYER,"quote",digest)).thenReturn(true,true,false);
+        assertEquals(original,operations.lookup(S,PAYER,"PREVIEW",PREVIEW));
+        assertEquals(original,tasks.post(S,PAYER,"PREVIEW",PREVIEW,"",preview()));
+        assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->operations.lookup(S,PAYER,"PREVIEW",PREVIEW)).code());
+        assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->tasks.post(S,PAYER,"PREVIEW",PREVIEW,"",preview())).code());
+        verify(money,times(4)).previewAvailable(S.billing(),PAYER,"quote",digest);
+        verify(money).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        assertEquals(0,count("HELD"));
+    }
+    @Test void unquotedAndSignedReceiptsDoNotRequireAPreviewQuote() {
+        unavailableSlots.add("story");
+        var refused=tasks.post(S,PAYER,"PREVIEW",PREVIEW,"",preview());
+        assertEquals(false,refused.get("available"));
+        assertEquals(refused,operations.lookup(S,PAYER,"PREVIEW",PREVIEW));
+        unavailableSlots.clear();
+        var id=(String)authorize(160).get("mandateId");
+        assertNotNull(operations.lookup(S,PAYER,"MANDATE_PREVIEW","mandate-preview-160").get("scopeDigest"));
+        var swap=operations.post(S,PAYER,"SWAP_PREVIEW","swap-preview-0001",Map.of(),(root,op)->{
+            var receipt=store.operation(S,PAYER,"MANDATE_PREVIEW","mandate-preview-160");
+            return new TeamOperations.Result(Map.of("changeId","change"),TeamJson.object(receipt.guard()));
+        });
+        assertEquals(swap,operations.lookup(S,PAYER,"SWAP_PREVIEW","swap-preview-0001"));
+        var signed=mandates.recruit(S,id,1);
+        assertEquals(signed,mandates.recruit(S,id,1));
+        verify(money,never()).previewAvailable(any(),any(),any(),any());
+    }
     @Test void deliberationReadyDoesNotBypassTeamRouteAtPreviewOrSigning() {
         var command=confirmBody();
         unavailableSlots.add("story");
@@ -255,7 +298,53 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         var command=confirmBody(); policyRevision.addAndGet(2);
         assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",command)).code());
         assertThrows(TeamFailure.class,()->operations.lookup(S,PAYER,"PREVIEW",PREVIEW));
+        verify(money,never()).previewAvailable(any(),any(),any(),any());
         assertEquals(0,count("HELD")); assertEquals(0,count("work"));
+    }
+    @Test void withdrawnTopOfferCannotBePinnedButAutoCanChooseAuthorizedLowerRank() {
+        var id=authorizeRankedStories();
+        var copy=new TeamBilling.Member("copy","b","owner-b",binding("b"));
+        var top=new TeamBilling.Member("story","a","owner-a",binding("a"));
+        var backup=new TeamBilling.Member("story","c","owner-c",binding("c"));
+        unpriced.add(top);
+        var lead=new TeamState.Executor("0","client","owner-b","b",binding("b"));
+        var pinned=new TeamPorts.Recruitment.Proposal(id,1,"campaign:1",Map.of("copy","b","story","a"));
+        assertEquals("NOT_ELIGIBLE",assertThrows(TeamFailure.class,()->mandates.propose(S,lead,pinned)).code());
+        verify(money,never()).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        assertEquals("ACTIVE",tasks.mandate(S,PAYER,id).get("status"));
+        mandates.recruit(S,id,1);
+        verify(money,times(2)).selectableOffers(S.billing(),"campaign:1",List.of(copy,top,backup));
+        verify(money).quote(eq(S.billing()),eq(PAYER),eq("campaign:1"),anyString(),eq(List.of(copy,backup)),anyLong());
+        verify(money).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        assertEquals(1,count("HELD"));
+    }
+    @Test void selectableOffersCannotAddAgentsOrSubstituteAnotherBinding() {
+        var id=(String)authorize(160).get("mandateId");
+        doReturn(Set.of(new TeamBilling.Member("copy","b","owner-b",binding("b")),
+                new TeamBilling.Member("story","a","owner-a",99),new TeamBilling.Member("story","c","owner-c",binding("c"))))
+                .when(money).selectableOffers(eq(S.billing()),eq("campaign:1"),anyList());
+        assertEquals("NOT_ELIGIBLE",assertThrows(TeamFailure.class,()->mandates.recruit(S,id,1)).code());
+        verify(money,never()).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        assertEquals("ACTIVE",tasks.mandate(S,PAYER,id).get("status"));
+    }
+    @Test void changedAuthorizationCannotProbeOffersOrQuote() {
+        var id=authorizeRankedStories();
+        policyRevision.incrementAndGet();
+        assertEquals("MANDATE_STALE",assertThrows(TeamFailure.class,()->mandates.recruit(S,id,1)).code());
+        verify(money,never()).selectableOffers(any(),anyString(),anyList());
+        verify(money,never()).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+    }
+    @Test void failedFormalQuoteRollsBackWithoutTryingAnotherAuthorizedCandidate() {
+        var id=authorizeRankedStories();
+        var failure=new TaskBillingException(TaskBillingException.Reason.QUOTE_BINDING_CHANGED);
+        doAnswer(call->{
+            db.update("INSERT INTO probe VALUES ('QUOTE','one')");
+            throw failure;
+        }).when(money).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        assertSame(failure,assertThrows(TaskBillingException.class,()->mandates.recruit(S,id,1)));
+        verify(money).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        assertEquals("ACTIVE",tasks.mandate(S,PAYER,id).get("status"));
+        assertEquals(0,count("QUOTE")); assertEquals(0,count("HELD"));
     }
     @Test void oneWenOverAndRevokedMandateNeverCharge() {
         String first=(String)authorize(159).get("mandateId");
