@@ -43,8 +43,12 @@ public class TeamPolicy {
                 && "true".equals(env.getProperty("economy.team.isolated-enabled"))
                 && Arrays.asList(env.getProperty("cyf.team.grey-task-ids", "").split(",",-1)).contains(s.taskId());
     }
+    // Do not put the supply switch in isolatedScope: signed runs still need their native route.
+    boolean greySupplyClosed() {
+        return env.matchesProfiles("grey") && !"true".equals(get("supply.enabled"));
+    }
     public Rules newOrder(TeamScope s) {
-        if (!isolatedScope(env,s)) throw unavailable();
+        if (!isolatedScope(env,s) || greySupplyClosed()) throw unavailable();
         if (!"true".equals(get("enabled")) || !dispatchEnabled()) throw unavailable();
         if (usage.getIfUnique()==null) throw unavailable();
         billing();

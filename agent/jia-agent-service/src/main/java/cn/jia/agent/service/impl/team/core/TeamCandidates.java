@@ -118,6 +118,10 @@ public class TeamCandidates {
             throw new TeamFailure(lock?"PLAN_STALE":"NOT_ELIGIBLE");
         }
     }
+    /** The latest offer can exist again even though a withdrawal fenced the original quote. */
+    boolean previewAvailable(TeamScope s,String payer,String quoteId,String planDigest) {
+        return teamPolicy.billing().previewAvailable(s.billing(),payer,quoteId,planDigest);
+    }
     /** Closing new business is not revocation. Revalidate E and route, never the new-order policy. */
     public void inFlight(TeamScope s,String template,Target target) {
         var e=target.executor();
