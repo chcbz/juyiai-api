@@ -125,7 +125,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
 
     private AgentTaskCancellationServiceImpl cancellation;
     private AnnotationConfigApplicationContext services;
-    private final AgentService details=mock(AgentService.class);
+    private AgentService details;
     private final AgentExternalServicePolicyService external=mock(AgentExternalServicePolicyService.class);
     private cn.jia.agent.config.AgentTaskEventsGate events;
 
@@ -393,6 +393,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertTrue(events.allows(TENANT,CLIENT));
         assertFalse(events.allows(TENANT,"other"));
         var rt=prepareRuntime(identities);
+        // Exercise the actual task projection: only an open root enables ASSIGN in the hall.
+        var detailService=new AgentServiceImpl(rt,identities,null,null,meta,members,legacy,null,null,
+                null,beans.getBeanProvider(cn.jia.task.service.TaskService.class),null,null,null,null,tx,actualEvents,
+                new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT,CLIENT));
+        detailService.setExternalServicePolicies(external);
+        details=spy(detailService);
         var rows=new DispatchStore(db);var changes=new DispatchWork(work,meta);
         var pump=new TeamDispatchPump(access,policy,store,rows,changes,60000L);
         var cron=mock(CronScheduleService.class);
@@ -439,8 +445,6 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         httpContext.setParent(services);
         httpContext.setEnvironment(services.getEnvironment());
         httpContext.register(HttpApp.class,AgentTaskDeliveryReviewController.class,cn.jia.oauth.config.EsSecurityContextConfig.class);
-        var dto=new AgentTaskDTO(); dto.setId(TASK); dto.setStatus("pending"); dto.setTaskVersion("7");
-        when(details.getTask(new AgentService.TaskOwnerScope(TENANT,CLIENT,OWNER),TASK)).thenReturn(dto);
         // A finite broker models a reconnect with no new wakeups. The head comes from the signed SQL run.
         when(broker.stream(any())).thenReturn(reactor.core.publisher.Flux.empty());
         httpContext.addBeanFactoryPostProcessor(factory -> {
@@ -531,7 +535,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     void exercise()throws Exception {
         setup("owner-b","owner-a");startHttp();
         var detail=request("@/agent/tasks/task","",null,OWNER,PAYER,200);
-        assertEquals(TASK,detail.get("id")); assertEquals("pending",detail.get("status"));
+        assertEquals(TASK,detail.get("id")); assertEquals("open",detail.get("status")); assertEquals("7",detail.get("taskVersion"));
         verify(details).getTask(new AgentService.TaskOwnerScope(TENANT,CLIENT,OWNER),TASK);
         request("@/agent/tasks/task","",null,"0",PAYER,403);
         verify(details,never()).getTask(anyString());
@@ -673,6 +677,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             request(resultsPath(delivery),"",null,OWNER,PAYER,409);
         }
         assertEquals("CAPTURED",request("","",null,OWNER,PAYER,200).get("holdState"));
+        assertEquals("completed",request("@/agent/tasks/task","",null,OWNER,PAYER,200).get("status"));
         assertEquals(trio?1800:1840,balance("test-wallet"));
         assertEquals(trio?0:57,balance("earn-"+a));assertEquals(96,balance("earn-"+b));
         if(trio){assertEquals(57,balance("earn-"+d));assertEquals(38,balance("earn-"+c));}
