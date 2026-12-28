@@ -42,8 +42,8 @@ public class TeamOfferPublicationService implements TeamOfferPublication {
         if (accepted) {
             require(control.fee().equals(feeRevision) && grossWen>0);
             supply.tariff(control);
+            supply.requireEarnings(member);
         }
-        supply.requireEarnings(member);
         var rows = db.query("SELECT * FROM economy_team_offer WHERE " + SCOPE
                 + " AND template_id=? AND slot_id=? AND agent_id=? ORDER BY revision_no DESC LIMIT 1 FOR UPDATE",
                 (r,i)->new Previous(r.getLong("revision_no"),r.getString("owner_jiacn"),r.getLong("binding_id"),
@@ -53,6 +53,7 @@ public class TeamOfferPublicationService implements TeamOfferPublication {
         if (accepted) {
             require(validUntilMs>System.currentTimeMillis());
         } else {
+            // The caller locks current identity; loss of earnings eligibility must not block withdrawal.
             conflict(!rows.isEmpty());
             var previous = rows.getFirst();
             require(previous.accepted()==1 && member.ownerJiacn().equals(previous.owner()) && member.bindingId()==previous.binding());
