@@ -304,7 +304,14 @@ public class AgentController {
     }
 
     @GetMapping("/tasks/{taskId}")
-    public Object getTask(@PathVariable String taskId) {
+    public Object getTaskHttp(@PathVariable String taskId, Authentication authentication, HttpServletRequest request) {
+        if (request.getAttribute("cyf.team.grey.allowedTasks") == null) return getTask(taskId);
+        var scope = requireJwtScope(authentication);
+        return JsonResult.success(agentService.getTask(new AgentService.TaskOwnerScope(
+                scope.tenantId(), scope.clientId(), scope.ownerJiacn()), taskId));
+    }
+
+    public Object getTask(String taskId) {
         return JsonResult.success(agentService.getTask(taskId));
     }
 

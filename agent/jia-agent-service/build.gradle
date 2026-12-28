@@ -1114,6 +1114,9 @@ def taskQuoteRegressionSourceSet = sourceSets.create('taskQuoteRegression') {
         srcDir 'src/taskQuoteRegression/java'
         // Opt in to the cross-module, private-MySQL team fixtures. No provider or live account.
         if (project.findProperty('teamDeliveryRegression') == 'true') {
+            // Environment-only startup guard: no application bootstrap or network clients.
+            srcDir rootProject.file('starter/src/main/java')
+            include 'cn/jia/GreyStartupSafetyConfiguration.java'
             include 'cn/jia/agent/team/**/*.java'
             include 'cn/jia/economy/team/**/*.java'
             srcDir rootProject.file('chat/jia-chat-service/src/test/java')
@@ -1177,6 +1180,12 @@ tasks.register('taskQuoteRegression', Test) {
     dependsOn tasks.named(taskQuoteRegressionSourceSet.classesTaskName)
     testClassesDirs = taskQuoteRegressionSourceSet.output.classesDirs
     classpath = taskQuoteRegressionSourceSet.runtimeClasspath
+    if (project.findProperty('teamDeliveryRegression') == 'true') {
+        inputs.file(rootProject.file('starter/src/main/resources/application-grey.properties'))
+        // The isolated Runtime lives in a separate checkout; do not reuse another pin's test result.
+        outputs.upToDateWhen { false }
+        outputs.doNotCacheIf('External team Runtime and private MySQL fixture') { true }
+    }
     if (providers.gradleProperty('pooledHistoryComparison').getOrElse('false') != 'true') {
         filter { excludeTestsMatching '*.denseHistoryPooled*' }
     }

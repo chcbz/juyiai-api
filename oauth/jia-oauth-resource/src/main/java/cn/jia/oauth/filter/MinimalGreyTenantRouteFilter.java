@@ -38,6 +38,7 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
 
     private final String greyClient;
     private final Set<String> teamCanaries;
+    private static final Pattern TEAM_DETAIL = Pattern.compile("/agent/tasks/("+EXECUTION_ID+")");
     private static final Pattern TEAM_TASK = Pattern.compile("/agent/tasks/("+EXECUTION_ID+")/(.+)");
     private static final Pattern TEAM_NATIVE_POST = Pattern.compile("/internal/agent/executions/"+EXECUTION_ID+"/runs/"+EXECUTION_ID
             +"/(?:team/(?:context|admission|consume|receipt)|(?:inputs|outputs)/"+EXECUTION_ID+"/content)");
@@ -85,6 +86,13 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
                 || !jwt.isAuthenticated() || !fixedTenantId.equals(jwt.getToken().getClaims().get("tenant_id"))
                 || !greyClient.equals(jwt.getToken().getClaims().get("client_id"))) return false;
         boolean get="GET".equals(http.getMethod()),post="POST".equals(http.getMethod());
+        var detail=TEAM_DETAIL.matcher(path);
+        if (get && http.getQueryString()==null && detail.matches() && teamCanaries.contains(detail.group(1))
+                && !Set.of("search","status-counts","creation-operations").contains(detail.group(1))) {
+            // The overview opens this read without a team protocol. No legacy identity fallback.
+            http.setAttribute("cyf.team.grey.allowedTasks",teamCanaries);
+            return true;
+        }
         var m=TEAM_TASK.matcher(path);
         boolean task=m.matches() && teamCanaries.contains(m.group(1));
         if (task && get && Set.of("events","assignee-candidates").contains(m.group(2))) return true;

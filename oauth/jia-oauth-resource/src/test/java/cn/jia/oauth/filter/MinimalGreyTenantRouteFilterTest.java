@@ -22,6 +22,18 @@ class MinimalGreyTenantRouteFilterTest {
         String path="/agent/tasks/demo/team/options";
         var open=new MinimalGreyTenantRouteFilter(true,"1","grey-client",java.util.Set.of("demo"));
         var closed=new MinimalGreyTenantRouteFilter(true,"1","grey-client");
+        var detail="/agent/tasks/demo";
+        assertTrue(through(open,"GET",detail,null));
+        assertFalse(through(closed,"GET",detail,null));
+        assertFalse(through(open,"POST",detail,"team-2"));
+        assertFalse(through(open,"GET","/agent/tasks/other",null));
+        var reserved=new MinimalGreyTenantRouteFilter(true,"1","grey-client",java.util.Set.of("search","status-counts","creation-operations"));
+        for (String name:java.util.List.of("search","status-counts","creation-operations"))
+            assertFalse(through(reserved,"GET","/agent/tasks/"+name,null));
+        var query=new MockHttpServletRequest("GET",detail); query.setQueryString("override=true");
+        var denied=new MockHttpServletResponse();
+        open.doFilter(query,denied,(r,s)->fail("query must not pass"));
+        assertEquals(403,denied.getStatus());
         assertFalse(through(closed,"GET",path,"team-2"));
         assertTrue(through(open,"GET",path,"team-2"));
         assertTrue(through(open,"POST","/agent/tasks/demo/team/confirmations","team-2"));
@@ -34,6 +46,7 @@ class MinimalGreyTenantRouteFilterTest {
         assertFalse(through(open,"POST",run+"team/context","team-node-1"));
         SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("rt",null,"AGENT_RUNTIME_NARROW"));
         assertFalse(through(open,"GET",path,"team-2"));
+        assertFalse(through(open,"GET",detail,null));
         for(String action:java.util.List.of("team/context","team/admission","team/consume","team/receipt","inputs/x/content","outputs/x/content")) {
             assertFalse(through(closed,"POST",run+action,"team-node-1"));
             assertFalse(through(open,"POST",run+action,"team-2"));
@@ -41,7 +54,7 @@ class MinimalGreyTenantRouteFilterTest {
         }
     }
     private boolean through(MinimalGreyTenantRouteFilter filter,String method,String path,String protocol) throws Exception {
-        var req=new MockHttpServletRequest(method,path);req.addHeader("Team-Protocol",protocol);
+        var req=new MockHttpServletRequest(method,path);if(protocol!=null)req.addHeader("Team-Protocol",protocol);
         var res=new MockHttpServletResponse();var passed=new AtomicBoolean();
         filter.doFilter(req,res,(r,s)->passed.set(true));
         if(!passed.get()) assertEquals(403,res.getStatus());return passed.get();
