@@ -30,6 +30,7 @@ import cn.jia.economy.service.impl.EconomyPostingServiceImpl;
 import cn.jia.economy.task.TaskBenchmarkAdmission;
 import cn.jia.economy.task.TaskBillingService;
 import cn.jia.economy.task.TeamBilling;
+import cn.jia.economy.task.TeamMeterReconciliation;
 import cn.jia.task.scheduling.*;
 import cn.jia.user.security.*;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
@@ -120,7 +121,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private AgentRuntimeAuthenticationService auth;
     private TeamNativeService nativeService;
     private TeamDispatchJob job;
-    private boolean resident;
+    private boolean resident,shortMandate;
     private ResidentQueue queue;
 
     private AgentTaskCancellationServiceImpl cancellation;
@@ -262,6 +263,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private String worker,lead;
     private TeamBilling money;
     private TeamBilling.Usage usage;
+    private TeamMeterReconciliation meter;
     long balance(String id){return db.queryForObject("SELECT balance_wen FROM economy_account WHERE account_id=?",Long.class,id);}
 
     private void setup(String lead,String worker) throws Exception {
@@ -404,6 +406,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         };
         money=new cn.jia.economy.team.TeamBillingService(db,ledger,payouts,gate,new ObjectMapper());
         usage=new cn.jia.economy.team.TeamUsageService(db,gate);
+        meter=transactional(new cn.jia.economy.team.TeamMeterReconciliationService(db,gate),TeamMeterReconciliation.class);
         beans.registerSingleton("money",money);
         String t=TENANT,c=CLIENT,payer=PAYER,buyer=OWNER;
         db.update("INSERT INTO economy_team_fee VALUES (?,?,'fee1',500)",t,c);
@@ -480,7 +483,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         } else {
             var cron=mock(CronScheduleService.class);
             doAnswer(i->{definition=i.getArgument(0);return null;}).when(cron).register(any());
-            beans.registerSingleton("manualClock",(SchedulingReadiness)()->true);
+            beans.registerSingleton("manualClock",(SchedulingReadiness)(client,handler)->CLIENT.equals(client) && "agent.team-dispatch".equals(handler));
             job=new TeamDispatchJob(cron,partition,recovery,rows,pump,env,beans.getBeanProvider(SchedulingReadiness.class));
             job.onApplicationEvent(null);beans.registerSingleton("job",job);
         }
@@ -710,7 +713,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         String a="agt_"+"a".repeat(32),b="agt_"+"b".repeat(32),c="agt_"+"c".repeat(32),d="agt_"+"d".repeat(32);
         if(trio) {
             var m=new HashMap<>(preview());m.remove("mode");m.remove("preferences");
-            String template="campaign-trio:1", expiry=String.valueOf(System.currentTimeMillis()+600000);
+            String template="campaign-trio:1", expiry=String.valueOf(System.currentTimeMillis()+(shortMandate?25000:600000));
             m.put("goals",List.of("faq","shots","social"));m.put("templateIds",List.of(template));m.put("maxTotalWen","200");m.put("leadId",b);
             m.put("feeRevision","fee1");m.put("maxMembers",3);m.put("expiresAtMs",expiry);
             m.put("allowedCandidates",List.of(Map.of("template",template,"slot","copy","agentId",b),Map.of("template",template,"slot","faq","agentId",c),Map.of("template",template,"slot","story","agentId",a)));
@@ -723,27 +726,26 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 m.put("replacementPolicy",preview().get("replacementPolicy"));
             }
             var p=request("/mandate-previews",PREVIEW,m,OWNER,PAYER,200);m.put("scopeDigest",p.get("scopeDigest"));
-            if (resident) queue.park();
+            if (resident) queue.fenceHandoff();
             var mandate=request("/mandates",CONFIRM,m,OWNER,PAYER,200);assertEquals("ACTIVE",mandate.get("status"));
             assertEquals(mandate,request("/mandates",CONFIRM,m,OWNER,PAYER,200));assertEquals(2000,balance("test-wallet"));
             if (resident) {
                 queue.stop();
-                var proof=auth.currentRegisteredProof(TENANT,CLIENT,b);
-                ready.remove("channel-b"); auth.disconnect("channel-b");
-                auth.bind("channel-b-new",proof,()->true);
-                registerDiscussion("channel-b-new",b,lead,proof);
-                queue.boot(true,true);
-                ResidentQueue.await("deferred until lead announces",()->db.queryForObject(
-                        "SELECT COUNT(*) FROM agent_team_mandate WHERE mandate_status='ACTIVE' AND recruit_at>? AND recruit_at<expires_at",
-                        Integer.class,System.currentTimeMillis())==1);
-                // First recovery can race the consumer's own first committed heartbeat. Keep
-                // the lead offline for another attempt after the consumer is verifiably ready.
-                long firstRetry=db.queryForObject("SELECT recruit_at FROM agent_team_mandate",Long.class);
-                ResidentQueue.await("runtime-specific retry",()->db.queryForObject(
-                        "SELECT COUNT(*) FROM agent_team_mandate WHERE mandate_status='ACTIVE' AND recruit_at>? AND recruit_at<expires_at",
-                        Integer.class,firstRetry)==1);
-                assertEquals(2000,balance("test-wallet"));
-                poll(true);
+                if (shortMandate) {
+                    queue.boot(true,true);
+                } else {
+                    var proof=auth.currentRegisteredProof(TENANT,CLIENT,b);
+                    ready.remove("channel-b"); auth.disconnect("channel-b");
+                    auth.bind("channel-b-new",proof,()->true);
+                    registerDiscussion("channel-b-new",b,lead,proof);
+                    queue.boot(true,true);
+                    long readyAt=System.currentTimeMillis();
+                    ResidentQueue.await("runtime retry after scheduler warmup",()->db.queryForObject(
+                            "SELECT COUNT(*) FROM agent_team_mandate WHERE mandate_status='ACTIVE' AND recruit_at>? AND recruit_at<expires_at",
+                            Integer.class,readyAt+30000)==1);
+                    assertEquals(2000,balance("test-wallet"));
+                    poll(true);
+                }
                 ResidentQueue.await("mandate signed",()->db.queryForObject(
                         "SELECT COUNT(*) FROM agent_team_mandate WHERE mandate_status='CONSUMED'",Integer.class)==1);
                 assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_team_allocation",Integer.class));
@@ -759,8 +761,13 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals(4,db.queryForObject("select count(*) from agent_task_work_item where work_type='team_plan_1'",Integer.class));
         } else {
             if (resident) {
+                var frozen=manualConfirmation("test-before-stop-1");
+                queue.cancelCursor();
+                request("/confirmations","denied-cursor-off-1",frozen,OWNER,PAYER,503);
+                assertEquals(2000,balance("test-wallet"));
                 queue.boot(false,true); // Cron registered, no queue consumer: a new order must fail closed.
                 request("/options","",null,OWNER,PAYER,503);
+                request("/confirmations","denied-worker-off-1",frozen,OWNER,PAYER,503);
                 assertEquals(2000,balance("test-wallet"));
                 queue.boot(true,true);
             }
@@ -781,7 +788,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 rejectStale(body,"confirm-reopened-001");
                 body=manualConfirmation("preview-reopened-001");
             }
-            if (resident) queue.park();
+            if (resident) queue.fenceHandoff();
             var signed=request("/confirmations",CONFIRM,body,OWNER,PAYER,200);
             assertEquals(signed,request("/confirmations",CONFIRM,body,OWNER,PAYER,200));
             assertEquals(2,db.queryForObject("select count(*) from agent_task_member where member_status='accepted'",Integer.class));
@@ -860,6 +867,18 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         } else if (resident) {
             queue.stop();
             poll();
+            assertEquals(2,phase("STAGED"));
+            // Do not adjust lease rows or system clocks. Both seals predate both deadlines.
+            var deadlines=db.queryForList("""
+                    SELECT GREATEST(CAST(JSON_EXTRACT(binding_json,'$.workUntil') AS UNSIGNED),
+                                    CAST(JSON_EXTRACT(binding_json,'$.nativeUntil') AS UNSIGNED))
+                    FROM agent_team_attempt WHERE phase='STAGED'
+                    """,Long.class);
+            assertEquals(2,deadlines.size());
+            long until=Collections.max(deadlines),remaining=until-System.currentTimeMillis();
+            assertTrue(remaining>0 && remaining<=65000);
+            Thread.sleep(remaining+100);
+            assertTrue(System.currentTimeMillis()>until);
             assertEquals(2,phase("STAGED"));
             queue.boot(true,false);
             ResidentQueue.await("staged results adopted despite dispatch stop",()->phase("ADOPTED")==2);
@@ -1099,7 +1118,30 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     @Test void lostConsumeReceiptDoesNotReplayOrClearUnknownCostsOnCancel() throws Exception {
         dropConsumeAck=true; cancelOnly=true; exercise();
     }
+    @Test void lateSyntheticReceiptDoesNotChargeCancelledBuyerOrReopenExecution() throws Exception {
+        dropConsumeAck=true; cancelOnly=true; exercise();
+        var executions=db.queryForList("SELECT execution_id FROM economy_team_usage ORDER BY execution_id",String.class);
+        assertEquals(2,executions.size());
+        // Synthetic internal final bill for one ambiguous consume. No runtime/API can attest it.
+        String execution=executions.getFirst(),call="synthetic-meter-call-1",proof=sha(call+":"+execution+":1100");
+        var result=access.root(S,root->meter.reconcile(S.billing(),execution,call,proof,1100));
+        assertEquals(TeamMeterReconciliation.Result.APPLIED,result);
+        var repeated=access.root(S,root->meter.reconcile(S.billing(),execution,call,proof,1100));
+        assertEquals(TeamMeterReconciliation.Result.REPLAYED,repeated);
+        assertThrows(cn.jia.economy.task.TaskBillingException.class,()->access.root(S,
+                root->meter.reconcile(S.billing(),executions.getLast(),call,proof,1100)));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_team_meter_receipt",Integer.class));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_team_usage WHERE state='STARTED' AND actual_micros IS NULL",Integer.class));
+        assertEquals(1000L,db.queryForObject("SELECT SUM(pending_micros) FROM economy_team_day",Long.class));
+        assertEquals(1100L,db.queryForObject("SELECT SUM(spent_micros) FROM economy_team_day",Long.class));
+        assertEquals(1,db.queryForObject("SELECT tripped FROM economy_team_control",Integer.class));
+        assertEquals("RELEASED",request("","",null,OWNER,PAYER,200).get("holdState"));
+        assertEquals(2000,balance("test-wallet"));
+        assertEquals(2,phase("CANCELLED"));
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_team_attempt",Integer.class));
+    }
     @Test void residentRecoveryAndSettlement()throws Exception{resident=true;exercise();}
+    @Test void residentShortMandateAfterRestart()throws Exception{shortMandate=true;resident=true;trio=true;cancelOnly=true;exercise();}
     @Test void residentMandateAfterLeadReconnect()throws Exception{resident=true;trio=true;cancelOnly=true;exercise();}
     @Test void delegatedReplacement()throws Exception{trio=true;exercise();}
     @Test void delegatedCancellation()throws Exception{trio=true;cancelOnly=true;exercise();}
