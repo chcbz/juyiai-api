@@ -13,10 +13,13 @@ import cn.jia.chat.service.impl.LongTermMemoryServiceImpl;
 import cn.jia.core.lock.IDistributedLock;
 import cn.jia.core.lock.ILock;
 import cn.jia.test.BaseMockTest;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
+import org.springframework.beans.factory.NoSuchBeanDefinitionException;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -38,21 +41,31 @@ class LongTermMemoryTaskThreadIsolationTest extends BaseMockTest {
     @Mock AgentTaskThreadMemoryGuard memoryGuard;
     @Mock IDistributedLock locks;
     @Mock PlatformTransactionManager transactions;
+    final AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
     LongTermMemoryServiceImpl service;
 
     @BeforeEach void setup() {
-        service = new LongTermMemoryServiceImpl();
-        ReflectionTestUtils.setField(service, "processScope", new cn.jia.core.security.FixedTenantAdmissionPolicy("tenant-a", null));
-        ReflectionTestUtils.setField(service, "zone", "Asia/Shanghai");
-        ReflectionTestUtils.setField(service, "chatMessageDao", messageDao);
-        ReflectionTestUtils.setField(service, "chatConversationDao", parentDao);
-        ReflectionTestUtils.setField(service, "chatConversationService", conversationService);
-        ReflectionTestUtils.setField(service, "summaryGenerator", summaryGenerator);
-        ReflectionTestUtils.setField(service, "memoryRepository", memoryRepository);
-        ReflectionTestUtils.setField(service, "taskThreadMemoryGuard", memoryGuard);
-        ReflectionTestUtils.setField(service, "distributedLock", locks);
-        ReflectionTestUtils.setField(service, "transactionManager", transactions);
+        var beans = context.getBeanFactory();
+        beans.registerSingleton("processScope", new cn.jia.core.security.FixedTenantAdmissionPolicy("tenant-a", null));
+        beans.registerSingleton("chatMessageDao", messageDao);
+        beans.registerSingleton("chatConversationDao", parentDao);
+        beans.registerSingleton("chatConversationService", conversationService);
+        beans.registerSingleton("summaryGenerator", summaryGenerator);
+        beans.registerSingleton("taskThreadMemoryGuard", memoryGuard);
+        beans.registerSingleton("distributedLock", locks);
+        beans.registerSingleton("transactionManager", transactions);
+        context.register(LongTermMemoryServiceImpl.class);
+        context.refresh();
+        service = context.getBean(LongTermMemoryServiceImpl.class);
         ReflectionTestUtils.setField(service, "batchSize", 10);
+    }
+
+    @AfterEach void closeContext() {
+        context.close();
+    }
+
+    void registerRepository() {
+        context.getBeanFactory().registerSingleton("memoryRepository", memoryRepository);
     }
 
     ChatConversationEntity parent() {
@@ -76,12 +89,58 @@ class LongTermMemoryTaskThreadIsolationTest extends BaseMockTest {
     }
 
     TransactionStatus commitReady() {
+        registerRepository();
         when(summaryGenerator.summarizeConversation(anyList())).thenReturn("summary");
         when(memoryRepository.generateEmbedding("summary")).thenReturn(new float[]{1, 0, 0});
         TransactionStatus status = mock(TransactionStatus.class);
         when(transactions.getTransaction(any(TransactionDefinition.class))).thenReturn(status);
         when(parentDao.lockScopedById("tenant-a", "owner-a", "client-a", "88")).thenReturn(parent());
         return status;
+    }
+
+    @Test void emptyScanAndAllEmptySummariesRunWithoutRepository() {
+        when(messageDao.findPendingConversationIds("PENDING", 10, 0)).thenReturn(List.of());
+        when(messageDao.findActiveMemoryOwners(anyLong())).thenReturn(List.of());
+        service.syncPendingConversations();
+        service.generateDailySummary();
+        service.generateWeeklySummary();
+        service.generateMonthlySummary();
+        verify(messageDao).findPendingConversationIds("PENDING", 10, 0);
+        verify(messageDao, times(3)).findActiveMemoryOwners(anyLong());
+        verifyNoInteractions(summaryGenerator, transactions);
+    }
+
+    @Test void pendingScanWithoutRepositoryFailsBeforeSummaryOrStatusUpdate() {
+        when(messageDao.findPendingConversationIds("PENDING", 10, 0)).thenReturn(List.of("88"));
+        when(messageDao.findPendingConversationIds("PENDING", 10, 88)).thenReturn(List.of());
+        when(parentDao.selectById(88L)).thenReturn(parent());
+        source(List.of(message(1, "USER")));
+        assertThrows(IllegalStateException.class, service::syncPendingConversations);
+        verify(conversationService).findOwnedMessages("tenant-a", "owner-a", "client-a", "88");
+        verifyNoInteractions(summaryGenerator, transactions);
+        verify(messageDao, never()).markMemorySnapshotSynced(any(), any(), any(), any(), anyList());
+        verify(messageDao, never()).updateSyncStatusByConversationId(any(), any());
+        verify(locks).unLock("conversation-lock");
+    }
+
+    @Test void activeOwnersRequireRepositoryForEveryPeriod() {
+        when(messageDao.findActiveMemoryOwners(anyLong())).thenReturn(
+                List.of(new cn.jia.chat.memory.MemoryOwner("client-a", "owner-a")));
+        assertInstanceOf(NoSuchBeanDefinitionException.class, assertThrows(IllegalStateException.class, service::generateDailySummary).getCause());
+        assertInstanceOf(NoSuchBeanDefinitionException.class, assertThrows(IllegalStateException.class, service::generateWeeklySummary).getCause());
+        assertInstanceOf(NoSuchBeanDefinitionException.class, assertThrows(IllegalStateException.class, service::generateMonthlySummary).getCause());
+        verifyNoInteractions(summaryGenerator);
+    }
+
+    @Test void scanDaoFailureIsNotAnEmptyQueue() {
+        var failure = new IllegalStateException("database unavailable");
+        when(messageDao.findPendingConversationIds("PENDING", 10, 0)).thenThrow(failure);
+        assertSame(failure, assertThrows(IllegalStateException.class, service::syncPendingConversations));
+    }
+
+    @Test void missingRepositoryPreventsAnyLocalCleanup() {
+        assertThrows(NoSuchBeanDefinitionException.class, service::cleanupExpiredMemories);
+        verifyNoInteractions(messageDao);
     }
 
     @Test void taskThreadIsExcludedWithoutReadingContent() {
@@ -152,6 +211,7 @@ class LongTermMemoryTaskThreadIsolationTest extends BaseMockTest {
     }
 
     @Test void embeddingFailureLeavesPendingAndReleasesLock() {
+        registerRepository();
         source(List.of(message(1, "USER")));
         when(summaryGenerator.summarizeConversation(anyList())).thenReturn("summary");
         when(memoryRepository.generateEmbedding("summary")).thenThrow(new IllegalStateException("provider unavailable"));
@@ -199,6 +259,7 @@ class LongTermMemoryTaskThreadIsolationTest extends BaseMockTest {
         verify(sync).syncPendingConversations();
     }
     @Test void periodicSummariesKeepClientPairsAndDistinctDocumentIds() {
+        registerRepository();
         var owners = List.of(new cn.jia.chat.memory.MemoryOwner("client-a", "owner-a"),
                 new cn.jia.chat.memory.MemoryOwner("client-b", "owner-a"));
         when(messageDao.findActiveMemoryOwners(anyLong())).thenReturn(owners);

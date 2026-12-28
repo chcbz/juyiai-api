@@ -13,11 +13,13 @@ import java.util.UUID;
 import cn.jia.chat.entity.ChatMessageEntity;
 import cn.jia.chat.entity.AgentTaskThreadConstants;
 import cn.jia.chat.memory.MemoryDocument;
+import cn.jia.chat.memory.MemoryRepository;
 import cn.jia.chat.service.ChatConversationService;
 import cn.jia.chat.service.LongTermMemoryService;
 import cn.jia.chat.service.SummaryGenerator;
 import cn.jia.core.util.DateUtil;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Lazy;
@@ -72,7 +74,7 @@ public class LongTermMemoryServiceImpl implements LongTermMemoryService {
     private AgentTaskThreadMemoryGuard taskThreadMemoryGuard;
 
     @Autowired
-    private cn.jia.chat.memory.MemoryRepository memoryRepository;
+    private ObjectProvider<MemoryRepository> memoryRepositoryProvider;
 
     @Value("${chat.memory.batch-size:100}")
     private int batchSize;
@@ -149,6 +151,8 @@ public class LongTermMemoryServiceImpl implements LongTermMemoryService {
         if (pendingIds.isEmpty()) {
             return;
         }
+        // Resolve before spending a model call on a snapshot we cannot persist.
+        MemoryRepository memoryRepository = memoryRepositoryProvider.getObject();
         MemoryDocument document = new MemoryDocument();
         // One account/client/conversation snapshot overwrites itself on retry after an ES/DB partial failure.
         String snapshotKey = tenant + "\0" + owner + "\0" + client + "\0" + conversationId + "\0"
@@ -229,6 +233,7 @@ public class LongTermMemoryServiceImpl implements LongTermMemoryService {
             for (var owner : activeOwners) {
                 String jiacn = owner.jiacn();
                 String client = owner.clientId();
+                MemoryRepository memoryRepository = memoryRepositoryProvider.getObject();
                 try {
                     // 获取该用户近窗口期的会话摘要
                     List<String> conversationSummaries = memoryRepository.findConversationSummariesByJiacn(client, jiacn, sinceTime);
@@ -287,6 +292,7 @@ public class LongTermMemoryServiceImpl implements LongTermMemoryService {
             for (var owner : activeOwners) {
                 String jiacn = owner.jiacn();
                 String client = owner.clientId();
+                MemoryRepository memoryRepository = memoryRepositoryProvider.getObject();
                 try {
                     // 获取该用户近窗口期的日汇总
                     List<String> dailySummaries = memoryRepository.findDailySummariesByJiacn(client, jiacn, sinceTime);
@@ -344,6 +350,7 @@ public class LongTermMemoryServiceImpl implements LongTermMemoryService {
             for (var owner : activeOwners) {
                 String jiacn = owner.jiacn();
                 String client = owner.clientId();
+                MemoryRepository memoryRepository = memoryRepositoryProvider.getObject();
                 try {
                     // 获取该用户近窗口期的周汇总
                     List<String> weeklySummaries = memoryRepository.findWeeklySummariesByJiacn(client, jiacn, sinceTime);
@@ -387,6 +394,8 @@ public class LongTermMemoryServiceImpl implements LongTermMemoryService {
     public void cleanupExpiredMemories() {
         log.info("Starting cleanup expired memories...");
 
+        // Vector cleanup is mandatory even when there are no expired local messages.
+        MemoryRepository memoryRepository = memoryRepositoryProvider.getObject();
         try {
             long retentionMillis = retentionDays * 24 * 60 * 60 * 1000L;
             long beforeTime = DateUtil.nowTime() - retentionMillis;
