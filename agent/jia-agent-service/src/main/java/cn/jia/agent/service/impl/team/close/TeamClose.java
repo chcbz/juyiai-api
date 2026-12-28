@@ -119,6 +119,16 @@ public class TeamClose implements DispatchPorts.Close, TeamExchange.Projection, 
             owner(c,payer); return deliveries.context(c,root,authority.delivery(s,c.run().generation()));
         });
     }
+    @Override public Map<String,Object> results(TeamScope s,String payer,String deliveryId) {
+        return authority.locked(s,(root,c)->{
+            owner(c,payer);
+            var r=c.run();
+            boolean accepted="completed".equals(root.getRewardStatus()) && "CAPTURED".equals(r.holdState());
+            if (!accepted && !("reviewing".equals(root.getRewardStatus()) && "HELD".equals(r.holdState()))) throw missing();
+            var pointer=authority.delivery(s,r.generation()).filter(d->d.deliveryId().equals(deliveryId)).orElseThrow(TeamFailure::missing);
+            return deliveries.results(c,pointer,accepted);
+        });
+    }
     private static void key(String key) { require(key!=null && key.matches("[!-~]{16,100}")); }
     private static Receipt original(TeamStore.Operation op,TeamScope s) {
         if (op==null) throw missing();

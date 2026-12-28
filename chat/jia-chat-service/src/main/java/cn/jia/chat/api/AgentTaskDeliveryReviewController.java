@@ -130,6 +130,14 @@ public final class AgentTaskDeliveryReviewController {
         }
         return response(HttpStatus.OK, JsonResult.success(reads.read(s, taskId)));
     }
+    @GetMapping(value="/team/deliveries/{deliveryId}/results",produces=MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<?> results(@PathVariable String taskId,@PathVariable String deliveryId,
+            HttpServletRequest request,Authentication authentication) {
+        noQuery(request);
+        var team=team(scope(authentication),taskId,request,authentication);
+        if (team==null || !TeamPlan.id(deliveryId)) throw TeamFailure.missing();
+        return response(HttpStatus.OK,JsonResult.success(team.review().results(team.scope(),team.payer(),deliveryId)));
+    }
     @GetMapping(value = "/delivery-review-history", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<JsonResult<ChatTaskDeliveryReviewReadService.HistoryPage>> history(@PathVariable String taskId,
             HttpServletRequest request, Authentication authentication) {

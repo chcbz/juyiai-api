@@ -623,6 +623,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         String path="@/agent/tasks/task/delivery-review-";
         var view=request(path+"context","",null,OWNER,PAYER,200);assertEquals("REVIEWING",view.get("taskState"));assertNotNull(view.get("currentDelivery"));
         request(path+"context","",null,OWNER,"other",404);
+        var originalDelivery=(Map<String,Object>)view.get("currentDelivery");
+        var originalPath=resultsPath(originalDelivery);
+        request(originalPath,"",null,OWNER,"other",404);
+        request(originalPath,"",null,"owner-b",PAYER,404);
+        request(originalPath.replace("/results","X/results"),"",null,OWNER,PAYER,404);
+        assertResults(originalDelivery);
         if(revise) {
             String thread=db.queryForObject("SELECT conversation_id FROM chat_bounty_binding",String.class);
             var before=request("","",null,OWNER,PAYER,200);var prev=(Map<String,Object>)view.get("currentDelivery");
@@ -630,6 +636,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             var change=Map.<String,Object>of("taskId",TASK,"planId",before.get("planId"),"generation",before.get("generation"),"controlVersion",before.get("controlVersion"),"action","TEAM_REVISION_V1","targetNodeIds",List.of(wording?"merge":"shots"),"instruction",wording?"调整统一措辞":"请把分镜改为户外场景。","deliveryRef",ref);
             String endpoint="@/chat/conversations/"+thread+"/team-revisions", k="edit-story-request-01";
             var receipt=request(endpoint,k,change,OWNER,PAYER,200);assertEquals(receipt,request(endpoint+"/request",k,null,OWNER,PAYER,200));
+            request(originalPath,"",null,OWNER,PAYER,404);
             if(!wording){tick();assertEquals(1,phase("CLAIMED"));poll();tick();assertEquals(3,phase("ADOPTED"));}
             Thread.sleep(2150);tick();assertEquals(1,phase("CLAIMED"));poll();tick();assertEquals(2,phase("SUBMITTED"));
             view=request(path+"context","",null,OWNER,PAYER,200);var revised=(Map<String,Object>)view.get("currentDelivery");
@@ -648,6 +655,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             checkResults(delivery);
             assertTrue(((List<?>)request("","",null,OWNER,PAYER,200).get("allowedActions")).contains("REVISE"));
         }
+        var readable=assertResults(delivery);
+        assertEquals(trio?1800:1840,balance("test-wallet"));
         data.put("schemaVersion",2);data.put("decision","ACCEPT");data.put("sourceSelectors",List.of());
         for(String key:List.of("conversationId","conversationGeneration","instruction"))data.put(key,null);
         for(String key:List.of("planId","allocationRevision","allocationDigest"))data.put(key,view.get(key));
@@ -656,6 +665,13 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         String key="accept-team-action-01";var done=request(path+"operations",key,data,OWNER,PAYER,200);
         assertEquals(done,request(path+"operations",key,data,OWNER,PAYER,200));
         assertEquals(done,request(path+"operations/request",key,null,OWNER,PAYER,200));assertEquals(done,request(path+"operations/"+done.get("operationId"),"",null,OWNER,PAYER,200));
+        assertTrue(readable.equals(assertResults(delivery)),"accepted bytes must be unchanged");
+        if (wording) {
+            var pin=((List<Map<String,Object>>)readable.get("items")).getFirst();
+            assertEquals(1,db.update("UPDATE agent_task_artifact SET content=? WHERE artifact_id=? AND artifact_version=1",
+                    "tampered",pin.get("artifactId")));
+            request(resultsPath(delivery),"",null,OWNER,PAYER,409);
+        }
         assertEquals("CAPTURED",request("","",null,OWNER,PAYER,200).get("holdState"));
         assertEquals(trio?1800:1840,balance("test-wallet"));
         assertEquals(trio?0:57,balance("earn-"+a));assertEquals(96,balance("earn-"+b));
@@ -697,6 +713,26 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertFalse(after.containsKey("question"));assertFalse(((List<?>)after.get("allowedActions")).contains("ANSWER"));
         assertEquals("HELD",after.get("holdState"));
         System.out.println("NOTICE_ANSWER_PASS location=A厅/B厅 selected=A厅 replay=one_user_message");
+    }
+    private String resultsPath(Map<String,Object> delivery) {
+        return "@/agent/tasks/task/team/deliveries/"+delivery.get("deliveryId")+"/results";
+    }
+    private Map<String,Object> assertResults(Map<String,Object> delivery) throws Exception {
+        var data=request(resultsPath(delivery),"",null,OWNER,PAYER,200);
+        assertEquals(Set.of("schema","taskId","deliveryId","items"),data.keySet());
+        assertEquals("team-2",data.get("schema")); assertEquals(TASK,data.get("taskId"));
+        assertEquals(delivery.get("deliveryId"),data.get("deliveryId"));
+        var expected=new HashMap<Object,Map<String,Object>>();
+        for (var row:(List<Map<String,Object>>)delivery.get("items"))
+            if ("RESULT".equals(row.get("displayRole"))) expected.put(row.get("artifactId"),row);
+        assertEquals(trio?3:2,expected.size());
+        for (var row:(List<Map<String,Object>>)data.get("items")) {
+            assertEquals(Set.of("artifactId","artifactVersion","contentHash","purpose","text"),row.keySet());
+            var pin=expected.remove(row.get("artifactId")); assertNotNull(pin);
+            for(String field:List.of("artifactVersion","contentHash","purpose")) assertEquals(pin.get(field),row.get(field));
+            assertEquals(pin.get("contentHash"),sha((String)row.get("text")));
+        }
+        assertTrue(expected.isEmpty()); return data;
     }
     private void checkResults(Map<String,Object> delivery) {
         var expected=Map.of("notice","活动通知："+time+"，A厅，纸质书，报名码。",

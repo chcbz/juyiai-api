@@ -106,10 +106,25 @@ final class CloseDelivery {
         return p.artifact().equals(i.getArtifactId()) && i.getArtifactVersion()==1 && p.hash().equals(i.getContentHash()) && p.port().equals(i.getPurpose());
     }
     Batch current(Current c,Delivery pointer) {
+        return verified(c,pointer,false,(pin,bytes)->{});
+    }
+    Map<String,Object> results(Current c,Delivery pointer,boolean accepted) {
+        var items=new ArrayList<Map<String,String>>();
+        verified(c,pointer,accepted,(pin,content)->{
+            if ("manifest".equals(pin.port())) return;
+            check(content.length<=32768);
+            items.add(Map.of("artifactId",pin.artifact(),"artifactVersion","1","contentHash",pin.hash(),
+                    "purpose",pin.port(),"text",text(content)));
+        });
+        return Map.of("schema","team-2","taskId",c.scope().taskId(),"deliveryId",pointer.deliveryId(),"items",items);
+    }
+    // Acceptance advances the review row, not the immutable submitted bytes or signed pointer.
+    private Batch verified(Current c,Delivery pointer,boolean accepted,java.util.function.BiConsumer<Pin,byte[]> collect) {
         var r=c.run(); var s=c.scope(); var plan=c.frozen().plan();
         var d=deliveries.findLatestTaskForUpdate(s.tenantId(),s.clientId(),s.taskId());
         var b=rows.get(s,r.generation(),"FINAL_PROOF",pointer.deliveryId(),Batch.class);
-        check(d!=null && b!=null && "submitted".equals(d.getState()) && d.getVersion()==1 && "1".equals(pointer.deliveryVersion())
+        check(d!=null && b!=null && (accepted?"accepted":"submitted").equals(d.getState())
+                && d.getVersion()==(accepted?2:1) && "1".equals(pointer.deliveryVersion())
                 && pointer.equals(b.delivery()) && pointer.deliveryId().equals(d.getDeliveryId()) && digest(b).equals(d.getSubmissionDigest())
                 && b.work().equals(c.ref(sink(plan).nodeId()).workItemId()) && b.work().equals(d.getWorkItemId()) && b.run().equals(d.getRunId())
                 && plan.lead().agentId().equals(d.getProducerAgentId()) && b.plan().equals(r.planId()) && b.generation()==r.generation()
@@ -120,9 +135,9 @@ final class CloseDelivery {
         check(items.size()==b.pins().size());
         for (int i=0;i<items.size();i++) {
             var p=b.pins().get(i); check(matches(items.get(i),p) && items.get(i).getItemOrder()==i);
-            bytes(s,b.work(),d.getProducerAgentId(),p);
+            collect.accept(p,bytes(s,b.work(),d.getProducerAgentId(),p));
         }
-        var w=rows.item(c,sink(plan).nodeId(),"submitted");
+        var w=rows.item(c,sink(plan).nodeId(),accepted?"completed":"submitted");
         check(d.getManifestArtifactId().equals(w.getResultArtifactId()) && Objects.equals(d.getSubmittedAt(),w.getSubmittedAt()));
         check(chat().complete(c,pointer,b.results()));
         return b;

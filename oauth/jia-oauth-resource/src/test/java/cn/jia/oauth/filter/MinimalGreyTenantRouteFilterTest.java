@@ -36,6 +36,11 @@ class MinimalGreyTenantRouteFilterTest {
         assertEquals(403,denied.getStatus());
         assertFalse(through(closed,"GET",path,"team-2"));
         assertTrue(through(open,"GET",path,"team-2"));
+        String resultPath=detail+"/team/deliveries/td_1/results";
+        assertTrue(through(open,"GET",resultPath,"team-2"));
+        assertFalse(through(open,"GET",resultPath,null));
+        assertFalse(through(open,"POST",resultPath,"team-2"));
+        assertFalse(through(open,"GET",resultPath+"/draft","team-2"));
         assertTrue(through(open,"POST","/agent/tasks/demo/team/confirmations","team-2"));
         assertFalse(through(open,"GET",path,"team-node-1"));
         assertFalse(through(open,"GET",path.replace("demo","stranger"),"team-2"));

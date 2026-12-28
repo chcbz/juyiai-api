@@ -109,6 +109,7 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
         http.setAttribute("cyf.team.grey.allowedTasks",teamCanaries);
         String op=m.group(2);
         if (get) return Set.of("team","team/options","team/operations/request","delivery-review-context").contains(op)
+                || op.matches("team/deliveries/"+EXECUTION_ID+"/results")
                 || op.matches("(?:team/mandates|delivery-review-operations)/"+EXECUTION_ID);
         return post && (Set.of("cancel","delivery-review-operations","team/previews","team/confirmations","team/answers",
                 "team/controls","team/mandates","team/mandate-previews","team/replacement-previews","team/replacement-confirmations").contains(op)
