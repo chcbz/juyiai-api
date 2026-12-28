@@ -3,6 +3,7 @@ package cn.jia.agent.service.impl.team.nativeexec;
 import cn.jia.agent.dao.*;
 import cn.jia.agent.dao.impl.team.TeamStore;
 import cn.jia.agent.entity.*;
+import cn.jia.agent.security.AgentRuntimeAuthentication;
 import cn.jia.agent.security.AgentRuntimeAuthenticationService;
 import cn.jia.agent.security.AgentRuntimeAuthenticationService.Proof;
 import cn.jia.agent.service.*;
@@ -20,6 +21,7 @@ import org.springframework.core.env.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
 import static cn.jia.agent.service.impl.team.core.TeamJson.*;
 import static cn.jia.agent.service.impl.team.core.TeamPlans.id;
@@ -31,6 +33,12 @@ import static cn.jia.agent.service.impl.team.nativeexec.NativeWire.*;
 @Profile("!prod & !production")
 @ConditionalOnProperty(name="cyf.team.native-isolated-enabled",havingValue="true")
 public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gateway, TeamCandidates.Route {
+    // Local discovery hints only. Never retain a Proof or its token verifier.
+    private record Session(AgentRuntimeAuthentication.Scope subject,String boot) {}
+    private record Declaration(Set<String> templates,long observedNanos) {}
+    private static final int MAX_DECLARATIONS=4096;
+    private static final long DECLARATION_TTL=TimeUnit.MINUTES.toNanos(5);
+    private final LinkedHashMap<Session,Declaration> declarations=new LinkedHashMap<>();
     private final NativeAttempts rows;
     private final TeamAuthority authority;
     private final TeamStore teams;
@@ -70,8 +78,38 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
     }
     private static Target target(Current c,String node) { return c.frozen().target(c.frozen().plan().node(node).slot()); }
     private static boolean last(Current c,String node) { return "FINAL".equals(c.frozen().plan().node(node).kind()); }
+    private Set<String> declare(Proof proof,String header) {
+        Set<String> templates=switch (header) {
+            case "notice:1" -> Set.of("notice:1");
+            case "notice:1 campaign:1 campaign-trio:1" -> Set.of("notice:1","campaign:1","campaign-trio:1");
+            case null, default -> Set.of();
+        };
+        var session=new Session(proof.scope(),boot(proof));
+        synchronized (declarations) {
+            if (templates.isEmpty()) declarations.remove(session);
+            else {
+                declarations.putLast(session,new Declaration(templates,System.nanoTime()));
+                if (declarations.size()>MAX_DECLARATIONS) declarations.pollFirstEntry();
+            }
+        }
+        return templates;
+    }
+    private boolean declared(Proof proof,String template) {
+        var session=new Session(proof.scope(),boot(proof));
+        synchronized (declarations) {
+            var d=declarations.get(session);
+            return d!=null && System.nanoTime()-d.observedNanos()<DECLARATION_TTL && d.templates().contains(template);
+        }
+    }
     @Override public boolean available(TeamScope scope,String template,Target target) {
-        return online(scope,template,target)!=null;
+        var e=target.executor();
+        if (env.matchesProfiles("grey") && !scope.ownerJiacn().equals(e.ownerJiacn())
+                && !Arrays.asList(env.getProperty("cyf.team.grey-policy-agent-ids", "").split(",",-1)).contains(e.agentId())) return false;
+        return accepting(scope,template,target);
+    }
+    private boolean accepting(TeamScope scope,String template,Target target) {
+        var proof=online(scope,template,target);
+        return proof!=null && declared(proof,template);
     }
     private Proof online(Current c,Target t) {
         return online(c.scope(),c.frozen().plan().template(),t);
@@ -94,7 +132,8 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
         return p;
     }
     @Override public boolean eligible(Current c,String node) {
-        return online(c,target(c,node))!=null && usage.getIfUnique().available(c.scope().billing(),last(c,node),reserve());
+        return accepting(c.scope(),c.frozen().plan().template(),target(c,node))
+                && usage.getIfUnique().available(c.scope().billing(),last(c,node),reserve());
     }
     private View view(Current c,String nodeId) {
         var s=c.scope(); var plan=c.frozen().plan(); var node=plan.node(nodeId);
@@ -167,12 +206,16 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
         var s=proof.scope(); require(safe(execution) && safe(run));
         return rows.locate(s.tenantId(),s.clientId(),s.agentId(),s.ownerJiacn(),execution,run);
     }
-    public List<Map<String,String>> commands(Proof proof) {
+    public List<Map<String,String>> commands(Proof proof,String header) {
+        var templates=declare(proof,header);
+        if (templates.isEmpty()) return List.of();
         var s=proof.scope(); var out=new ArrayList<Map<String,String>>();
         for (var h:rows.inbox(s.tenantId(),s.clientId(),s.agentId(),s.ownerJiacn())) {
             try {
                 out.add(access(proof,h,false,(root,c,row,v)->{
-                    check(row.phase().equals("CLAIMED")); var g=row.binding().child;
+                    var template=c.frozen().plan().template();
+                    check(row.phase().equals("CLAIMED") && templates.contains(template) && declared(proof,template));
+                    var g=row.binding().child;
                     return Map.of("schema",PROTOCOL,"executionId",row.execution(),"runId",row.run(),"actorAgentId",s.agentId(),
                             "commandId",g.commandId(),"messageId",g.messageId());
                 }));
@@ -241,6 +284,9 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
         }
         return access(proof,h,false,(root,c,row,v)->{
             var b=row.binding(); var j=row.journal(); var s=row.scope();
+            // A previously delivered command cannot start work on an undeclared boot.
+            if (b.started==0 && Set.of("lease","admission","consume").contains(action))
+                check(declared(proof,c.frozen().plan().template()));
             switch (action) {
                 case "lease","renew": return lease(proof,root,c,row,action.equals("lease"),data);
                 case "context","inputs":

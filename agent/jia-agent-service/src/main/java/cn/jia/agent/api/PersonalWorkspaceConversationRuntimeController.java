@@ -87,7 +87,10 @@ public final class PersonalWorkspaceConversationRuntimeController {
     @GetMapping(headers=TEAM,value="/commands",produces=MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<cn.jia.core.entity.JsonResult<ConversationQueue>> teamCommands(HttpServletRequest request,Authentication auth) {
         var proof=teamProof(request,auth,false);
-        return cn.jia.core.config.ApiJsonResponses.success(ok(new ConversationQueue(team.commands(proof))));
+        if (!"GET".equals(request.getMethod())) throw TeamFailure.missing();
+        var values=Collections.list(request.getHeaders("Team-Templates"));
+        String templates=values.size()==1?values.getFirst():null;
+        return cn.jia.core.config.ApiJsonResponses.success(ok(new ConversationQueue(team.commands(proof,templates))));
     }
     @PostMapping(headers=TEAM,value={RUN+"/lease",RUN+"/lease/renew",RUN+"/inputs",RUN+"/failure",
             RUN+"/team/context",RUN+"/team/admission",RUN+"/team/consume",RUN+"/team/receipt",RUN+"/result-commits/{manifestId}"},
