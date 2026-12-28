@@ -60,6 +60,12 @@ CREATE TABLE IF NOT EXISTS economy_team_usage (
  PRIMARY KEY(tenant_id,client_id,execution_id),
  KEY idx_team_task_usage(tenant_id,client_id,owner_jiacn,task_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+-- Insert once with the reservation. Absence means zero-cost simulation, including legacy rows.
+CREATE TABLE IF NOT EXISTS economy_team_meter_required (
+ tenant_id VARCHAR(50) NOT NULL, client_id VARCHAR(50) NOT NULL, execution_id VARCHAR(100) NOT NULL,
+ PRIMARY KEY(tenant_id,client_id,execution_id),
+ FOREIGN KEY(tenant_id,client_id,execution_id) REFERENCES economy_team_usage(tenant_id,client_id,execution_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 CREATE TABLE IF NOT EXISTS economy_team_day (
  tenant_id VARCHAR(50) NOT NULL, client_id VARCHAR(50) NOT NULL, utc_day DATE NOT NULL,
  pending_micros DECIMAL(38,0) NOT NULL, spent_micros DECIMAL(38,0) NOT NULL,

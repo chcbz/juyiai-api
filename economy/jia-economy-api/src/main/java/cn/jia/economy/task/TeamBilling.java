@@ -48,9 +48,13 @@ public interface TeamBilling {
     interface Usage {
         /** Advisory read only; reserve must repeat the checks under the budget lock. */
         default boolean available(TaskBillingService.Task task, boolean finalNode, long maxCostMicros) { return false; }
+        /** First reservation freezes the server's metering policy for this execution. */
         void reserve(TaskBillingService.Task task, String executionId, boolean finalNode, long maxCostMicros);
         /** Only the first successful consumer can cross the gateway. */
         boolean consume(TaskBillingService.Task task, String executionId);
+        /** Result staged in the caller's transaction. Only a zero-cost simulation settles here. */
+        void staged(TaskBillingService.Task task, String executionId);
+        /** Zero only: void an unconsumed reservation or settle a legacy zero-cost simulation. */
         void reconcile(TaskBillingService.Task task, String executionId, long actualCostMicros, boolean provenNotStarted);
     }
 }

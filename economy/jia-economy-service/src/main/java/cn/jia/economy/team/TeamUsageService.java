@@ -31,24 +31,36 @@ public class TeamUsageService implements TeamBilling.Usage {
     private final JdbcTemplate db;
     private final EconomyPreviewGate gate;
     private final Clock clock;
+    private final boolean receiptRequired;
 
     @Autowired public TeamUsageService(JdbcTemplate jdbc,EconomyPreviewGate gate) {
-        this(jdbc,gate,Clock.systemUTC());
+        this(jdbc,gate,false);
+    }
+    public TeamUsageService(JdbcTemplate db,EconomyPreviewGate gate,boolean receiptRequired) {
+        this(db,gate,Clock.systemUTC(),receiptRequired);
     }
     TeamUsageService(JdbcTemplate jdbc,EconomyPreviewGate gate,Clock clock) {
+        this(jdbc,gate,clock,false);
+    }
+    TeamUsageService(JdbcTemplate jdbc,EconomyPreviewGate gate,Clock clock,boolean receiptRequired) {
         this.db=jdbc;
         this.gate=gate;
         this.clock=clock;
+        this.receiptRequired=receiptRequired;
     }
 
     private record Day(BigDecimal pending,BigDecimal spent) {}
-    record Use(String owner,String task,long revision,boolean last,LocalDate day,long amount,String state,Long actual) {}
+    record Use(String owner,String task,long revision,boolean last,LocalDate day,long amount,String state,Long actual,
+               boolean receiptRequired) {}
     static Use usage(TeamStore s,String id) {
         TeamPrice.id(id);
-        var rows = s.db.query("SELECT * FROM economy_team_usage WHERE " + SCOPE + " AND execution_id=? FOR UPDATE",
+        var rows = s.db.query("SELECT u.*,m.execution_id AS metered FROM economy_team_usage u"
+                        + " LEFT JOIN economy_team_meter_required m USING (tenant_id,client_id,execution_id)"
+                        + " WHERE " + SCOPE + " AND execution_id=? FOR UPDATE",
                 (r,i)->new Use(r.getString("owner_jiacn"),r.getString("task_id"),r.getLong("allocation_revision"),
                         r.getInt("final_node")==1,r.getObject("utc_day",LocalDate.class),r.getLong("reserved_micros"),
-                        r.getString("state"),r.getObject("actual_micros",Long.class)),s.tenant,s.client,id);
+                        r.getString("state"),r.getObject("actual_micros",Long.class),r.getString("metered")!=null),
+                s.tenant,s.client,id);
         if (rows.isEmpty()) return null;
         var u = rows.getFirst();
         conflict(s.task.ownerJiacn().equals(u.owner()) && s.task.taskId().equals(u.task()));
@@ -102,6 +114,8 @@ public class TeamUsageService implements TeamBilling.Usage {
         s.write("INSERT INTO economy_team_usage(tenant_id,client_id,owner_jiacn,task_id,execution_id,allocation_revision,"
                 + "final_node,utc_day,reserved_micros,state) VALUES(?,?,?,?,?,?,?,?,?,'RESERVED')",s.tenant,s.client,
                 task.ownerJiacn(),task.taskId(),executionId,revision,finalNode ? 1 : 0,day,amount);
+        if (receiptRequired) s.write("INSERT INTO economy_team_meter_required(tenant_id,client_id,execution_id)"
+                + " VALUES(?,?,?)",s.tenant,s.client,executionId);
     }
 
     @Override public boolean consume(Task task,String executionId) {
@@ -117,15 +131,35 @@ public class TeamUsageService implements TeamBilling.Usage {
                 + " AND execution_id=? AND state='RESERVED'",s.tenant,s.client,task.ownerJiacn(),task.taskId(),executionId)==1;
     }
 
+    @Override public void staged(Task task,String executionId) {
+        var s = new TeamStore(db,gate,task);
+        s.control(true);
+        var u = usage(s,executionId);
+        conflict(u!=null);
+        if (!u.receiptRequired()) {
+            reconcileLocked(s,executionId,u,0,false);
+            return;
+        }
+        // Runtime owns the staged result. Pending usage stays STARTED until the meter settles it.
+        if ("STARTED".equals(u.state()) && u.actual()==null) return;
+        conflict("SETTLED".equals(u.state()) && u.actual()!=null && u.actual()>0);
+        s.one("SELECT 1 FROM economy_team_meter_receipt WHERE " + ROOT
+                + " AND execution_id=? AND actual_micros=? FOR SHARE",(r,i)->r.getInt(1),
+                s.tenant,s.client,task.ownerJiacn(),task.taskId(),executionId,u.actual());
+    }
+
     @Override public void reconcile(Task task,String executionId,long actual,boolean provenNotStarted) {
         var s = new TeamStore(db,gate,task);
+        conflict(actual==0);
         s.control(true);
         reconcileLocked(s,executionId,usage(s,executionId),actual,provenNotStarted);
     }
 
     /** Caller holds control and the original usage row. No current charge or dispatch gate here. */
     static void reconcileLocked(TeamStore s,String executionId,Use u,long actual,boolean provenNotStarted) {
-        conflict(u!=null && actual>=0 && (!provenNotStarted || actual==0));
+        conflict(u!=null);
+        if (provenNotStarted || !u.receiptRequired()) conflict(actual==0);
+        else conflict(actual>0);
         String terminal = provenNotStarted ? "VOID" : "SETTLED";
         if (terminal.equals(u.state())) {
             conflict(Objects.equals(u.actual(),actual));
