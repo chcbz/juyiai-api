@@ -66,8 +66,8 @@ public class TeamRecovery implements TeamWakeups {
         }
     }
     private static long nextRecruit(long now,long deadline,RuntimeException rejected) {
-        if (rejected instanceof TeamFailure f && f.runtimePending()) {
-            // Keep the normal 30 s backoff, but leave time to reconnect on short mandates.
+        if (rejected instanceof TeamFailure f && f.readinessPending()) {
+            // Allow dispatch or runtime to recover before a short mandate expires.
             return Math.min(deadline,now+Math.clamp((deadline-now)/2,1000L,30000L));
         }
         if (rejected instanceof TeamFailure f && f.status()!=503

@@ -53,7 +53,12 @@ public class TeamPolicy {
         if (usage.getIfUnique()==null) throw unavailable();
         billing();
         var found=EnumSet.noneOf(TeamPorts.Part.class);
-        for (var p:parts.stream().toList()) if (!found.add(p.part()) || !p.ready(s)) throw unavailable();
+        for (var p:parts.stream().toList()) {
+            var part=p.part();
+            if (!found.add(part)) throw unavailable();
+            // Leadership may change between the scheduler's readiness check and signing.
+            if (!p.ready(s)) throw part==TeamPorts.Part.DISPATCH ? waitingForDispatch() : unavailable();
+        }
         if (!found.equals(EnumSet.allOf(TeamPorts.Part.class))) throw unavailable();
         provider(TeamPorts.Chat.class); provider(TeamPorts.Dispatch.class);
         try {
