@@ -57,12 +57,15 @@ class TeamReplacementMySqlTest extends SkillManagementMySqlFixture {
         when(candidates.pool(eq(s),any(),eq(List.of(pick)),eq(0),anyBoolean())).thenReturn(new TeamCandidates.Pool(Map.of(pick,new TeamCandidates.Ranked(alt,9,0)),false));
         var plan=TeamTemplates.resolve("campaign:1",List.of("shots","social")).compile(Map.of("copy","a","story","b"),
                 List.of(new TeamPlan.Source("brief","file","1","a".repeat(64),10)),2);
-        when(billing.quote(eq(s.billing()),eq("payer"),anyString(),anyString(),anyList(),anyLong())).thenAnswer(call->{
+        org.mockito.stubbing.Answer<TeamBilling.Quote> priceLines=call->{
             List<TeamBilling.Member> line=call.getArgument(4); db.update("INSERT INTO probe VALUES (?)",price);
             return new TeamBilling.Quote("quote",call.getArgument(3),"fee",0,call.getArgument(5),List.of(
                     new TeamBilling.Line(line.getFirst(),"o1",101,0,101),new TeamBilling.Line(line.getLast(),"o2",price,0,price)),
                     101+price,0,line.getLast().agentId().repeat(64));
-        });
+        };
+        when(billing.quote(eq(s.billing()),eq("payer"),anyString(),anyString(),anyList(),anyLong())).thenAnswer(priceLines);
+        when(billing.quoteReplacement(eq(s.billing()),eq("payer"),eq("campaign:1"),anyString(),anyList(),anyLong(),
+                eq(1L),eq("b".repeat(64)))).thenAnswer(priceLines);
         var frozen=plans.quote(s,"payer",facts,rules,plan,"MANUAL",List.of(actor("copy","a",1),actor("story","b",2)),
                 Map.of("enabled",true,"lockedSlots",List.of(),"alternates",List.of(Map.of("slot","story","agentId","c")),
                         "maxChanges",1,"expiresAtMs",Long.toString(Long.MAX_VALUE)),List.of(alt),"","",Long.MAX_VALUE);
@@ -103,6 +106,9 @@ class TeamReplacementMySqlTest extends SkillManagementMySqlFixture {
         assertEquals(2,next.allocationRevision()); assertEquals("reserve",next.reserveTransactionId());
         assertFalse(next.initialized()); assertFalse(next.replacementEnabled());
         assertEquals(1,store.due("0","client",TeamWakeups.Kind.INIT,1,System.currentTimeMillis()).size());
+        verify(billing,times(1)).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        verify(billing,times(2)).quoteReplacement(eq(s.billing()),eq("payer"),eq("campaign:1"),anyString(),anyList(),anyLong(),
+                eq(1L),eq(c.run().allocationDigest()));
         var order=inOrder(graph,grants,billing);
         order.verify(graph).replaceGraph(eq(c),any(),eq(List.of("shots")));
         order.verify(grants).supersedeActiveForTask(anyString(),anyString(),anyString(),anyString(),anyLong());

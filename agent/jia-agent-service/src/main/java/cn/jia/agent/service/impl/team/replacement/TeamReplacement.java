@@ -116,8 +116,8 @@ public class TeamReplacement implements DispatchPorts.Swap {
     private Frozen quote(Checkpoint cp,Proposal proposal,boolean automatic) {
         var f=cp.c().frozen();
         long until=automatic?decimal(f.replacementPolicy(),"expiresAtMs"):Long.MAX_VALUE;
-        return plans.quote(cp.c().scope(),f.payerUserId(),cp.facts(),cp.rules(),proposal.plan(),f.mode(),proposal.team(),
-                proposal.policy().rules(),proposal.policy().remaining(),f.mandateId(),proposal.scopeDigest(),until);
+        return plans.quoteReplacement(cp.c(),cp.facts(),cp.rules(),proposal.plan(),proposal.team(),
+                proposal.policy().rules(),proposal.policy().remaining(),proposal.scopeDigest(),until);
     }
     private void verify(Checkpoint cp,Proposal proposal,Frozen next) {
         var f=cp.c().frozen(); var q=next.quote();
