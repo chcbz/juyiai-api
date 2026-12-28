@@ -12,6 +12,7 @@ import cn.jia.agent.service.AgentTaskEventReplayService;
 import cn.jia.agent.service.AgentTaskEventReplayService.ReplaySignal;
 import cn.jia.agent.service.AgentTaskEventReplayService.TaskScope;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -25,6 +26,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
@@ -176,6 +178,11 @@ public class AgentTaskEventStreamController {
     public ResponseEntity<cn.jia.core.entity.JsonResult<Void>> handleUnavailable(StreamUnavailableException ignored) {
         log.error("Task event stream failed: reason=unavailable");
         return unavailableResponse();
+    }
+
+    @ExceptionHandler(AsyncRequestNotUsableException.class)
+    public void handleUnusableResponse(HttpServletResponse ignored) {
+        // The response argument marks this dispatch handled without writing to the failed SSE stream.
     }
 
     @ExceptionHandler(Exception.class)
