@@ -66,13 +66,17 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
     private Usage usage;
     private TeamMeterReconciliation meter;
 
+    private void applyTeamSchema() {
+        new ResourceDatabasePopulator(new ClassPathResource("db/economy-team-v2.sql"))
+                .execute(Objects.requireNonNull(db.getDataSource()));
+    }
+
     @BeforeEach void setup() throws Exception {
         db=database();
         var source=Objects.requireNonNull(db.getDataSource());
         new EconomySchemaInitializer(db).afterPropertiesSet();
-        var ddl=new ResourceDatabasePopulator(new ClassPathResource("db/economy-team-v2.sql"));
-        ddl.execute(source);
-        ddl.execute(source);
+        applyTeamSchema();
+        applyTeamSchema();
         db.execute("CREATE TABLE test_root(id VARCHAR(100) PRIMARY KEY, closed INT NOT NULL) ENGINE=InnoDB");
         db.update("INSERT INTO test_root VALUES ('task1',0),('task2',0)");
         var config=new Configuration();
@@ -889,6 +893,74 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
         assertThrows(TaskBillingException.class,()->mutate(A,()->usage.staged(A,"used")));
         assertEquals(3,number("SELECT pending_micros FROM economy_team_day"));
         assertEquals(0,number("SELECT spent_micros FROM economy_team_day"));
+    }
+
+    @Test void legacyTrustedReceiptSurvivesUpgradeAndRepeatedInitializationWithoutRebilling() {
+        start(A);
+        var metered=meteredOn("2026-12-27");
+        mutate(A,()->metered.reserve(A,"old",false,3));
+        assertTrue(locked(A,()->metered.consume(A,"old")));
+        String call="\u00a0old call\u2007"; // Valid under Java strip, including the non-breaking spaces.
+        assertEquals(Result.APPLIED,bill(A,"old",call,PLAN,5)); // Actual may exceed the reservation.
+        long journals=number("SELECT COUNT(*) FROM economy_transaction");
+        db.execute("DROP TABLE economy_team_meter_required"); // Pre-mode schema, original receipt retained.
+        db.update("UPDATE economy_team_control SET signing=0,dispatching=0");
+        for (int i=0;i<2;i++) {
+            applyTeamSchema();
+            assertEquals(1,number("SELECT COUNT(*) FROM economy_team_meter_required"));
+            assertEquals(Result.REPLAYED,bill(A,"old",call,PLAN,5));
+            mutate(A,()->usage.staged(A,"old"));
+            assertThrows(TaskBillingException.class,()->bill(A,"old","other",PLAN,5));
+            assertThrows(TaskBillingException.class,()->bill(A,"old",call,NEW,5));
+            assertThrows(TaskBillingException.class,()->bill(A,"old",call,PLAN,4));
+        }
+        assertEquals(1,number("SELECT COUNT(*) FROM economy_team_meter_receipt"));
+        assertEquals(5,number("SELECT spent_micros FROM economy_team_day"));
+        assertEquals(0,number("SELECT pending_micros FROM economy_team_day"));
+        assertEquals(1,number("SELECT tripped FROM economy_team_control"));
+        assertEquals(journals,number("SELECT COUNT(*) FROM economy_transaction"));
+        assertEquals(840,balance("wallet"));
+    }
+
+    @Test void legacyBackfillRequiresExactSettledEvidenceEvenWhenMarkerTableAlreadyExists() {
+        db.update("""
+                INSERT INTO economy_team_usage VALUES
+                ('t','c','buyer','task1','old',1,0,'2026-12-27',3,'SETTLED',2),
+                ('T','c','buyer','task1','old',1,0,'2026-12-27',3,'SETTLED',2),
+                ('t','C','buyer','task1','old',1,0,'2026-12-27',3,'SETTLED',2),
+                ('t','c','buyer','task1','missing',1,0,'2026-12-27',3,'SETTLED',2),
+                ('t','c','buyer','task1','free',1,0,'2026-12-27',3,'SETTLED',0),
+                ('t','c','buyer','task1','pending',1,0,'2026-12-27',3,'STARTED',NULL),
+                ('t','c','buyer','task1','active',1,0,'2026-12-27',3,'RESERVED',NULL)
+                """);
+        db.update("INSERT INTO economy_team_meter_required VALUES ('t','c','active')");
+        db.update("INSERT INTO economy_team_meter_receipt VALUES ('t','c','buyer','task1','old','call',?,2)",PLAN);
+        record InvalidReceipt(String id,String owner,String task,String state,long actual,String call,String digest) {}
+        var rejected=List.of(
+                new InvalidReceipt("owner","Buyer","task1","SETTLED",2,"c1","1".repeat(64)),
+                new InvalidReceipt("task","buyer","task2","SETTLED",2,"c2","2".repeat(64)),
+                new InvalidReceipt("amount","buyer","task1","SETTLED",3,"c3","3".repeat(64)),
+                new InvalidReceipt("unsettled","buyer","task1","STARTED",2,"c4","4".repeat(64)),
+                new InvalidReceipt("zero","buyer","task1","SETTLED",0,"c5","5".repeat(64)),
+                new InvalidReceipt("blank","buyer","task1","SETTLED",2," ","6".repeat(64)),
+                new InvalidReceipt("control","buyer","task1","SETTLED",2,"c\t7","7".repeat(64)),
+                new InvalidReceipt("padded","buyer","task1","SETTLED",2," call","8".repeat(64)),
+                new InvalidReceipt("long","buyer","task1","SETTLED",2,"🚀".repeat(51),"9".repeat(64)),
+                new InvalidReceipt("digest","buyer","task1","SETTLED",2,"c8","A".repeat(64)),
+                new InvalidReceipt("short","buyer","task1","SETTLED",2,"c9","abc"));
+        for (var row : rejected) {
+            db.update("INSERT INTO economy_team_usage VALUES ('t','c','buyer','task1',?,1,0,'2026-12-27',3,?,?)",
+                    row.id(),row.state(),row.actual());
+            db.update("INSERT INTO economy_team_meter_receipt VALUES ('t','c',?,?,?,?,?,2)",
+                    row.owner(),row.task(),row.id(),row.call(),row.digest());
+        }
+        db.update("DELETE FROM economy_team_control"); // The schema can be applied before policy seeding.
+        applyTeamSchema();
+        applyTeamSchema();
+        assertEquals(List.of("active","old"),db.queryForList(
+                "SELECT execution_id FROM economy_team_meter_required ORDER BY execution_id",String.class));
+        assertEquals(0,number("SELECT COUNT(*) FROM economy_team_control"));
+        assertEquals(1+rejected.size(),number("SELECT COUNT(*) FROM economy_team_meter_receipt"));
     }
 
     @Test void legacySyntheticPositiveSettlementCannotBecomeATrustedBill() {
