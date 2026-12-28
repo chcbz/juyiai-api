@@ -879,11 +879,14 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         String id="agt_"+"a".repeat(32);
         var executor=new TaskDeliberationRuntimeLookup.Scope(TENANT,CLIENT,worker,id);
         var old=manualConfirmation(PREVIEW);
-        var environment=(org.springframework.mock.env.MockEnvironment)services.getEnvironment();
-        environment.setProperty("cyf.team.native-promotion","false");
+        var environment=services.getEnvironment();
+        String flag="cyf.team.native-promotion";
+        environment.getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("stop-promotion",Map.of(flag,"false")));
+        assertEquals("false",environment.getProperty(flag));
         assertTrue(ready.ready(executor));
         rejectStale(old,"confirm-disabled-route-001");
-        environment.setProperty("cyf.team.native-promotion","true");
+        environment.getPropertySources().remove("stop-promotion");
+        assertEquals("true",environment.getProperty(flag));
         for(String mismatch:List.of("wrong-host","wrong-protocol")) {
             boolean host=mismatch.equals("wrong-host");
             assertEquals(1,db.update("""
