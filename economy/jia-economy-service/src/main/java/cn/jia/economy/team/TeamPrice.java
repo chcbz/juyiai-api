@@ -16,9 +16,18 @@ record TeamPrice(long total, long fees) {
     }
 
     static void id(String value) {
-        require(value != null && !value.isBlank() && value.equals(value.strip()) && value.length() <= 100
+        require(validId(value));
+    }
+
+    static boolean validId(String value) {
+        return value != null && !value.isBlank() && value.equals(value.strip()) && value.length() <= 100
                 && StandardCharsets.UTF_8.newEncoder().canEncode(value)
-                && value.codePoints().noneMatch(Character::isISOControl));
+                && value.codePoints().noneMatch(Character::isISOControl);
+    }
+
+    static boolean validMember(Member m) {
+        return m!=null && validId(m.ownerJiacn()) && validId(m.slot()) && m.agentId()!=null
+                && m.agentId().matches("agt_[0-9a-f]{32}") && m.bindingId()>0;
     }
 
     static Line line(Member member, String offer, long gross, int bps) {
@@ -35,10 +44,8 @@ record TeamPrice(long total, long fees) {
         var bindings = new HashSet<Long>();
         String previous = "";
         for (var m : members) {
-            id(m.ownerJiacn());
-            id(m.slot());
-            require(m.slot().compareTo(previous) > 0 && m.agentId().matches("agt_[0-9a-f]{32}")
-                    && agents.add(m.agentId()) && m.bindingId() > 0 && bindings.add(m.bindingId()));
+            require(validMember(m) && m.slot().compareTo(previous) > 0
+                    && agents.add(m.agentId()) && bindings.add(m.bindingId()));
             previous = m.slot();
         }
     }

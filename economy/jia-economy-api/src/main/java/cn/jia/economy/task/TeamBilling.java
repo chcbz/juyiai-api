@@ -1,6 +1,7 @@
 package cn.jia.economy.task;
 
 import java.util.List;
+import java.util.Set;
 
 /** Internal team-only boundary. Under the owning task lock and the caller's transaction.
  * Actors, capabilities and price sources are authoritative server facts, never client DTOs.
@@ -16,6 +17,10 @@ public interface TeamBilling {
     enum State { HELD, CAPTURED, RELEASED }
     record Receipt(String reserveTransactionId, long allocationRevision, String allocationDigest,
                    long totalWen, State state, String terminalTransactionId) { }
+    /** Discovery only. A quote and a new signature must independently check supply. */
+    default Set<Member> availableOffers(TaskBillingService.Task task, String template, List<Member> members) {
+        return Set.of();
+    }
     /** Quote by published offer; maximum validity is set by Agent, provider may shorten. */
     Quote quote(TaskBillingService.Task task, String payerUserId, String template, String planDigest,
                 List<Member> members, long expiresAtMs);

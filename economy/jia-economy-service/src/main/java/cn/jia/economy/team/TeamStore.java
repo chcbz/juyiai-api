@@ -1,74 +1,32 @@
 package cn.jia.economy.team;
 
 import cn.jia.economy.config.EconomyPreviewGate;
-import cn.jia.economy.task.TaskBillingException;
 import cn.jia.economy.task.TaskBillingService.Task;
 import cn.jia.economy.task.TeamBilling.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.List;
-import java.util.Objects;
 
-import static cn.jia.economy.task.TaskBillingException.Reason.CHARGE_CONFLICT;
 import static cn.jia.economy.team.TeamPrice.*;
 
-/** Scoped JDBC adapter, instantiated only after the caller locked its task root. Current reads
- * matter even with InnoDB REPEATABLE READ: the caller may already have established a snapshot. */
-final class TeamStore {
-    static final String SCOPE = "tenant_id=? AND client_id=?";
+/** Task facts under the caller's root lock, in addition to the scope-wide supply facts. */
+final class TeamStore extends TeamSupply {
     static final String ROOT = SCOPE + " AND owner_jiacn=? AND task_id=?";
-    final JdbcTemplate db;
     final Task task;
-    final String tenant, client;
 
     TeamStore(JdbcTemplate db, EconomyPreviewGate gate, Task task) {
         this(db,gate,task,false);
     }
 
     TeamStore(JdbcTemplate db, EconomyPreviewGate gate, Task task, boolean readOnly) {
-        if (!TransactionSynchronizationManager.isActualTransactionActive()
-                || !TransactionSynchronizationManager.hasResource(Objects.requireNonNull(db.getDataSource()))
-                || (!readOnly && TransactionSynchronizationManager.isCurrentTransactionReadOnly()))
-            throw new IllegalStateException("Team funds require the task datasource transaction");
-        this.db = db;
+        super(db,gate,task.scope(),readOnly);
         this.task = task;
-        this.tenant = task.scope().tenantId();
-        this.client = task.scope().clientId();
-        gate.requireMutationAllowed(tenant, client);
         id(task.ownerJiacn());
         id(task.taskId());
     }
 
-    record Control(boolean signing, boolean dispatch, String fee, long callLimit, long taskLimit,
-                   long finalFloor, long dailyLimit, boolean tripped) {
-        void requireLimits() {
-            require(callLimit > 0 && finalFloor > 0 && taskLimit >= finalFloor && dailyLimit >= finalFloor);
-        }
-    }
-
-    Control control(boolean budgetLock) {
-        return control(budgetLock ? "FOR UPDATE" : "FOR SHARE");
-    }
-
-    Control control(String lock) {
-        return one("SELECT * FROM economy_team_control WHERE " + SCOPE + " AND synthetic_only=1 "
-                + lock, (r,i) -> new Control(r.getInt("signing")==1,
-                r.getInt("dispatching")==1, r.getString("fee_revision"), r.getLong("call_micros"),
-                r.getLong("task_micros"), r.getLong("final_micros"), r.getLong("daily_micros"),
-                r.getInt("tripped")!=0), tenant, client);
-    }
-
-    int tariff(Control control) {
-        require(control.signing() && control.dispatch() && !control.tripped());
-        control.requireLimits();
-        id(control.fee());
-        return one("SELECT fee_bps FROM economy_team_fee WHERE " + SCOPE + " AND fee_revision=? FOR SHARE",
-                (r,i) -> r.getInt(1), tenant, client, control.fee());
-    }
-
-    record Offer(Line line, long until) {}
+    record Offer(Line line, long until, long revision) {}
     Offer offer(String template, Member member, String fee, int bps, String frozenOffer) {
         String sql = "SELECT * FROM economy_team_offer WHERE " + SCOPE
                 + " AND template_id=? AND slot_id=? AND agent_id=?";
@@ -76,12 +34,20 @@ final class TeamStore {
             require(r.getInt("accepted")==1 && r.getLong("revision_no")>0
                     && member.ownerJiacn().equals(r.getString("owner_jiacn"))
                     && member.bindingId()==r.getLong("binding_id") && fee.equals(r.getString("fee_revision")));
-            return new Offer(line(member,r.getString("offer_id"),r.getLong("gross_wen"),bps),r.getLong("valid_until_ms"));
+            return new Offer(line(member,r.getString("offer_id"),r.getLong("gross_wen"),bps),
+                    r.getLong("valid_until_ms"),r.getLong("revision_no"));
         };
-        // New prices supersede discovery only; the accepted publication remains valid until its own expiry.
-        return frozenOffer == null
-                ? one(sql + " ORDER BY revision_no DESC LIMIT 1 FOR SHARE", mapper, tenant,client,template,member.slot(),member.agentId())
-                : one(sql + " AND offer_id=? FOR SHARE", mapper, tenant,client,template,member.slot(),member.agentId(),frozenOffer);
+        if (frozenOffer == null) {
+            return one(sql + " ORDER BY revision_no DESC LIMIT 1 FOR SHARE", mapper,
+                    tenant,client,template,member.slot(),member.agentId());
+        }
+        // Repricing alone preserves a preview. A later withdrawal fences every earlier offer,
+        // even if supply has reopened. Both reads must see commits newer than the task snapshot.
+        var frozen = one(sql + " AND offer_id=? FOR SHARE", mapper,
+                tenant,client,template,member.slot(),member.agentId(),frozenOffer);
+        require(db.query(sql + " AND revision_no>? AND accepted<>1 LIMIT 1 FOR SHARE", (r,i)->r.getLong("revision_no"),
+                tenant,client,template,member.slot(),member.agentId(),frozen.revision()).isEmpty());
+        return frozen;
     }
 
     String eligible(String type, String owner, String jiacn, long binding) {
@@ -135,12 +101,4 @@ final class TeamStore {
         },tenant,client,a.reserve(),a.revision());
         conflict(lines.equals(snap.quote().lines()) && a.digest().equals(snap.quote().allocationDigest()));
     }
-
-    void write(String sql, Object... args) { conflict(db.update(sql,args)==1); }
-    <T> T one(String sql, RowMapper<T> reader, Object... args) {
-        var rows = db.query(sql,reader,args);
-        conflict(rows.size()==1);
-        return rows.getFirst();
-    }
-    static void conflict(boolean valid) { if (!valid) throw new TaskBillingException(CHARGE_CONFLICT); }
 }

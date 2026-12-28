@@ -1,8 +1,10 @@
 package cn.jia.economy.team;
 
 import cn.jia.economy.config.EconomyPreviewGate;
+import cn.jia.economy.exception.EconomyPostingException;
 import cn.jia.economy.mapper.EconomyLedgerMapper;
 import cn.jia.economy.service.EconomyPostingService;
+import cn.jia.economy.task.TaskBillingException;
 import cn.jia.economy.task.TaskBillingService.Task;
 import cn.jia.economy.task.TeamBilling;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -15,6 +17,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 import static cn.jia.economy.team.TeamPrice.*;
 import static cn.jia.economy.team.TeamStore.*;
@@ -38,6 +41,15 @@ public class TeamBillingService implements TeamBilling {
         this.posting=posting;
         this.gate=gate;
         this.json=json;
+    }
+
+    @Override @Transactional(propagation=Propagation.MANDATORY,readOnly=true)
+    public Set<Member> availableOffers(Task task,String template,List<Member> members) {
+        try {
+            return new TeamStore(db,gate,task,true).available(template,members);
+        } catch (TaskBillingException | EconomyPostingException denied) {
+            return Set.of();
+        }
     }
 
     @Override public Quote quote(Task task,String payer,String template,String plan,List<Member> members,long expiresAtMs) {
