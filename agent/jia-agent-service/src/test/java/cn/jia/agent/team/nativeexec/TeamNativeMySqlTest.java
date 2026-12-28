@@ -61,12 +61,35 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         when(runtimes.findInScope("tenant","client","actor")).thenReturn(new AgentRuntimeEntity().setAgentId("actor").setOwnerJiacn("vendor").setBindingId(9L));
         var otherInstall=new AgentRuntimeAuthenticationService.Proof(proof.scope(),"other","host",2,"not-a-secret",5,1);
         when(auth.currentRegisteredProof("tenant","client","actor")).thenReturn(otherInstall);
+        service.commands(otherInstall,"notice:1");
         assertFalse(service.available(s,plan.template(),target));
+        var previous=new AgentRuntimeAuthenticationService.Proof(proof.scope(),"installation","host",1,"not-a-secret",5,1);
+        when(auth.currentRegisteredProof("tenant","client","actor")).thenReturn(previous);
+        service.commands(previous,"notice:1");
+        assertTrue(service.available(s,plan.template(),target));
         when(auth.currentRegisteredProof("tenant","client","actor")).thenReturn(proof);
+        assertFalse(service.available(s,plan.template(),target));
+        assertFalse(service.eligible(current,"base"));
+        service.commands(proof,"notice:1 campaign:1 campaign-trio:1");
+        assertTrue(service.available(s,plan.template(),target));
+        env.setProperty("cyf.team.native-promotion","true");
+        when(teams.capability(eq(actor),eq("campaign:1"),eq("base"),anyLong(),anyBoolean())).thenReturn(new TeamStore.Capability(PROTOCOL,route,false,1,1));
+        assertTrue(service.available(s,"campaign:1",target));
+        service.commands(proof,"notice:1");
+        assertFalse(service.available(s,"campaign:1",target));
         assertTrue(service.available(s,plan.template(),target));
         assertFalse(service.available(new TeamScope("other","client","buyer","task"),plan.template(),target));
         verifyNoInteractions(usage);
         when(usage.available(s.billing(),false,1000L)).thenReturn(true); when(usage.consume(s.billing(),"execution")).thenReturn(true);
+        env.setActiveProfiles("grey");
+        env.withProperty("cyf.security.fixed-tenant.enabled","true").withProperty("cyf.security.fixed-tenant.tenant-id","tenant")
+                .withProperty("cyf.security.fixed-tenant.client-id","client").withProperty("economy.team.isolated-enabled","true")
+                .withProperty("cyf.team.grey-task-ids","task").withProperty("cyf.team.grey-policy-agent-ids","other,actor");
+        assertTrue(service.available(s,plan.template(),target));
+        env.setProperty("cyf.team.grey-policy-agent-ids","actor2, actor");
+        assertFalse(service.available(s,plan.template(),target));
+        assertTrue(service.available(new TeamScope("tenant","client","vendor","task"),plan.template(),target));
+        assertTrue(service.eligible(current,"base"));
         when(workspace.findVersion("tenant","client","buyer","file",1)).thenReturn(new PersonalWorkspaceVersionEntity().setStorageUri("private")
                 .setContentMimeType("text/plain").setContentHash(hash(bytes)).setByteLength((long)bytes.length));
         when(storage.read(any(),eq("private"),eq(hash(bytes)),eq((long)bytes.length),eq("text/plain")))
@@ -79,17 +102,25 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
                 .thenAnswer(i->{ var d=i.<AgentTaskWorkItemDTO>getArgument(11); w.setLeaseUntil(d.getLeaseUntil()).setStatus(d.getStatus()).setVersion(w.getVersion()+1); return 1; });
         tx.executeWithoutResult(st->service.enqueue(current,new DispatchPorts.Claim("base","work",1,"execution","run",until)));
         assertTrue(new NativeAttempts(db).inbox("tenant","client","actor","buyer").isEmpty());
-        var cmd=service.commands(proof).getFirst();
+        assertTrue(service.commands(proof,"notice:1  campaign:1 campaign-trio:1").isEmpty());
+        assertFalse(service.eligible(current,"base"));
+        var cmd=service.commands(proof,"notice:1").getFirst();
         BiFunction<String,Map<String,Object>,Map<String,Object>> call=(a,m)->map(service.post(proof,"execution","run",a,"",m));
-        var lease=call.apply("lease",Map.of("commandId",cmd.get("commandId"),"messageId",cmd.get("messageId")));
+        var claim=Map.<String,Object>of("commandId",cmd.get("commandId"),"messageId",cmd.get("messageId"));
+        assertTrue(service.commands(proof,null).isEmpty());
+        assertThrows(TeamFailure.class,()->call.apply("lease",claim));
+        assertEquals(cmd,service.commands(proof,"notice:1").getFirst());
+        var lease=call.apply("lease",claim);
         Map<String,Object> fence=Map.of("version",lease.get("version"),"token",lease.get("token"));
-        assertTrue(service.commands(proof).isEmpty()); call.apply("renew",fence);
+        assertTrue(service.commands(proof,"notice:1").isEmpty()); call.apply("renew",fence);
         var ctx=call.apply("context",fence); var binding=Map.of("bindingDigest",ctx.get("bindingDigest"),"nativeEpoch",ctx.get("nativeEpoch"),"workEpoch",ctx.get("workEpoch"));
         var admission=new HashMap<>(binding); admission.put("fence",fence); admission.put("inputDigest",ctx.get("inputDigest")); admission.put("mountedRefs",ctx.get("inputManifest"));
         assertThrows(TeamFailure.class,()->call.apply("admission",admission));
         assertArrayEquals(bytes,service.content(proof,"execution","run","base",fence));
         var permit=call.apply("admission",admission); var consume=new HashMap<>(binding); consume.put("fence",fence); consume.put("admissionId",permit.get("admissionId"));
         assertEquals("STARTED",call.apply("consume",consume).get("disposition"));
+        assertTrue(service.commands(proof,null).isEmpty());
+        assertFalse(service.eligible(current,"base"));
         assertThrows(TeamFailure.class,()->call.apply("consume",consume)); verify(usage).consume(s.billing(),"execution");
         verify(executions).appendMember(any(),isNull());
         assertEquals("STARTED",call.apply("receipt",binding).get("disposition"));
