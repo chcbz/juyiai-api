@@ -14,8 +14,10 @@ import cn.jia.agent.team.*;
 import cn.jia.economy.task.TeamBilling;
 import cn.jia.economy.task.TaskBillingException;
 import org.junit.jupiter.api.*;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.mock.env.MockEnvironment;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
@@ -34,6 +36,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
     private TeamMandates mandates;
     private TeamStore store;
     private TeamBilling money;
+    private TeamPolicy policy;
     private TeamAuthority access;
     private TeamRecovery recovery;
     private final AtomicReference<AgentTaskExecutionGrantEntity> parent=new AtomicReference<>();
@@ -98,7 +101,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
                     .setBindingId(binding(agent)).setLifecycleStatus("ACTIVE");
             identity.setTenantId("0"); identity.setClientId("client"); return identity;
         });
-        var policy=mock(TeamPolicy.class);
+        policy=mock(TeamPolicy.class);
         when(policy.provider(TeamCandidates.Route.class)).thenReturn((scope,template,target)->!unavailableSlots.contains(target.slot()));
         var candidates=new TeamCandidates(external,guards,identities,mock(AgentHostingWorkAdmission.class),ready,mock(AgentRuntimeDao.class),store,policy);
         when(policy.newOrder(S)).thenAnswer(call->new TeamPolicy.Rules("r1","fee1",memberLimit.get(),2,50,2,600,List.of(2,3),List.of("campaign:1","campaign-trio:1"),true));
@@ -190,10 +193,11 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         return body;
     }
     private Map<String,Object> authorize(long limit) { return authorize(limit,List.of("a")); }
-    private Map<String,Object> authorize(long limit,List<String> stories) {
+    private Map<String,Object> authorize(long limit,List<String> stories) { return authorize(limit,stories,600000); }
+    private Map<String,Object> authorize(long limit,List<String> stories,long durationMs) {
         var m=new HashMap<>(preview()); m.remove("preferences"); m.remove("mode");
         m.put("templateIds",List.of("campaign:1")); m.put("maxTotalWen",String.valueOf(limit)); m.put("leadId","b");
-        m.put("feeRevision","fee1"); m.put("maxMembers",2); m.put("expiresAtMs",String.valueOf(System.currentTimeMillis()+600000));
+        m.put("feeRevision","fee1"); m.put("maxMembers",2); m.put("expiresAtMs",String.valueOf(System.currentTimeMillis()+durationMs));
         var allowed=new ArrayList<Map<String,String>>();
         allowed.add(Map.of("template","campaign:1","slot","copy","agentId","b"));
         for (var id:stories) allowed.add(Map.of("template","campaign:1","slot","story","agentId",id));
@@ -390,6 +394,65 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
     }
     private long recruitAt() {
         return db.queryForObject("SELECT recruit_at FROM agent_team_mandate WHERE mandate_status='ACTIVE'",Long.class);
+    }
+    private TeamPorts.Provider installOrderGate(TeamPorts.Part observed) {
+        var env=new MockEnvironment();
+        Map.ofEntries(Map.entry("enabled","true"),Map.entry("dispatch-enabled","true"),Map.entry("templates","campaign:1"),
+                Map.entry("preferred-counts","2"),Map.entry("policy-revision","r1"),Map.entry("fee-revision","fee1"),
+                Map.entry("max-members","2"),Map.entry("max-parallel","2"),Map.entry("search-budget","50"),
+                Map.entry("max-changes","2"),Map.entry("quote-seconds","600")).forEach((k,v)->env.setProperty("cyf.team."+k,v));
+        var beans=new DefaultListableBeanFactory();
+        beans.registerSingleton("money",money);
+        beans.registerSingleton("usage",mock(TeamBilling.Usage.class));
+        for (var part:TeamPorts.Part.values()) {
+            TeamPorts.Provider adapter=switch (part) {
+                case DISPATCH -> mock(TeamPorts.Dispatch.class);
+                case CHAT -> policy.provider(TeamPorts.Chat.class);
+                default -> mock(TeamPorts.Provider.class);
+            };
+            when(adapter.part()).thenReturn(part); when(adapter.ready(S)).thenReturn(true);
+            beans.registerSingleton(part.name(),adapter);
+        }
+        var gate=new TeamPolicy(env,beans.getBeanProvider(TeamBilling.class),beans.getBeanProvider(TeamPorts.Provider.class),
+                beans.getBeanProvider(TeamBilling.Usage.class));
+        when(policy.newOrder(S)).thenAnswer(call->gate.newOrder(S));
+        return beans.getBean(observed.name(),TeamPorts.Provider.class);
+    }
+    @Test void dispatchLeadershipLostAfterPollRetriesShortMandateBeforeExpiry() {
+        var dispatch=installOrderGate(TeamPorts.Part.DISPATCH);
+        var id=(String)authorize(160,List.of("a"),20000).get("mandateId");
+        var original=store.mandate(S,id);
+        clearInvocations(dispatch);
+        when(dispatch.ready(S)).thenReturn(true,false,true);
+        assertTrue(dispatch.ready(S)); // Outer poll passes, then newOrder loses the leader for this hint.
+        var hint=nextRecruit();
+        long before=System.currentTimeMillis();
+        var failure=assertThrows(TeamFailure.class,()->recovery.process(hint));
+        assertEquals("TEAM_UNAVAILABLE",failure.code()); assertEquals(503,failure.status());
+        long next=recruitAt();
+        assertTrue(next>=before+1000 && next<original.expiresAt());
+        assertEquals(original,store.mandate(S,id)); assertNull(store.run(S));
+        verify(money,never()).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        verify(money,never()).hold(any(),anyString(),anyString(),anyString());
+        assertEquals(0,count("work")); assertEquals(0,count("HELD"));
+        assertEquals(TeamWakeups.Outcome.SUPERSEDED,recovery.process(hint));
+        db.update("UPDATE agent_team_mandate SET recruit_at=1 WHERE recruit_at=?",next);
+        var retry=nextRecruit();
+        assertEquals(TeamWakeups.Outcome.SIGNED,recovery.process(retry));
+        assertEquals(TeamWakeups.Outcome.SUPERSEDED,recovery.process(retry));
+        assertEquals("CONSUMED",store.mandate(S,id).status());
+        verify(dispatch,times(3)).ready(S);
+        verify(money).hold(any(),anyString(),anyString(),anyString());
+        assertEquals(1,count("HELD"));
+    }
+    @Test void otherUnavailableProvidersKeepNormalRecruitBackoff() {
+        var chat=installOrderGate(TeamPorts.Part.CHAT);
+        var id=(String)authorize(160,List.of("a"),20000).get("mandateId");
+        when(chat.ready(S)).thenReturn(false);
+        var hint=nextRecruit();
+        assertEquals(503,assertThrows(TeamFailure.class,()->recovery.process(hint)).status());
+        assertEquals(store.mandate(S,id).expiresAt(),recruitAt());
+        assertEquals(0,count("HELD"));
     }
     @Test void restartWaitsForBothRuntimeAndDeclarationThenConsumesTheSameMandateOnlyOnce() {
         var id=authorizeRankedStories();
