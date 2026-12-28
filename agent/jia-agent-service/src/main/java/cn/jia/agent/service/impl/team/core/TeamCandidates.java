@@ -103,6 +103,14 @@ public class TeamCandidates {
                     result.put(new Pick(slot,e.agentId()),new Ranked(target,cap.quality(),cap.queue()));
                 }
             }
+            // Discovery uses the latest offer for this exact slot and executor. T1 instead
+            // verifies the previously frozen offer in hold; do not reselect or reprice it.
+            if (!lock && !result.isEmpty()) {
+                var members=result.values().stream().map(r->r.target().member()).toList();
+                var available=teamPolicy.billing().availableOffers(s.billing(),template.id(),members);
+                if (available==null) throw unavailable();
+                result.values().removeIf(r->!available.contains(r.target().member()));
+            }
             if (!result.keySet().containsAll(required)) throw new TeamFailure(lock?"PLAN_STALE":"NOT_ELIGIBLE");
             if (lock) for (String id:ids) hosting.requireNewWork(s.tenantId(),s.clientId(),id);
             return new Pool(result,truncated);

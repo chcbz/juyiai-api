@@ -37,6 +37,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
     private final AtomicReference<AgentTaskExecutionGrantEntity> parent=new AtomicReference<>();
     private final AtomicBoolean detached=new AtomicBoolean();
     private final Set<String> unavailableSlots=new HashSet<>();
+    private final Set<TeamBilling.Member> unpriced=new HashSet<>();
     private final Map<String,AgentTaskWorkItemEntity> items=new ConcurrentHashMap<>();
     private final AtomicLong policyRevision=new AtomicLong(3);
     private final AtomicInteger memberLimit=new AtomicInteger(3);
@@ -107,6 +108,10 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         });
         when(policy.provider(TeamPorts.Chat.class)).thenReturn(chat);
         var money=mock(TeamBilling.class); when(policy.billing()).thenReturn(money);
+        when(money.availableOffers(eq(S.billing()),anyString(),anyList())).thenAnswer(call->{
+            List<TeamBilling.Member> requested=call.getArgument(2);
+            var available=new HashSet<>(requested); available.removeAll(unpriced); return available;
+        });
         when(money.quote(eq(S.billing()),eq(PAYER),eq("campaign:1"),anyString(),anyList(),anyLong())).thenAnswer(call->{
             List<TeamBilling.Member> members=call.getArgument(4);
             return new TeamBilling.Quote("quote",call.getArgument(3),"fee1",500,call.getArgument(5),List.of(
@@ -228,6 +233,15 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
             var next=c.run().controls(true,false,false,"INITIALIZING",1);
             store.advance(S,1,next); assertEquals(next,store.run(S)); return true;
         });
+    }
+    @Test void missingCurrentOfferFiltersDiscoveryButCannotRepriceAnExistingQuote() {
+        var command=confirmBody();
+        unpriced.add(new TeamBilling.Member("copy","b","owner-b",binding("b")));
+        var refused=tasks.post(S,PAYER,"PREVIEW","preview-no-offer-001","",preview());
+        assertEquals(false,refused.get("available")); assertEquals(List.of("NOT_ELIGIBLE"),refused.get("reasons"));
+        assertEquals(0,count("HELD"));
+        tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",command);
+        assertEquals(1,count("HELD"));
     }
     @Test void deliberationReadyDoesNotBypassTeamRouteAtPreviewOrSigning() {
         var command=confirmBody();

@@ -184,3 +184,27 @@ CREATE TABLE IF NOT EXISTS agent_team_basis (
  UNIQUE KEY uk_delivery (tenant_id,client_id,owner_jiacn,task_id,delivery_guard),
  UNIQUE KEY uk_generation (tenant_id,client_id,owner_jiacn,task_id,final_guard)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE IF NOT EXISTS agent_team_supply_receipt (
+ tenant_id VARCHAR(50) NOT NULL,
+ client_id VARCHAR(50) NOT NULL,
+ owner_jiacn VARCHAR(50) NOT NULL,
+ idem_key VARCHAR(100) NOT NULL,
+ request_hash CHAR(64) NOT NULL,
+ agent_id VARCHAR(100) NOT NULL,
+ binding_id BIGINT NOT NULL,
+ approval_id VARCHAR(100) NOT NULL,
+ approval_digest CHAR(64) NOT NULL,
+ approval_json TEXT NOT NULL,
+ fee_bps INT NOT NULL,
+ template_id VARCHAR(50) NOT NULL,
+ slot VARCHAR(40) NOT NULL,
+ offer_id VARCHAR(100) NOT NULL,
+ revision_no BIGINT NOT NULL,
+ accepted BOOLEAN NOT NULL,
+ created_at BIGINT NOT NULL,
+ PRIMARY KEY (tenant_id,client_id,owner_jiacn,idem_key),
+ UNIQUE KEY uk_supply_version (tenant_id,client_id,agent_id,template_id,slot,revision_no),
+ UNIQUE KEY uk_supply_offer (tenant_id,client_id,offer_id),
+ KEY ix_supply_approval (tenant_id,client_id,owner_jiacn,agent_id,approval_digest,revision_no)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
