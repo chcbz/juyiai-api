@@ -94,6 +94,10 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         env.withProperty("cyf.security.fixed-tenant.enabled","true").withProperty("cyf.security.fixed-tenant.tenant-id","tenant")
                 .withProperty("cyf.security.fixed-tenant.client-id","client").withProperty("economy.team.isolated-enabled","true")
                 .withProperty("cyf.team.grey-task-ids","task").withProperty("cyf.team.grey-policy-agent-ids","other,actor");
+        assertFalse(service.available(s,plan.template(),target),"grey supply is closed by default");
+        assertFalse(service.available(new TeamScope("tenant","client","vendor","task"),plan.template(),target));
+        assertTrue(service.eligible(current,"base"),"signed execution does not need new supply");
+        env.setProperty("cyf.team.supply.enabled","true");
         assertTrue(service.available(s,plan.template(),target));
         env.setProperty("cyf.team.grey-policy-agent-ids","actor2, actor");
         assertFalse(service.available(s,plan.template(),target));
