@@ -21,14 +21,16 @@ public final class AgentExternalServicePolicyController {
         this.service=service;this.json=json;this.processScope=processScope;
     }
     @GetMapping("/{agentId}/external-service-policy")
-    public ResponseEntity<?> read(@PathVariable String agentId,Authentication authentication) {
-        return ok(service.read(scope(authentication),agentId));
+    public ResponseEntity<?> read(@PathVariable String agentId,Authentication authentication,
+            @RequestAttribute(name="cyf.team.grey.policyAgent",required=false) String canary) {
+        return ok(service.read(policyScope(authentication,agentId,canary),agentId));
     }
     @PutMapping("/{agentId}/external-service-policy")
     public ResponseEntity<?> write(@PathVariable String agentId,
             @RequestHeader(name="Idempotency-Key") String key,
-            @cn.jia.core.annotation.ApiJsonData @RequestBody String raw,Authentication authentication) {
-        var owner=scope(authentication);
+            @cn.jia.core.annotation.ApiJsonData @RequestBody String raw,Authentication authentication,
+            @RequestAttribute(name="cyf.team.grey.policyAgent",required=false) String canary) {
+        var owner=policyScope(authentication,agentId,canary);
         final boolean enabled;
         final long expected;
         try {
@@ -44,13 +46,14 @@ public final class AgentExternalServicePolicyController {
     }
 
     @GetMapping("/{agentId}/external-service-policy/request")
-    public ResponseEntity<?> receipt(@PathVariable String agentId,@RequestHeader(name="Idempotency-Key") String key,Authentication authentication) {
-        return ok(service.receipt(scope(authentication),agentId,key));
+    public ResponseEntity<?> receipt(@PathVariable String agentId,@RequestHeader(name="Idempotency-Key") String key,Authentication authentication,
+            @RequestAttribute(name="cyf.team.grey.policyAgent",required=false) String canary) {
+        return ok(service.receipt(policyScope(authentication,agentId,canary),agentId,key));
     }
     @GetMapping("/tasks/{taskId}/assignee-candidates")
     public ResponseEntity<?> candidates(@PathVariable String taskId,
             @RequestParam(required=false) String afterAgentId,@RequestParam(defaultValue="50") int pageSize,Authentication authentication) {
-        return ok(service.candidates(candidateScope(authentication),taskId,afterAgentId,pageSize));
+        return ok(service.candidates(admittedScope(authentication),taskId,afterAgentId,pageSize));
     }
     @ExceptionHandler(AgentTaskExecutionGrantException.class)
     public ResponseEntity<?> failure(AgentTaskExecutionGrantException failure) {
@@ -69,12 +72,13 @@ public final class AgentExternalServicePolicyController {
     private static ResponseEntity<?> ok(Object value) {
         return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"private, no-store").body(JsonResult.success(value));
     }
-    private static AgentTaskExecutionGrantService.Scope scope(Authentication authentication) {
-        var actor=signedScope(authentication);
-        if(!"0".equals(actor.tenantId())) throw unauthorized(); // Legacy policy-management boundary only.
+    private AgentTaskExecutionGrantService.Scope policyScope(Authentication authentication,String agentId,String canary) {
+        var actor=admittedScope(authentication);
+        // Only the isolated route filter can opt an exact non-legacy target in. No client-supplied header.
+        if (!"0".equals(actor.tenantId()) && !agentId.equals(canary)) throw unauthorized();
         return actor;
     }
-    private AgentTaskExecutionGrantService.Scope candidateScope(Authentication authentication) {
+    private AgentTaskExecutionGrantService.Scope admittedScope(Authentication authentication) {
         var actor=signedScope(authentication);
         try { processScope.requireAdmitted(actor.tenantId(),actor.clientId()); }
         catch(IllegalArgumentException invalid) { throw unauthorized(); }

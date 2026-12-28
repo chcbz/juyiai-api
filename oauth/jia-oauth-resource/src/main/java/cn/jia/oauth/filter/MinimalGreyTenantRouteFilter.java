@@ -38,6 +38,9 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
 
     private final String greyClient;
     private final Set<String> teamCanaries;
+    private final Set<String> policyAgents;
+    private static final String OPAQUE_AGENT = "agt_[0-9a-f]{32}";
+    private static final Pattern TEAM_POLICY = Pattern.compile("/agent/("+OPAQUE_AGENT+")/external-service-policy(/request)?");
     private static final Pattern TEAM_DETAIL = Pattern.compile("/agent/tasks/("+EXECUTION_ID+")");
     private static final Pattern TEAM_TASK = Pattern.compile("/agent/tasks/("+EXECUTION_ID+")/(.+)");
     private static final Pattern TEAM_NATIVE_POST = Pattern.compile("/internal/agent/executions/"+EXECUTION_ID+"/runs/"+EXECUTION_ID
@@ -48,6 +51,13 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
     }
 
     public MinimalGreyTenantRouteFilter(boolean enabled,String fixedTenantId,String greyClient,Set<String> teamCanaries) {
+        this(enabled,fixedTenantId,greyClient,teamCanaries,Set.of());
+    }
+
+    public MinimalGreyTenantRouteFilter(boolean enabled,String fixedTenantId,String greyClient,Set<String> teamCanaries,
+                                        Set<String> policyAgents) {
+        this.policyAgents=Set.copyOf(policyAgents);
+        if (this.policyAgents.stream().anyMatch(id -> !id.matches(OPAQUE_AGENT))) throw new IllegalArgumentException("Invalid policy canary");
         this.teamCanaries=Set.copyOf(teamCanaries);
         if (this.teamCanaries.stream().anyMatch(id -> !id.matches(EXECUTION_ID))) throw new IllegalArgumentException("Invalid team canary");
         this.greyClient = greyClient;
@@ -86,6 +96,16 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
                 || !jwt.isAuthenticated() || !fixedTenantId.equals(jwt.getToken().getClaims().get("tenant_id"))
                 || !greyClient.equals(jwt.getToken().getClaims().get("client_id"))) return false;
         boolean get="GET".equals(http.getMethod()),post="POST".equals(http.getMethod());
+        // Task opt-in alone never enables provider administration. This is the existing owner-only
+        // policy API, not a task action. The controller also checks the exact forwarded target.
+        var policy=TEAM_POLICY.matcher(path);
+        if (policy.matches()) {
+            String agent=policy.group(1);
+            if (!policyAgents.contains(agent) || http.getQueryString()!=null || http.getHeader("Team-Protocol")!=null
+                    || !(get || "PUT".equals(http.getMethod()) && policy.group(2)==null)) return false;
+            http.setAttribute("cyf.team.grey.policyAgent",agent);
+            return true;
+        }
         var detail=TEAM_DETAIL.matcher(path);
         if (get && http.getQueryString()==null && detail.matches() && teamCanaries.contains(detail.group(1))
                 && !Set.of("search","status-counts","creation-operations").contains(detail.group(1))) {

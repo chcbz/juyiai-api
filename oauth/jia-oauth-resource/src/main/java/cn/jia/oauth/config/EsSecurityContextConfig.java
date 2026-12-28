@@ -39,14 +39,17 @@ public class EsSecurityContextConfig {
             FixedTenantAdmissionPolicy admission, org.springframework.core.env.Environment env) {
         FilterRegistrationBean<MinimalGreyTenantRouteFilter> bean = new FilterRegistrationBean<>();
         var canaries = java.util.Set.<String>of();
+        var policyAgents = java.util.Set.<String>of();
         if (enabled && env.matchesProfiles("grey & !prod & !production")
                 && "true".equals(env.getProperty("cyf.team.native-isolated-enabled"))
                 && "true".equals(env.getProperty("economy.team.isolated-enabled"))) {
             String ids = env.getProperty("cyf.team.grey-task-ids", "");
             if (!ids.isBlank()) canaries = java.util.Set.of(ids.split(",", -1));
+            String agents = env.getProperty("cyf.team.grey-policy-agent-ids", "");
+            if (!canaries.isEmpty() && !agents.isBlank()) policyAgents = java.util.Set.of(agents.split(",", -1));
         }
         bean.setFilter(new MinimalGreyTenantRouteFilter(enabled, tenantId,
-                env.matchesProfiles("grey") ? admission.clientId() : null, canaries));
+                env.matchesProfiles("grey") ? admission.clientId() : null, canaries, policyAgents));
         bean.addUrlPatterns("/*");
         bean.setOrder(3);
         return bean;

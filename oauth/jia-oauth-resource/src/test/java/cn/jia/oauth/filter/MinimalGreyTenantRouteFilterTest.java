@@ -58,6 +58,28 @@ class MinimalGreyTenantRouteFilterTest {
             assertTrue(through(open,"POST",run+action,"team-node-1"));
         }
     }
+    @Test void providerPolicyRequiresSeparateExactAgentOptInAndHumanLane() throws Exception {
+        var context=EsContextHolder.getContext(); context.setTenantId("1"); context.setClientId("grey-client");
+        var jwt=Jwt.withTokenValue("test").header("alg","none").subject("user")
+                .claim("tenant_id","1").claim("client_id","grey-client").claim("jiacn","owner").build();
+        SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(jwt,java.util.List.of()));
+        String agent="agt_"+"a".repeat(32), path="/agent/"+agent+"/external-service-policy";
+        var tasks=java.util.Set.of("demo"); var providers=java.util.Set.of(agent);
+        var open=new MinimalGreyTenantRouteFilter(true,"1","grey-client",tasks,providers);
+        assertFalse(through(new MinimalGreyTenantRouteFilter(true,"1","grey-client",tasks),"PUT",path,null));
+        assertFalse(through(new MinimalGreyTenantRouteFilter(true,"1","grey-client",java.util.Set.of(),providers),"GET",path,null));
+        assertThrows(IllegalArgumentException.class,()->new MinimalGreyTenantRouteFilter(true,"1","grey-client",tasks,java.util.Set.of("*")));
+        assertTrue(through(open,"GET",path,null)); assertTrue(through(open,"PUT",path,null));
+        assertTrue(through(open,"GET",path+"/request",null));
+        assertFalse(through(open,"PUT",path+"/request",null)); assertFalse(through(open,"POST",path,null));
+        assertFalse(through(open,"GET",path,"team-node-1"));
+        assertFalse(through(open,"GET",path.replace(agent,"agt_"+"b".repeat(32)),null));
+        var req=new MockHttpServletRequest("GET",path); req.setQueryString("agentId="+agent);
+        var denied=new MockHttpServletResponse(); open.doFilter(req,denied,(r,s)->fail()); assertEquals(403,denied.getStatus());
+        context.setClientId("other"); assertFalse(through(open,"GET",path,null)); context.setClientId("grey-client");
+        SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("rt",null,"AGENT_RUNTIME_NARROW"));
+        assertFalse(through(open,"GET",path,null));
+    }
     private boolean through(MinimalGreyTenantRouteFilter filter,String method,String path,String protocol) throws Exception {
         var req=new MockHttpServletRequest(method,path);if(protocol!=null)req.addHeader("Team-Protocol",protocol);
         var res=new MockHttpServletResponse();var passed=new AtomicBoolean();
