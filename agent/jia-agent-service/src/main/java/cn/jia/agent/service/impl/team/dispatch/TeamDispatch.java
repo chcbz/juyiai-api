@@ -29,7 +29,7 @@ public class TeamDispatch implements TeamPorts.Dispatch, Replacement {
     }
     @Override public boolean ready(TeamScope scope) {
         var job=jobs.getIfUnique();
-        return policy.dispatchEnabled() && job!=null && job.registered(scope)
+        return policy.dispatchEnabled() && job!=null && job.ready(scope)
                 && policy.provider(Native.class)!=null && policy.provider(Close.class)!=null && policy.provider(Swap.class)!=null;
     }
     @Override public boolean recoverable(Current before) {

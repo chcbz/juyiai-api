@@ -26,6 +26,9 @@ public final class ScheduledJobRunner implements AutoCloseable {
     private final ScheduledExecutorService heartbeats;
     private final AtomicInteger active = new AtomicInteger();
     private boolean closing;
+    private volatile boolean consumedSharedWork;
+
+    boolean consumedSharedWork() { return consumedSharedWork; }
 
     public ScheduledJobRunner(ScheduledWorkStore store, JobRegistry registry, FixedTenantAdmissionPolicy scope,
             String node, int concurrency, int controlConcurrency, int batch, long leaseMillis, long retryMillis, Consumer<String> wake) {
@@ -118,6 +121,7 @@ public final class ScheduledJobRunner implements AutoCloseable {
                 throw new IllegalStateException("Durable handler unavailable: " + claim.key().handler());
             handler.executeScheduled(new ScheduledInvocation(tenant, claim.key(), claim.claim().revision()));
             if (!store.succeed(claim)) log.warn("Ignoring stale scheduled completion for handler {}", claim.key().handler());
+            else if (!consumedSharedWork && lane == general && "".equals(claim.key().targetNode())) consumedSharedWork = true;
         } catch (Exception failure) {
             log.warn("Scheduled handler failed; durable work retained for reconciliation: {}", claim.key().handler(), failure);
             try { store.retryAfter(claim, retryMillis); }
