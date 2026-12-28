@@ -48,11 +48,19 @@ final class NativeAttempts {
     // Exact actor and partition precede LIMIT, including the case of a shared provider account.
     private static final String ACTOR="tenant_id=? AND client_id=? AND JSON_UNQUOTE(JSON_EXTRACT(binding_json,'$.child.actor.agentId')) COLLATE utf8mb4_0900_bin=? "
             +"AND JSON_UNQUOTE(JSON_EXTRACT(binding_json,'$.child.actor.ownerJiacn')) COLLATE utf8mb4_0900_bin=? ";
-    List<Hint> inbox(String t,String c,String agent,String provider) {
-        return db.query("SELECT owner_jiacn,task_id,execution_id,run_id FROM agent_team_attempt WHERE "+ACTOR
-                +"AND active=1 AND phase='CLAIMED' AND next_wake_at>? ORDER BY next_wake_at,execution_id LIMIT 16",
-                (r,i)->new Hint(new TeamScope(t,c,r.getString(1),r.getString(2)),r.getString(3),r.getString(4)),
-                t,c,agent,provider,System.currentTimeMillis());
+    List<Hint> inbox(String t,String c,String agent,String provider,Set<String> templates) {
+        if (templates.isEmpty()) return List.of();
+        var args=new ArrayList<Object>(List.of(t,c,agent,provider,System.currentTimeMillis()));
+        args.addAll(templates);
+        // Only the signed generation's frozen template selects inbox slots. Access still rechecks the locked plan.
+        return db.query("SELECT a.owner_jiacn,a.task_id,a.execution_id,a.run_id FROM agent_team_attempt a "
+                +"JOIN agent_team_run r USING (tenant_id,client_id,owner_jiacn,task_id,generation) "
+                +"JOIN agent_team_plan p USING (tenant_id,client_id,owner_jiacn,task_id,plan_id) WHERE "+ACTOR
+                +"AND a.active=1 AND a.phase='CLAIMED' AND a.next_wake_at>? "
+                +"AND r.plan_id=JSON_UNQUOTE(JSON_EXTRACT(a.binding_json,'$.child.plan')) COLLATE utf8mb4_0900_bin "
+                +"AND JSON_UNQUOTE(JSON_EXTRACT(p.frozen_json,'$.plan.template')) COLLATE utf8mb4_0900_bin IN ("
+                +String.join(",",Collections.nCopies(templates.size(),"?"))+") ORDER BY a.next_wake_at,a.execution_id LIMIT 16",
+                (r,i)->new Hint(new TeamScope(t,c,r.getString(1),r.getString(2)),r.getString(3),r.getString(4)),args.toArray());
     }
     Hint locate(String t,String c,String agent,String provider,String execution,String run) {
         var hints=db.query("SELECT owner_jiacn,task_id FROM agent_team_attempt WHERE "+ACTOR+"AND execution_id=? AND run_id=?",

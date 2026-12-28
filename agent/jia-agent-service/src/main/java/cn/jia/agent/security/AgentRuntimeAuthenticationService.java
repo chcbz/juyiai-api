@@ -306,6 +306,14 @@ public class AgentRuntimeAuthenticationService implements cn.jia.agent.service.A
         bindings.entrySet().removeIf(entry -> entry.getValue().sessionId().equals(sessionId));
     }
 
+    /** Local liveness hint for an already authenticated proof. Identity only, never a credential or a fence. */
+    public Object currentChannelIdentity(Proof proof) {
+        if (proof == null) return null;
+        var binding = bindings.get(proof.scope());
+        return binding != null && binding.proof().equals(proof) && binding.connected().getAsBoolean()
+                && bindings.get(proof.scope()) == binding ? binding.channelIdentity() : null;
+    }
+
     public boolean isCurrentBinding(String sessionId, String tenantId, String clientId,
             String ownerJiacn, String agentId, String runtimeInstanceId) {
         var scope = new AgentRuntimeAuthentication.Scope(tenantId, clientId, ownerJiacn, agentId, runtimeInstanceId);
@@ -416,9 +424,10 @@ public class AgentRuntimeAuthenticationService implements cn.jia.agent.service.A
     static boolean validAgentReference(String agent) { return agent != null && AGENT_REFERENCE.matcher(agent).matches(); }
     static boolean validToken(String token) { return token != null && token.matches("rts1_[0-9a-f]{64}"); }
     static IllegalArgumentException denied() { return new IllegalArgumentException("AGENT_RUNTIME_UNAUTHENTICATED"); }
-    private record Binding(String sessionId, Proof proof, BooleanSupplier connected, Receipt enabledReceipt, Receipt disabledReceipt) {
+    private record Binding(String sessionId, Proof proof, BooleanSupplier connected, Receipt enabledReceipt, Receipt disabledReceipt,
+                           Object channelIdentity) {
         Binding(String sessionId,Proof proof,BooleanSupplier connected) {
-            this(sessionId,proof,connected,receipt(proof,true),receipt(proof,false));
+            this(sessionId,proof,connected,receipt(proof,true),receipt(proof,false),new Object());
         }
         private static Receipt receipt(Proof proof,boolean enabled) {
             var scope=proof.scope();

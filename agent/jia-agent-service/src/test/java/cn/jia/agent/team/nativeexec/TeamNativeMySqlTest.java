@@ -59,6 +59,7 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         when(teams.capability(eq(actor),eq("notice:1"),eq("base"),anyLong(),anyBoolean())).thenReturn(new TeamStore.Capability(PROTOCOL,route,false,1,1));
         when(auth.withFence(eq(proof),eq(false),any())).thenAnswer(i->i.<Supplier<Object>>getArgument(2).get());
         when(runtimes.findInScope("tenant","client","actor")).thenReturn(new AgentRuntimeEntity().setAgentId("actor").setOwnerJiacn("vendor").setBindingId(9L));
+        when(auth.currentChannelIdentity(any())).thenReturn(new Object());
         var otherInstall=new AgentRuntimeAuthenticationService.Proof(proof.scope(),"other","host",2,"not-a-secret",5,1);
         when(auth.currentRegisteredProof("tenant","client","actor")).thenReturn(otherInstall);
         service.commands(otherInstall,"notice:1");
@@ -68,6 +69,14 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         service.commands(previous,"notice:1");
         assertTrue(service.available(s,plan.template(),target));
         when(auth.currentRegisteredProof("tenant","client","actor")).thenReturn(proof);
+        assertFalse(service.available(s,plan.template(),target));
+        assertFalse(service.eligible(current,"base"));
+        service.commands(proof,"notice:1 campaign:1 campaign-trio:1");
+        assertTrue(service.available(s,plan.template(),target));
+        when(auth.currentChannelIdentity(proof)).thenReturn(null);
+        assertFalse(service.available(s,plan.template(),target));
+        assertTrue(service.commands(proof,"notice:1").isEmpty());
+        when(auth.currentChannelIdentity(proof)).thenReturn(new Object());
         assertFalse(service.available(s,plan.template(),target));
         assertFalse(service.eligible(current,"base"));
         service.commands(proof,"notice:1 campaign:1 campaign-trio:1");
@@ -100,9 +109,31 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         when(members.findByTaskAndAgentForUpdate("tenant","client","buyer","task","actor")).thenReturn(new AgentTaskMemberEntity().setMemberStatus("working"));
         when(work.updateActiveLeaseByVersion(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyLong(),anyLong(),anyLong(),any()))
                 .thenAnswer(i->{ var d=i.<AgentTaskWorkItemDTO>getArgument(11); w.setLeaseUntil(d.getLeaseUntil()).setStatus(d.getStatus()).setVersion(w.getVersion()+1); return 1; });
-        tx.executeWithoutResult(st->service.enqueue(current,new DispatchPorts.Claim("base","work",1,"execution","run",until)));
-        assertTrue(new NativeAttempts(db).inbox("tenant","client","actor","buyer").isEmpty());
+        var promo=new TeamScope("tenant","client","buyer","promo");
+        tx.executeWithoutResult(st->{
+            inboxPlan(db,s,run,plan.template());
+            inboxPlan(db,promo,run,"campaign:1");
+            service.enqueue(current,new DispatchPorts.Claim("base","work",1,"execution","run",until));
+        });
+        // An older full page for the same actor must not hide the notice after a template downgrade.
+        String promoBinding=canonical(Map.of("child",Map.of("actor",actor,"plan",run.planId())));
+        for (int i=0;i<16;i++) db.update("""
+                INSERT INTO agent_team_attempt (tenant_id,client_id,owner_jiacn,task_id,work_item_id,attempt_no,execution_id,
+                    run_id,generation,node_id,phase,active,version,binding_json,evidence_json,next_wake_at)
+                VALUES ('tenant','client','buyer','promo',?,1,?,'run',1,'base','CLAIMED',1,1,?,'{}',?)
+                ""","work-"+i,"promo-"+i,promoBinding,until-1000);
+        var inbox=new NativeAttempts(db);
+        var notice=Set.of("notice:1");
+        assertTrue(inbox.inbox("tenant","client","actor","buyer",notice).isEmpty());
+        var full=inbox.inbox("tenant","client","actor","vendor",Set.of("notice:1","campaign:1","campaign-trio:1"));
+        assertEquals(16,full.size());
+        assertTrue(full.stream().allMatch(h->promo.equals(h.scope())));
+        assertEquals(List.of(new NativeAttempts.Hint(s,"execution","run")),inbox.inbox("tenant","client","actor","vendor",notice));
         assertTrue(service.commands(proof,"notice:1  campaign:1 campaign-trio:1").isEmpty());
+        assertFalse(service.eligible(current,"base"));
+        assertEquals(1,service.commands(proof,"notice:1").size());
+        assertTrue(service.eligible(current,"base"));
+        when(auth.currentChannelIdentity(proof)).thenReturn(new Object());
         assertFalse(service.eligible(current,"base"));
         var cmd=service.commands(proof,"notice:1").getFirst();
         BiFunction<String,Map<String,Object>,Map<String,Object>> call=(a,m)->map(service.post(proof,"execution","run",a,"",m));
@@ -147,5 +178,12 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         });
         verify(usage).reconcile(s.billing(),"execution",0,false);
         assertThrows(TeamFailure.class,()->call.apply("renew",fence));
+    }
+    private static void inboxPlan(JdbcTemplate db,TeamScope scope,Run run,String template) {
+        new TeamStore(db).start(scope,run);
+        db.update("""
+                INSERT INTO agent_team_plan (tenant_id,client_id,owner_jiacn,task_id,plan_id,plan_digest,frozen_json,quote_id,expires_at,created_at)
+                VALUES (?,?,?,?,?,'digest',?,'quote',1,0)
+                """,scope.tenantId(),scope.clientId(),scope.ownerJiacn(),scope.taskId(),run.planId(),canonical(Map.of("plan",Map.of("template",template))));
     }
 }
