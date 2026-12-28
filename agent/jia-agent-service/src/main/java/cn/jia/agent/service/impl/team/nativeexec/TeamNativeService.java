@@ -32,7 +32,7 @@ import static cn.jia.agent.service.impl.team.nativeexec.NativeWire.*;
 @Service
 @Profile("!prod & !production")
 @ConditionalOnProperty(name="cyf.team.native-isolated-enabled",havingValue="true")
-public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gateway, TeamCandidates.Route {
+public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gateway, TeamCandidates.Route, TeamSupplyService.Evidence {
     // Local discovery hints only. Never retain a Proof or its token verifier.
     private record Session(AgentRuntimeAuthentication.Scope subject,String boot,Object channel) {}
     private record Declaration(Set<String> templates,long observedNanos) {}
@@ -125,14 +125,24 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
                 || !(template.equals("notice:1") || enabled("native-promotion") && Set.of("campaign:1","campaign-trio:1").contains(template))) return null;
         var cap=teams.capability(e,template,t.slot(),now(),false);
         if (cap==null || !PROTOCOL.equals(cap.revision()) || !t.routeDigest().equals(cap.routeDigest())) return null;
+        var proof=registered(e);
+        return proof!=null && t.routeDigest().equals(routeDigest(proof.installationId(),proof.hostId())) ? proof : null;
+    }
+    // Initial publication cannot depend on a capability row that has not been written yet.
+    @Override public String verifiedRoute(TeamState.Executor e,String template) {
+        if (!enabled("native-isolated-enabled") || !safe(e.agentId())
+                || !("notice:1".equals(template) || enabled("native-promotion") && Set.of("campaign:1","campaign-trio:1").contains(template))) return null;
+        var proof=registered(e);
+        return proof!=null && declared(proof,template) ? routeDigest(proof.installationId(),proof.hostId()) : null;
+    }
+    private Proof registered(TeamState.Executor e) {
         Proof p;
         try { p=auth.currentRegisteredProof(e.tenantId(),e.clientId(),e.agentId()); }
         catch (IllegalArgumentException offline) { return null; }
         var r=runtimes.findInScope(e.tenantId(),e.clientId(),e.agentId());
         if (p==null || r==null || !e.ownerJiacn().equals(p.scope().ownerJiacn()) || !e.agentId().equals(p.scope().agentId())
                 || !e.tenantId().equals(p.scope().tenantId()) || !e.clientId().equals(p.scope().clientId())
-                || !e.agentId().equals(r.getAgentId()) || !e.ownerJiacn().equals(r.getOwnerJiacn()) || !Objects.equals(e.bindingId(),r.getBindingId())
-                || !t.routeDigest().equals(routeDigest(p.installationId(),p.hostId()))) return null;
+                || !e.agentId().equals(r.getAgentId()) || !e.ownerJiacn().equals(r.getOwnerJiacn()) || !Objects.equals(e.bindingId(),r.getBindingId())) return null;
         return p;
     }
     @Override public boolean eligible(Current c,String node) {
