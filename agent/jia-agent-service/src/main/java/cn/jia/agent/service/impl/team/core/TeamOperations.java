@@ -7,8 +7,8 @@ import cn.jia.agent.team.TeamState.Target;
 import org.springframework.stereotype.Service;
 import java.util.*;
 import java.util.function.BiFunction;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
-import static cn.jia.agent.service.impl.team.core.TeamJson.*;
+import static cn.jia.agent.team.TeamFailure.*;
+import static cn.jia.agent.team.TeamJson.*;
 import static cn.jia.agent.service.impl.team.core.TeamRequests.*;
 
 /** Shared owner receipt contract including SWAP. Lookup is in the original S transaction, before admission. */

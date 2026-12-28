@@ -9,7 +9,7 @@ import cn.jia.agent.exception.AgentTaskWorkspaceException;
 import cn.jia.agent.service.*;
 import cn.jia.agent.service.AgentTaskEventBroker.TaskScope;
 import cn.jia.agent.service.impl.team.core.TeamAuthority;
-import cn.jia.agent.service.impl.team.core.TeamFailure;
+import cn.jia.agent.team.TeamFailure;
 import cn.jia.agent.service.impl.team.core.TeamEventService;
 import cn.jia.agent.team.*;
 import cn.jia.agent.team.TeamState.*;

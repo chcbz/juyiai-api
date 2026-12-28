@@ -1,8 +1,10 @@
 package cn.jia.agent.service.impl.team.core;
 
+import cn.jia.agent.team.TeamJson;
+import cn.jia.agent.team.TeamFields;
 import cn.jia.agent.team.TeamPlan;
 import java.util.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
+import static cn.jia.agent.team.TeamFailure.*;
 
 /** All new public commands are closed objects; the returned structure is the idempotency payload. */
 public final class TeamRequests {
@@ -81,16 +83,9 @@ public final class TeamRequests {
         if (!optional.isEmpty()) keys.addAll(List.of(optional.split(" ")));
         require(keys.containsAll(m.keySet()));
     }
-    public static String text(Map<String,?> m, String key) {
-        if (!(m.get(key) instanceof String s) || !TeamPlan.id(s)) throw invalid();
-        return s;
-    }
+    public static String text(Map<String,?> m, String key) { return TeamFields.text(m,key); }
     private static void hash(Map<String,Object> m, String key) { require(text(m,key).matches("[0-9a-f]{64}")); }
-    public static long decimal(Map<String,?> m, String key) {
-        String value = text(m,key);
-        require(value.matches("0|[1-9][0-9]{0,18}"));
-        try { return Long.parseLong(value); } catch (NumberFormatException overflow) { throw invalid(); }
-    }
+    public static long decimal(Map<String,?> m, String key) { return TeamFields.decimal(m,key); }
     private static void positive(Map<String,Object> m, String key) { require(decimal(m,key)>0); }
     private static void small(Map<String,Object> m, String key, int min, int max) {
         require(m.get(key) instanceof Integer i && i >= min && i <= max);
@@ -99,10 +94,7 @@ public final class TeamRequests {
         if (!(m.get(key) instanceof List<?> l) || l.size()<min || l.size()>max) throw invalid();
         return l;
     }
-    @SuppressWarnings("unchecked") public static Map<String,Object> map(Object o) {
-        if (!(o instanceof Map<?,?>)) throw invalid();
-        return (Map<String,Object>)o;
-    }
+    public static Map<String,Object> map(Object o) { return TeamFields.map(o); }
     @SuppressWarnings("unchecked") public static List<Map<String,Object>> items(Map<String,Object> m,String key) {
         return (List<Map<String,Object>>)m.getOrDefault(key,List.of());
     }

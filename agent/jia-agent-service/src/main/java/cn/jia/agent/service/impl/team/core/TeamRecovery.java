@@ -5,7 +5,7 @@ import cn.jia.agent.team.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import java.util.List;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
+import static cn.jia.agent.team.TeamFailure.*;
 
 /** Durable hand-off to task. Only local, transaction joining collaborators under the root lock. */
 @Service
@@ -66,7 +66,7 @@ public class TeamRecovery implements TeamWakeups {
         }
     }
     private static long nextRecruit(long now,long deadline,RuntimeException rejected) {
-        if (rejected instanceof TeamFailure f && f.readinessPending()) {
+        if (rejected instanceof TeamReadinessPending) {
             // Allow dispatch or runtime to recover before a short mandate expires.
             return Math.min(deadline,now+Math.clamp((deadline-now)/2,1000L,30000L));
         }

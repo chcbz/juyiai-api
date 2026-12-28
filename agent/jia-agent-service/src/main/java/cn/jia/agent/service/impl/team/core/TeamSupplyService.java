@@ -1,5 +1,7 @@
 package cn.jia.agent.service.impl.team.core;
 
+import cn.jia.agent.team.TeamJson;
+import cn.jia.agent.team.TeamFailure;
 import cn.jia.agent.hosting.HostingRentApplicationException;
 import cn.jia.agent.service.AgentHostingWorkAdmission;
 import cn.jia.agent.service.AgentIdentityService;
@@ -20,7 +22,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import java.util.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
+import static cn.jia.agent.team.TeamFailure.*;
 import static cn.jia.agent.service.impl.team.core.TeamSupplyApproval.*;
 
 /** Provider consent only. Never toggles public assignment policy or touches existing orders. */

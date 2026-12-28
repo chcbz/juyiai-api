@@ -1,15 +1,15 @@
 package cn.jia.agent.service.impl.team.nativeexec;
 
 import cn.jia.agent.service.SkillCanonicalJson;
-import cn.jia.agent.service.impl.team.core.TeamJson;
+import cn.jia.agent.team.TeamJson;
 import cn.jia.agent.service.impl.team.dispatch.TeamExchange.*;
 import cn.jia.agent.team.TeamPlan;
 import java.nio.ByteBuffer;
 import java.nio.charset.*;
 import java.security.*;
 import java.util.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
-import static cn.jia.agent.service.impl.team.core.TeamJson.*;
+import static cn.jia.agent.team.TeamFailure.*;
+import static cn.jia.agent.team.TeamJson.*;
 import static cn.jia.agent.service.impl.team.nativeexec.NativeAttempts.*;
 
 /** Closed team-node-1 shapes. The v6 schema-2 manifest intentionally has a DIFFERENT preimage. */

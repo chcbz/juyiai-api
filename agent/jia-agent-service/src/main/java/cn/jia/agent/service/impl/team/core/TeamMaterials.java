@@ -8,7 +8,7 @@ import cn.jia.agent.service.*;
 import cn.jia.agent.team.*;
 import org.springframework.stereotype.Service;
 import java.util.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
+import static cn.jia.agent.team.TeamFailure.*;
 import static cn.jia.agent.service.impl.team.core.TeamRequests.*;
 
 /** Reuse the existing root-locked input catalogue (active owner file, relation and immutable version). */

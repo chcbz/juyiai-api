@@ -1,7 +1,7 @@
 package cn.jia.agent.service.impl.team.close;
 
-import cn.jia.agent.service.impl.team.core.TeamFailure;
-import cn.jia.agent.service.impl.team.core.TeamJson;
+import cn.jia.agent.team.TeamFailure;
+import cn.jia.agent.team.TeamJson;
 import cn.jia.agent.service.impl.team.core.TeamTemplates;
 import cn.jia.agent.service.impl.team.dispatch.TeamExchange.*;
 import cn.jia.agent.team.TeamPlan;

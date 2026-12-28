@@ -6,7 +6,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
 import java.util.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
+import static cn.jia.agent.team.TeamFailure.*;
 
 /** No synthetic fee or capability fallback. Existing reads/close do not consult the new-order switch. */
 @Service
@@ -57,7 +57,7 @@ public class TeamPolicy {
             var part=p.part();
             if (!found.add(part)) throw unavailable();
             // Leadership may change between the scheduler's readiness check and signing.
-            if (!p.ready(s)) throw part==TeamPorts.Part.DISPATCH ? waitingForDispatch() : unavailable();
+            if (!p.ready(s)) throw part==TeamPorts.Part.DISPATCH ? TeamReadinessPending.dispatch() : unavailable();
         }
         if (!found.equals(EnumSet.allOf(TeamPorts.Part.class))) throw unavailable();
         provider(TeamPorts.Chat.class); provider(TeamPorts.Dispatch.class);

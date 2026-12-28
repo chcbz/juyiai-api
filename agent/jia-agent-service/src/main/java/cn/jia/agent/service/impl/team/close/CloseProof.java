@@ -7,8 +7,8 @@ import cn.jia.agent.team.TeamAccess.*;
 import java.security.*;
 import java.util.*;
 import static java.nio.charset.StandardCharsets.UTF_8;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
-import static cn.jia.agent.service.impl.team.core.TeamJson.*;
+import static cn.jia.agent.team.TeamFailure.*;
+import static cn.jia.agent.team.TeamJson.*;
 
 /** Pure checks on a trusted seal. Never interprets text as an instruction or writes partial facts. */
 final class CloseProof {

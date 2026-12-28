@@ -2,13 +2,13 @@ package cn.jia.agent.service.impl.team.replacement;
 
 import cn.jia.agent.dao.*;
 import cn.jia.agent.entity.*;
-import cn.jia.agent.service.impl.team.core.TeamFailure;
+import cn.jia.agent.team.TeamFailure;
 import cn.jia.agent.team.*;
 import cn.jia.agent.team.TeamState.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import java.util.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
+import static cn.jia.agent.team.TeamFailure.*;
 import static cn.jia.agent.service.impl.team.replacement.SwapRules.*;
 
 /** All queries run behind the existing S root. No model, wallet or execution side effects. */
@@ -33,7 +33,7 @@ final class SwapRows {
                 (r,i)->r.getString(1),s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),
                 c.run().planId(),c.run().generation(),c.frozen().authorityDigest());
         if (sources.size()!=1) throw stale();
-        return cn.jia.agent.service.impl.team.core.TeamJson.read(sources.getFirst(),String.class);
+        return cn.jia.agent.team.TeamJson.read(sources.getFirst(),String.class);
     }
     record Failure(List<String> failed,List<String> slots,Set<String> changed,boolean contribution) {}
     Failure inspect(Current c) {

@@ -7,7 +7,7 @@ import cn.jia.agent.team.*;
 import cn.jia.agent.team.TeamState.*;
 import org.springframework.stereotype.Component;
 import java.util.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
+import static cn.jia.agent.team.TeamFailure.*;
 import static cn.jia.agent.service.impl.team.core.TeamPlans.id;
 
 @Component

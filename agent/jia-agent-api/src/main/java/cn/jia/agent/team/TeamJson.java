@@ -1,4 +1,4 @@
-package cn.jia.agent.service.impl.team.core;
+package cn.jia.agent.team;
 
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -7,7 +7,7 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.util.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
+import static cn.jia.agent.team.TeamFailure.*;
 
 /** UTF-8 byte order, not UTF-16 natural order. Semantic sets are ordered by their owner before encoding. */
 public final class TeamJson {

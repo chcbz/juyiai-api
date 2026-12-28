@@ -9,7 +9,7 @@ import cn.jia.agent.team.*;
 import cn.jia.agent.team.TeamState.*;
 import org.springframework.stereotype.Service;
 import java.util.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
+import static cn.jia.agent.team.TeamFailure.*;
 import static cn.jia.agent.service.impl.team.core.TeamRequests.*;
 
 /** Uses the same picker and exact quote authority as single orders. No provider-owner deduplication. */
@@ -77,7 +77,7 @@ public class TeamCandidates {
         var route=teamPolicy.provider(Route.class);
         try {
             for (var group:List.of(targets,alternates)) for (var target:group) {
-                if (!online(target.executor()) || !route.available(s,template,target)) throw waitingForRuntime();
+                if (!online(target.executor()) || !route.available(s,template,target)) throw TeamReadinessPending.runtime();
             }
         } catch (AgentTaskExecutionGrantException | AgentBizException | HostingRentApplicationException rejected) {
             throw stale();

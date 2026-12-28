@@ -5,7 +5,7 @@ import cn.jia.agent.exception.AgentTaskWorkspaceException;
 import cn.jia.agent.hosting.HostingRentApplicationException;
 import cn.jia.agent.hosting.HostingRentHttp;
 import cn.jia.agent.service.impl.team.core.TeamEventService;
-import cn.jia.agent.service.impl.team.core.TeamFailure;
+import cn.jia.agent.team.TeamFailure;
 import cn.jia.agent.service.AgentTaskEventAccessService;
 import cn.jia.agent.service.AgentTaskEventAccessService.AuthorizedSubject;
 import cn.jia.agent.service.AgentTaskEventReplayService;

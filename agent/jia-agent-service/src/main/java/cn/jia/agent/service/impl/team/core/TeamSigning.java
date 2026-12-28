@@ -10,7 +10,7 @@ import cn.jia.agent.team.TeamState.*;
 import cn.jia.economy.task.TeamBilling;
 import org.springframework.stereotype.Service;
 import java.util.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
+import static cn.jia.agent.team.TeamFailure.*;
 import static cn.jia.agent.service.impl.team.core.TeamPlans.*;
 import static cn.jia.agent.service.impl.team.core.TeamCandidates.*;
 

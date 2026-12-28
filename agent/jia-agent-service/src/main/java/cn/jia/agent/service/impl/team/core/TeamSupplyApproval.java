@@ -1,11 +1,13 @@
 package cn.jia.agent.service.impl.team.core;
 
+import cn.jia.agent.team.TeamJson;
+import cn.jia.agent.team.TeamFailure;
 import cn.jia.agent.service.AgentTaskExecutionGrantService.Scope;
 import cn.jia.agent.team.TeamState.Executor;
 import cn.jia.economy.task.TeamBilling.Member;
 import java.math.BigInteger;
 import java.util.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
+import static cn.jia.agent.team.TeamFailure.*;
 import static cn.jia.agent.service.impl.team.core.TeamRequests.*;
 
 /** Closed platform declaration. Keep the exact, typed decimal strings for audit and consent. */

@@ -1,6 +1,6 @@
 package cn.jia.agent.service.impl.team.nativeexec;
 
-import cn.jia.agent.service.impl.team.core.TeamFailure;
+import cn.jia.agent.team.TeamFailure;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import java.nio.file.*;

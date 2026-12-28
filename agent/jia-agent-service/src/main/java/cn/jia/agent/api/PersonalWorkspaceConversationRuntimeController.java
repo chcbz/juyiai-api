@@ -1,8 +1,8 @@
 package cn.jia.agent.api;
 
 import cn.jia.core.entity.JsonRequest;
-import cn.jia.agent.service.impl.team.core.TeamFailure;
-import cn.jia.agent.service.impl.team.core.TeamJson;
+import cn.jia.agent.team.TeamFailure;
+import cn.jia.agent.team.TeamJson;
 import cn.jia.agent.service.impl.team.nativeexec.TeamNativeService;
 import java.util.Map;
 import java.util.Collections;

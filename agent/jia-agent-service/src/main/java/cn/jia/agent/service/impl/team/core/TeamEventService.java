@@ -1,5 +1,6 @@
 package cn.jia.agent.service.impl.team.core;
 
+import cn.jia.agent.team.TeamFailure;
 import cn.jia.agent.service.AgentTaskEventBroker;
 import cn.jia.agent.service.AgentTaskEventBroker.TaskScope;
 import cn.jia.agent.team.TeamAccess;

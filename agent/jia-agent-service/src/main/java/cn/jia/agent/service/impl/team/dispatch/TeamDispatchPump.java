@@ -10,7 +10,7 @@ import cn.jia.agent.team.TeamState.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import java.util.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
+import static cn.jia.agent.team.TeamFailure.*;
 
 /** Each claim and each attempt recovery gets its own root transaction. A denied sibling must not
  * roll back a valid claim. A hint conveys neither a grant nor a version fence for its siblings. */
