@@ -243,9 +243,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
 
     }
     private int phase(String phase) {return db.queryForObject("select count(*) from agent_team_attempt where phase=?",Integer.class,phase);}
-    private void poll() throws Exception {
+    private void poll() throws Exception { poll(false); }
+    private void poll(boolean announceOnly) throws Exception {
         var p=new ProcessBuilder(System.getenv("CYF_GSS_NODE_BIN"),Path.of(System.getenv("CYF_GSS_RUNTIME_TEST_SOURCE"),"conf/codex-bridge/test/fixtures/team-delivery-http.mjs").toString()).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.INHERIT).start();
-        try(var out=p.getOutputStream()){out.write(new ObjectMapper().writeValueAsBytes(Map.of("origin",origin,"sessions",sessions,"root",httpDirectory.toString(),"template",template(),"dropConsumeAck",dropConsumeAck)));}
+        try(var out=p.getOutputStream()){out.write(new ObjectMapper().writeValueAsBytes(Map.of("origin",origin,"sessions",sessions,"root",httpDirectory.toString(),"template",template(),"announceOnly",announceOnly,"dropConsumeAck",!announceOnly && dropConsumeAck)));}
         try {assertTrue(p.waitFor(60,TimeUnit.SECONDS)); assertEquals(0,p.exitValue());} finally {p.destroy();}
     }
     private String provider(String id) { return switch(id) {case "agt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"->worker;case "agt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"->lead;case "agt_dddddddddddddddddddddddddddddddd"->"owner-d";default->"owner-c";}; }
@@ -475,7 +476,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 "replacementPolicy",Map.of("enabled",false,"alternates",List.of(),"lockedSlots",List.of("copy"),"maxChanges",0,"expiresAtMs","0"));
     }
 
-    private void startHttp() throws Exception {
+    private void startHttp() throws Exception { startHttp(true); }
+    private void startHttp(boolean declareTeam) throws Exception {
         signingKey = new byte[32]; new SecureRandom().nextBytes(signingKey);
         var decoder = NimbusJwtDecoder.withSecretKey(new SecretKeySpec(signingKey, "HmacSHA256"))
                 .macAlgorithm(MacAlgorithm.HS256).build();
@@ -518,6 +520,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             if(!OWNER.equals(provider(id))) policy(id,true,0);
             else assertEquals(false,request("@/agent/"+id+"/external-service-policy","",null,OWNER,PAYER,200).get("enabled"));
         }
+        if (declareTeam) poll(true);
     }
     private void installDispatcher(org.apache.catalina.Context context, AnnotationConfigWebApplicationContext httpContext) {
         var wrapper=Tomcat.addServlet(context, "dispatcher", new DispatcherServlet(httpContext)); wrapper.setLoadOnStartup(1); wrapper.setAsyncSupported(true);
@@ -677,7 +680,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         request("","",null,"other","other",404);request("","",null,OWNER,"other",404);
         assertEquals(trio?1800:1840,balance("test-wallet"));
         assertEquals(1,db.queryForObject("select count(*) from chat_bounty_binding where conversation_id is not null",Integer.class));
-        if (policyCycle) policy(a,false,3); // Only new orders are closed, the signed one must still settle.
+        if (policyCycle) {
+            policy(a,false,3);
+            // Recheck new-order exclusions after opt-out; the signed order must still settle.
+            services.getEnvironment().getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource(
+                    "stop-new-providers",Map.of("cyf.team.grey-policy-agent-ids","")));
+        }
         if (unbindWorker) detach(a);
         int expectedClaims=unbindWorker?1:2;
         tick();assertEquals(expectedClaims,phase("CLAIMED"));
@@ -875,11 +883,24 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     @Test void delegatedReplacement()throws Exception{trio=true;exercise();}
     @Test void delegatedCancellation()throws Exception{trio=true;cancelOnly=true;exercise();}
     @Test void liveDiscussionIsNotEnoughToClaimATeamRoute() throws Exception {
-        setup("owner-b","owner-a");startHttp();
+        setup("owner-b","owner-a");startHttp(false);
         String id="agt_"+"a".repeat(32);
         var executor=new TaskDeliberationRuntimeLookup.Scope(TENANT,CLIENT,worker,id);
+        assertTrue(ready.ready(executor));
+        var undeclared=request("/previews","preview-no-boot-001",preview(),OWNER,PAYER,200);
+        assertEquals(false,undeclared.get("available"));
+        assertEquals(List.of("NOT_ELIGIBLE"),undeclared.get("reasons"));
+        poll(true);
         var old=manualConfirmation(PREVIEW);
         var environment=services.getEnvironment();
+        String providers="cyf.team.grey-policy-agent-ids";
+        environment.getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("remove-provider",
+                Map.of(providers,"agt_"+"b".repeat(32))));
+        assertFalse(environment.getProperty(providers).contains(id));
+        rejectStale(old,"confirm-removed-owner-001");
+        var removed=request("/previews","preview-removed-owner-001",preview(),OWNER,PAYER,200);
+        assertEquals(false,removed.get("available"));
+        environment.getPropertySources().remove("remove-provider");
         String flag="cyf.team.native-promotion";
         environment.getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("stop-promotion",Map.of(flag,"false")));
         assertEquals("false",environment.getProperty(flag));
