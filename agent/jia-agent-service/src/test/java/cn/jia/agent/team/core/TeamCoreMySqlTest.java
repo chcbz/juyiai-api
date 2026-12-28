@@ -36,6 +36,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
     private TeamRecovery recovery;
     private final AtomicReference<AgentTaskExecutionGrantEntity> parent=new AtomicReference<>();
     private final AtomicBoolean detached=new AtomicBoolean();
+    private final Set<String> unavailableSlots=new HashSet<>();
     private final Map<String,AgentTaskWorkItemEntity> items=new ConcurrentHashMap<>();
     private final AtomicLong policyRevision=new AtomicLong(3);
     private final AtomicInteger memberLimit=new AtomicInteger(3);
@@ -93,8 +94,9 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
                     .setBindingId(binding(agent)).setLifecycleStatus("ACTIVE");
             identity.setTenantId("0"); identity.setClientId("client"); return identity;
         });
-        var candidates=new TeamCandidates(external,guards,identities,mock(AgentHostingWorkAdmission.class),ready,mock(AgentRuntimeDao.class),store);
         var policy=mock(TeamPolicy.class);
+        when(policy.provider(TeamCandidates.Route.class)).thenReturn((scope,template,target)->!unavailableSlots.contains(target.slot()));
+        var candidates=new TeamCandidates(external,guards,identities,mock(AgentHostingWorkAdmission.class),ready,mock(AgentRuntimeDao.class),store,policy);
         when(policy.newOrder(S)).thenAnswer(call->new TeamPolicy.Rules("r1","fee1",memberLimit.get(),2,50,2,600,List.of(2,3),List.of("campaign:1","campaign-trio:1"),true));
         var chat=mock(TeamPorts.Chat.class);
         when(chat.bind(eq(S),anyString(),eq(1L),anyString(),any())).thenAnswer(call->{
@@ -227,6 +229,14 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
             store.advance(S,1,next); assertEquals(next,store.run(S)); return true;
         });
     }
+    @Test void deliberationReadyDoesNotBypassTeamRouteAtPreviewOrSigning() {
+        var command=confirmBody();
+        unavailableSlots.add("story");
+        var refused=tasks.post(S,PAYER,"PREVIEW","preview-no-route-001","",preview());
+        assertEquals(false,refused.get("available")); assertEquals(List.of("NOT_ELIGIBLE"),refused.get("reasons"));
+        assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",command)).code());
+        assertEquals(0,count("HELD")); assertEquals(0,count("work"));
+    }
     @Test void switchReopenedDoesNotRestorePreviewOrVisibleReceipt() {
         var command=confirmBody(); policyRevision.addAndGet(2);
         assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",command)).code());
@@ -286,6 +296,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         assertTrue(recovery.due("0","client",init,10).isEmpty());
         db.update("UPDATE agent_team_intent SET next_wake_at=1 WHERE kind='INIT'");
         detached.set(false); policyRevision.incrementAndGet(); // closing new business does not revoke a signed order
+        unavailableSlots.add("story"); // new-order route checks must not block in-flight recovery
         var retry=recovery.due("0","client",init,10).getFirst();
         assertEquals(TeamWakeups.Outcome.INITIALIZED,recovery.process(retry));
         assertEquals(TeamWakeups.Outcome.SUPERSEDED,recovery.process(retry));
