@@ -58,8 +58,14 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         when(authority.requireTarget(eq(s),eq("plan"),eq(1L),eq("base"),eq("work"),eq(actor),anyBoolean())).thenReturn(target);
         when(teams.capability(eq(actor),eq("notice:1"),eq("base"),anyLong(),anyBoolean())).thenReturn(new TeamStore.Capability(PROTOCOL,route,false,1,1));
         when(auth.withFence(eq(proof),eq(false),any())).thenAnswer(i->i.<Supplier<Object>>getArgument(2).get());
-        when(auth.currentRegisteredProof("tenant","client","actor")).thenReturn(proof);
         when(runtimes.findInScope("tenant","client","actor")).thenReturn(new AgentRuntimeEntity().setAgentId("actor").setOwnerJiacn("vendor").setBindingId(9L));
+        var otherInstall=new AgentRuntimeAuthenticationService.Proof(proof.scope(),"other","host",2,"not-a-secret",5,1);
+        when(auth.currentRegisteredProof("tenant","client","actor")).thenReturn(otherInstall);
+        assertFalse(service.available(s,plan.template(),target));
+        when(auth.currentRegisteredProof("tenant","client","actor")).thenReturn(proof);
+        assertTrue(service.available(s,plan.template(),target));
+        assertFalse(service.available(new TeamScope("other","client","buyer","task"),plan.template(),target));
+        verifyNoInteractions(usage);
         when(usage.available(s.billing(),false,1000L)).thenReturn(true); when(usage.consume(s.billing(),"execution")).thenReturn(true);
         when(workspace.findVersion("tenant","client","buyer","file",1)).thenReturn(new PersonalWorkspaceVersionEntity().setStorageUri("private")
                 .setContentMimeType("text/plain").setContentHash(hash(bytes)).setByteLength((long)bytes.length));

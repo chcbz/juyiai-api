@@ -30,7 +30,7 @@ import static cn.jia.agent.service.impl.team.nativeexec.NativeWire.*;
 @Service
 @Profile("!prod & !production")
 @ConditionalOnProperty(name="cyf.team.native-isolated-enabled",havingValue="true")
-public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gateway {
+public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gateway, TeamCandidates.Route {
     private final NativeAttempts rows;
     private final TeamAuthority authority;
     private final TeamStore teams;
@@ -70,9 +70,16 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
     }
     private static Target target(Current c,String node) { return c.frozen().target(c.frozen().plan().node(node).slot()); }
     private static boolean last(Current c,String node) { return "FINAL".equals(c.frozen().plan().node(node).kind()); }
+    @Override public boolean available(TeamScope scope,String template,Target target) {
+        return online(scope,template,target)!=null;
+    }
     private Proof online(Current c,Target t) {
-        var e=t.executor(); String template=c.frozen().plan().template();
-        if (!ready(c.scope()) || !PROTOCOL.equals(t.capabilityRevision()) || !safe(e.agentId())
+        return online(c.scope(),c.frozen().plan().template(),t);
+    }
+    private Proof online(TeamScope scope,String template,Target t) {
+        var e=t.executor();
+        if (!scope.tenantId().equals(e.tenantId()) || !scope.clientId().equals(e.clientId())
+                || !ready(scope) || !PROTOCOL.equals(t.capabilityRevision()) || !safe(e.agentId())
                 || !(template.equals("notice:1") || enabled("native-promotion") && Set.of("campaign:1","campaign-trio:1").contains(template))) return null;
         var cap=teams.capability(e,template,t.slot(),now(),false);
         if (cap==null || !PROTOCOL.equals(cap.revision()) || !t.routeDigest().equals(cap.routeDigest())) return null;
