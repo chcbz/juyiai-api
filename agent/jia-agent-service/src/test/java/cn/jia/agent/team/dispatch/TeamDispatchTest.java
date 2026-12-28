@@ -186,6 +186,29 @@ class TeamDispatchTest {
         verify(work).finish(s,graph.items.get("merge"),"cancelled",false);
         verify(store).ref(s,2,new NodeRef("social","w-social","v1",1));
     }
+    @Test void recoveryCronDefaultsToTwoSecondsAndAcceptsOnlyShortContinuousCadences() {
+        job.onApplicationEvent(null);
+        verify(cron).register(new CronSchedule("client",job.getName(),"","0/2 * * * * *","UTC",CronSchedule.Misfire.COALESCE));
+        for (String seconds:List.of("*","0/1","*/3","0/4","*/5")) {
+            String expression=seconds+" * * * * *";
+            env.setProperty("cyf.team.recovery-cron",expression);
+            job.onApplicationEvent(null);
+            verify(cron).register(new CronSchedule("client",job.getName(),"",expression,"UTC",CronSchedule.Misfire.COALESCE));
+        }
+    }
+    @Test void unsafeRecoveryCronFailsStartupBeforeRegistrationEvenForRecoveryOnly() {
+        for (String expression:List.of("0 * * * * *","0/6 * * * * *","*/30 * * * * *","0/2 0 * * * *",
+                "*/2 * 9-17 * * *","@hourly","","0/0 * * * * *")) {
+            env.setProperty("cyf.team.recovery-cron",expression);
+            assertThrows(IllegalArgumentException.class,()->job.onApplicationEvent(null),expression);
+        }
+        env.setProperty("cyf.team.dispatch-enabled","false");
+        env.setProperty("cyf.team.recovery-enabled","true");
+        env.setProperty("cyf.team.recovery-cron","0 * * * * *");
+        assertThrows(IllegalArgumentException.class,()->job.onApplicationEvent(null));
+        assertFalse(job.registered(s));
+        verifyNoInteractions(cron);
+    }
     @Test void newOrdersRequireBothPartitionRegistrationAndExactlyOneLiveConsumer() {
         env.setActiveProfiles("grey");
         var swap=mock(Swap.class);
