@@ -264,6 +264,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private TeamBilling money;
     private TeamBilling.Usage usage;
     private TeamMeterReconciliation meter;
+    private boolean receiptRequired;
     long balance(String id){return db.queryForObject("SELECT balance_wen FROM economy_account WHERE account_id=?",Long.class,id);}
 
     private void setup(String lead,String worker) throws Exception {
@@ -405,7 +406,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             return posting.post(command);
         };
         money=new cn.jia.economy.team.TeamBillingService(db,ledger,payouts,gate,new ObjectMapper());
-        usage=new cn.jia.economy.team.TeamUsageService(db,gate);
+        usage=new cn.jia.economy.team.TeamUsageService(db,gate,receiptRequired);
         meter=transactional(new cn.jia.economy.team.TeamMeterReconciliationService(db,gate),TeamMeterReconciliation.class);
         beans.registerSingleton("money",money);
         String t=TENANT,c=CLIENT,payer=PAYER,buyer=OWNER;
@@ -958,6 +959,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(trio?0:57,balance("earn-"+a));assertEquals(96,balance("earn-"+b));
         if(trio){assertEquals(57,balance("earn-"+d));assertEquals(38,balance("earn-"+c));}
         assertEquals(trio?9:7,db.queryForObject("SELECT balance_wen FROM economy_account WHERE purpose='PLATFORM_FEE'",Long.class));
+        if (receiptRequired) settleAcceptedCosts();
         assertEquals(0,db.queryForObject("SELECT count(*) FROM economy_team_usage WHERE state IN ('RESERVED','STARTED')",Integer.class));
     }
     @Test void failedSecondPayoutThenConcurrentAcceptanceRevisionAndCancellation() throws Exception {
@@ -1118,7 +1120,32 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     @Test void lostConsumeReceiptDoesNotReplayOrClearUnknownCostsOnCancel() throws Exception {
         dropConsumeAck=true; cancelOnly=true; exercise();
     }
+    @Test void acceptedResultsKeepPendingCostsUntilTrustedReceipts() throws Exception {
+        receiptRequired=true; exercise();
+    }
+    private void settleAcceptedCosts() throws Exception {
+        var executions=db.queryForList("SELECT execution_id FROM economy_team_usage WHERE state='STARTED' AND actual_micros IS NULL ORDER BY execution_id",String.class);
+        assertEquals(3,executions.size());
+        assertEquals(3000L,db.queryForObject("SELECT SUM(pending_micros) FROM economy_team_day",Long.class));
+        assertEquals(0L,db.queryForObject("SELECT SUM(spent_micros) FROM economy_team_day",Long.class));
+        for(int i=0;i<executions.size();i++) {
+            String execution=executions.get(i),call="synthetic-final-"+i;
+            long amount=300L+i;
+            String proof=sha(call+":"+execution+":"+amount);
+            assertEquals(TeamMeterReconciliation.Result.APPLIED,access.root(S,
+                    root->meter.reconcile(S.billing(),execution,call,proof,amount)));
+            assertEquals(TeamMeterReconciliation.Result.REPLAYED,access.root(S,
+                    root->meter.reconcile(S.billing(),execution,call,proof,amount)));
+        }
+        assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM economy_team_meter_receipt",Integer.class));
+        assertEquals(0L,db.queryForObject("SELECT SUM(pending_micros) FROM economy_team_day",Long.class));
+        assertEquals(903L,db.queryForObject("SELECT SUM(spent_micros) FROM economy_team_day",Long.class));
+        assertEquals(0,db.queryForObject("SELECT tripped FROM economy_team_control",Integer.class));
+        assertEquals("CAPTURED",request("","",null,OWNER,PAYER,200).get("holdState"));
+        assertEquals(1840,balance("test-wallet"));
+    }
     @Test void lateSyntheticReceiptDoesNotChargeCancelledBuyerOrReopenExecution() throws Exception {
+        receiptRequired=true;
         dropConsumeAck=true; cancelOnly=true; exercise();
         var executions=db.queryForList("SELECT execution_id FROM economy_team_usage ORDER BY execution_id",String.class);
         assertEquals(2,executions.size());
