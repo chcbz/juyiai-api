@@ -34,7 +34,7 @@ import static cn.jia.agent.service.impl.team.nativeexec.NativeWire.*;
 @ConditionalOnProperty(name="cyf.team.native-isolated-enabled",havingValue="true")
 public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gateway, TeamCandidates.Route {
     // Local discovery hints only. Never retain a Proof or its token verifier.
-    private record Session(AgentRuntimeAuthentication.Scope subject,String boot) {}
+    private record Session(AgentRuntimeAuthentication.Scope subject,String boot,Object channel) {}
     private record Declaration(Set<String> templates,long observedNanos) {}
     private static final int MAX_DECLARATIONS=4096;
     private static final long DECLARATION_TTL=TimeUnit.MINUTES.toNanos(5);
@@ -78,13 +78,16 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
     }
     private static Target target(Current c,String node) { return c.frozen().target(c.frozen().plan().node(node).slot()); }
     private static boolean last(Current c,String node) { return "FINAL".equals(c.frozen().plan().node(node).kind()); }
-    private Set<String> declare(Proof proof,String header) {
+    private Session session(Proof proof) {
+        var channel=auth.currentChannelIdentity(proof);
+        return channel==null?null:new Session(proof.scope(),boot(proof),channel);
+    }
+    private Set<String> declare(Session session,String header) {
         Set<String> templates=switch (header) {
             case "notice:1" -> Set.of("notice:1");
             case "notice:1 campaign:1 campaign-trio:1" -> Set.of("notice:1","campaign:1","campaign-trio:1");
             case null, default -> Set.of();
         };
-        var session=new Session(proof.scope(),boot(proof));
         synchronized (declarations) {
             if (templates.isEmpty()) declarations.remove(session);
             else {
@@ -95,7 +98,8 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
         return templates;
     }
     private boolean declared(Proof proof,String template) {
-        var session=new Session(proof.scope(),boot(proof));
+        var session=session(proof);
+        if (session==null) return false;
         synchronized (declarations) {
             var d=declarations.get(session);
             return d!=null && System.nanoTime()-d.observedNanos()<DECLARATION_TTL && d.templates().contains(template);
@@ -207,10 +211,13 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
         return rows.locate(s.tenantId(),s.clientId(),s.agentId(),s.ownerJiacn(),execution,run);
     }
     public List<Map<String,String>> commands(Proof proof,String header) {
-        var templates=declare(proof,header);
+        var session=session(proof);
+        if (session==null) return List.of();
+        var templates=declare(session,header);
         if (templates.isEmpty()) return List.of();
+        var supported=enabled("native-promotion")?templates:Set.of("notice:1");
         var s=proof.scope(); var out=new ArrayList<Map<String,String>>();
-        for (var h:rows.inbox(s.tenantId(),s.clientId(),s.agentId(),s.ownerJiacn())) {
+        for (var h:rows.inbox(s.tenantId(),s.clientId(),s.agentId(),s.ownerJiacn(),supported)) {
             try {
                 out.add(access(proof,h,false,(root,c,row,v)->{
                     var template=c.frozen().plan().template();
@@ -221,7 +228,7 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
                 }));
             } catch (TeamFailure lost) { if (lost.status()!=404 && lost.status()!=409) throw lost; }
         }
-        return List.copyOf(out);
+        return session.channel()==auth.currentChannelIdentity(proof)?List.copyOf(out):List.of();
     }
     private static String fence(Binding b,Map<String,Object> fence) {
         exact(fence,"version","token");
