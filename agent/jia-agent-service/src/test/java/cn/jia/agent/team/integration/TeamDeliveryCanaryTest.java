@@ -78,9 +78,9 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import tools.jackson.databind.ObjectMapper;
 
-/** Loopback HTTP + owned MySQL + isolated Runtime. Synthetic accounts, offers and cron registration;
+/** Loopback HTTP + owned MySQL + isolated Runtime. Synthetic accounts and offers;
  * real identity, eligibility, private storage, material grants, signing, task rows, chat, leases and ledger.
- * Only the control clock is driven by this fixture. No external model or production credentials. */
+ * Only resident* cases run the real scheduler; other cases advance the clock explicitly. No external model or production credentials. */
 @SuppressWarnings("unchecked")
 class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private static final String TENANT="t22grey",CLIENT="client",OWNER="buyer",TASK="task";
@@ -120,6 +120,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private AgentRuntimeAuthenticationService auth;
     private TeamNativeService nativeService;
     private TeamDispatchJob job;
+    private boolean resident;
+    private ResidentQueue queue;
 
     private AgentTaskCancellationServiceImpl cancellation;
     private AnnotationConfigApplicationContext services;
@@ -245,6 +247,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertTrue(ready.ready(new TaskDeliberationRuntimeLookup.Scope(TENANT,CLIENT,own,id)));
     }
     private void tick() {
+        assertFalse(resident,"resident tests must not invoke job handlers");
         job.executeScheduled(new ScheduledInvocation(TENANT,definition.occurrence(System.currentTimeMillis()),1L));
 
     }
@@ -299,6 +302,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 EconomyLedgerMapper.class, EconomyTaskBillingMapper.class, ControlledImageBridgeOperationMapper.class,
                 cn.jia.economy.mapper.EconomyHostingRentMapper.class, cn.jia.economy.mapper.EconomyHostingRenewalMapper.class,
                 HostingRentFinishingMapper.class, AgentPersonaBindingMapper.class,cn.jia.task.mapper.ScheduledWorkMapper.class,cn.jia.economy.mapper.TaskMembershipReceiptMapper.class)) config.addMapper(mapper);
+        if (resident) config.addMapper(cn.jia.task.mapper.CronScheduleMapper.class);
         var global = new GlobalConfig(); global.setIdentifierGenerator(new DefaultIdentifierGenerator());
         var factory = new MybatisSqlSessionFactoryBean(); factory.setDataSource(source);
         factory.setConfiguration(config); factory.setGlobalConfig(global);
@@ -469,10 +473,17 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         details=spy(detailService);
         var rows=new DispatchStore(db);var changes=new DispatchWork(work,meta);
         var pump=new TeamDispatchPump(access,policy,store,rows,changes,60000L);
-        var cron=mock(CronScheduleService.class);
-        doAnswer(i->{definition=i.getArgument(0);return null;}).when(cron).register(any());
-        job=new TeamDispatchJob(cron,new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT,CLIENT),recovery,rows,pump,env);
-        job.onApplicationEvent(null);beans.registerSingleton("job",job);
+        var partition=new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT,CLIENT);
+        if (resident) {
+            queue=new ResidentQueue(services,db,sql,manager,partition,recovery,rows,pump);
+            queue.start(httpDirectory);
+        } else {
+            var cron=mock(CronScheduleService.class);
+            doAnswer(i->{definition=i.getArgument(0);return null;}).when(cron).register(any());
+            beans.registerSingleton("manualClock",(SchedulingReadiness)()->true);
+            job=new TeamDispatchJob(cron,partition,recovery,rows,pump,env,beans.getBeanProvider(SchedulingReadiness.class));
+            job.onApplicationEvent(null);beans.registerSingleton("job",job);
+        }
         var dispatch=new TeamDispatch(access,policy,store,rows,changes,candidates,materials,beans.getBeanProvider(TeamDispatchJob.class));
         beans.registerSingleton("dispatch",dispatch);
         var executions=new PersonalWorkspaceExecutionDaoImpl(sql.getMapper(PersonalWorkspaceExecutionMapper.class),sql.getMapper(PersonalWorkspaceExecutionInputMapper.class),sql.getMapper(PersonalWorkspaceExecutionOutputMapper.class));
@@ -712,17 +723,47 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 m.put("replacementPolicy",preview().get("replacementPolicy"));
             }
             var p=request("/mandate-previews",PREVIEW,m,OWNER,PAYER,200);m.put("scopeDigest",p.get("scopeDigest"));
+            if (resident) queue.park();
             var mandate=request("/mandates",CONFIRM,m,OWNER,PAYER,200);assertEquals("ACTIVE",mandate.get("status"));
             assertEquals(mandate,request("/mandates",CONFIRM,m,OWNER,PAYER,200));assertEquals(2000,balance("test-wallet"));
-            if (cancelOnly) supply("a",false,1,200);
-            assertEquals(TeamWakeups.Outcome.SIGNED,recovery.process(recovery.due(TENANT,CLIENT,TeamWakeups.Kind.RECRUIT,1).getFirst()));
-            if (cancelOnly) {
+            if (resident) {
+                queue.stop();
+                var proof=auth.currentRegisteredProof(TENANT,CLIENT,b);
+                ready.remove("channel-b"); auth.disconnect("channel-b");
+                auth.bind("channel-b-new",proof,()->true);
+                registerDiscussion("channel-b-new",b,lead,proof);
+                queue.boot(true,true);
+                ResidentQueue.await("deferred until lead announces",()->db.queryForObject(
+                        "SELECT COUNT(*) FROM agent_team_mandate WHERE mandate_status='ACTIVE' AND recruit_at>? AND recruit_at<expires_at",
+                        Integer.class,System.currentTimeMillis())==1);
+                // First recovery can race the consumer's own first committed heartbeat. Keep
+                // the lead offline for another attempt after the consumer is verifiably ready.
+                long firstRetry=db.queryForObject("SELECT recruit_at FROM agent_team_mandate",Long.class);
+                ResidentQueue.await("runtime-specific retry",()->db.queryForObject(
+                        "SELECT COUNT(*) FROM agent_team_mandate WHERE mandate_status='ACTIVE' AND recruit_at>? AND recruit_at<expires_at",
+                        Integer.class,firstRetry)==1);
+                assertEquals(2000,balance("test-wallet"));
+                poll(true);
+                ResidentQueue.await("mandate signed",()->db.queryForObject(
+                        "SELECT COUNT(*) FROM agent_team_mandate WHERE mandate_status='CONSUMED'",Integer.class)==1);
+                assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_team_allocation",Integer.class));
+            } else {
+                if (cancelOnly) supply("a",false,1,200);
+                assertEquals(TeamWakeups.Outcome.SIGNED,recovery.process(recovery.due(TENANT,CLIENT,TeamWakeups.Kind.RECRUIT,1).getFirst()));
+            }
+            if (cancelOnly && !resident) {
                 assertEquals(d,db.queryForObject("SELECT agent_id FROM agent_team_target WHERE plan_id=? AND slot='story'",String.class,store.run(S).planId()));
                 assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_team_allocation",Integer.class));
             }
             assertEquals(3,db.queryForObject("select count(*) from agent_task_member where member_status='accepted'",Integer.class));
             assertEquals(4,db.queryForObject("select count(*) from agent_task_work_item where work_type='team_plan_1'",Integer.class));
         } else {
+            if (resident) {
+                queue.boot(false,true); // Cron registered, no queue consumer: a new order must fail closed.
+                request("/options","",null,OWNER,PAYER,503);
+                assertEquals(2000,balance("test-wallet"));
+                queue.boot(true,true);
+            }
             var body=manualConfirmation(PREVIEW);
             if (policyCycle) {
                 String endpoint="@/agent/"+a+"/external-service-policy";
@@ -740,13 +781,20 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 rejectStale(body,"confirm-reopened-001");
                 body=manualConfirmation("preview-reopened-001");
             }
+            if (resident) queue.park();
             var signed=request("/confirmations",CONFIRM,body,OWNER,PAYER,200);
             assertEquals(signed,request("/confirmations",CONFIRM,body,OWNER,PAYER,200));
             assertEquals(2,db.queryForObject("select count(*) from agent_task_member where member_status='accepted'",Integer.class));
             assertEquals(3,db.queryForObject("select count(*) from agent_task_work_item where work_type='team_plan_1'",Integer.class));
         }
         assertEquals(1,db.queryForObject("select count(*) from agent_task_execution_grant where state='ACTIVE'",Integer.class));
-        assertEquals(TeamWakeups.Outcome.INITIALIZED,recovery.process(recovery.due(TENANT,CLIENT,TeamWakeups.Kind.INIT,1).getFirst()));
+        if (resident) {
+            if (!trio) {
+                assertFalse(store.run(S).initialized());
+                queue.restartAfterLostLease();
+            }
+            ResidentQueue.await("init and two independent claims",()->phase("CLAIMED")==2);
+        } else assertEquals(TeamWakeups.Outcome.INITIALIZED,recovery.process(recovery.due(TENANT,CLIENT,TeamWakeups.Kind.INIT,1).getFirst()));
         var snapshot=request("","",null,OWNER,PAYER,200);assertEquals("HELD",snapshot.get("holdState"));
         if (cancelOnly && !dropConsumeAck) assertReconnect(b,snapshot.get("eventVersion"));
         assertEquals(trio?4:3,((List<?>)snapshot.get("nodes")).size());assertEquals("2",snapshot.get("controlVersion"));
@@ -763,7 +811,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         }
         if (unbindWorker) detach(a);
         int expectedClaims=unbindWorker?1:2;
-        tick();assertEquals(expectedClaims,phase("CLAIMED"));
+        if (!resident) tick();
+        assertEquals(expectedClaims,phase("CLAIMED"));
         if (unbindWorker) {
             assertEquals(List.of("social"),db.queryForList("SELECT node_id FROM agent_team_attempt",String.class));
             assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_team_usage",Integer.class));
@@ -808,6 +857,20 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals(thread,db.queryForObject("SELECT conversation_id FROM chat_bounty_binding",String.class));
             assertEquals(2,db.queryForObject("select count(*) from agent_team_attempt where node_id in ('social','questions')",Integer.class));
             assertEquals(trio?1800:1840,balance("test-wallet"));
+        } else if (resident) {
+            queue.stop();
+            poll();
+            assertEquals(2,phase("STAGED"));
+            queue.boot(true,false);
+            ResidentQueue.await("staged results adopted despite dispatch stop",()->phase("ADOPTED")==2);
+            assertEquals(0,phase("CLAIMED"));
+            assertEquals(1840,balance("test-wallet"));
+            queue.boot(true,true);
+            ResidentQueue.await("final claim",()->phase("CLAIMED")==1);
+            poll();
+            ResidentQueue.await("final submission",()->phase("SUBMITTED")==1);
+            assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM agent_team_attempt",Integer.class));
+            assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_team_allocation",Integer.class));
         } else {
             poll();tick();assertEquals(2,phase("ADOPTED"));
             Thread.sleep(2150);tick();
@@ -949,7 +1012,14 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(paid||refunded?1:0,db.queryForObject("SELECT COUNT(*) FROM economy_team_terminal",Integer.class));
         assertEquals(paid?4:refunded?2:1,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
     }
-    @AfterEach void stopHttp() throws Exception { if(httpServer!=null){httpServer.stop();httpServer.destroy();} if(httpContext!=null)httpContext.close(); if(services!=null)services.close(); }
+    @AfterEach void stopHttp() throws Exception {
+        try { if(queue!=null) queue.close(); }
+        finally {
+            if(httpServer!=null){httpServer.stop();httpServer.destroy();}
+            if(httpContext!=null)httpContext.close();
+            if(services!=null)services.close();
+        }
+    }
     private static String hash(Map<String,Object> delivery,String purpose) {
         return ((List<Map<String,Object>>)delivery.get("items")).stream().filter(m->purpose.equals(m.get("purpose"))).findFirst().orElseThrow().get("contentHash").toString();
     }
@@ -1029,6 +1099,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     @Test void lostConsumeReceiptDoesNotReplayOrClearUnknownCostsOnCancel() throws Exception {
         dropConsumeAck=true; cancelOnly=true; exercise();
     }
+    @Test void residentRecoveryAndSettlement()throws Exception{resident=true;exercise();}
+    @Test void residentMandateAfterLeadReconnect()throws Exception{resident=true;trio=true;cancelOnly=true;exercise();}
     @Test void delegatedReplacement()throws Exception{trio=true;exercise();}
     @Test void delegatedCancellation()throws Exception{trio=true;cancelOnly=true;exercise();}
     @Test void liveDiscussionIsNotEnoughToClaimATeamRoute() throws Exception {
