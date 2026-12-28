@@ -80,6 +80,39 @@ class MinimalGreyTenantRouteFilterTest {
         SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("rt",null,"AGENT_RUNTIME_NARROW"));
         assertFalse(through(open,"GET",path,null));
     }
+    @Test void offerConfirmationHasIndependentSwitchAndExactApprovedCoordinates() throws Exception {
+        var context=EsContextHolder.getContext(); context.setTenantId("1"); context.setClientId("grey-client");
+        var jwt=Jwt.withTokenValue("test").header("alg","none").subject("user")
+                .claim("tenant_id","1").claim("client_id","grey-client").claim("jiacn","owner").build();
+        SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(jwt,java.util.List.of()));
+        String id="agt_"+"a".repeat(32), path="/agent/"+id+"/team-supply/approved-a";
+        var tasks=java.util.Set.of("demo"); var agents=java.util.Set.of(id);
+        var off=new MinimalGreyTenantRouteFilter(true,"1","grey-client",tasks,agents);
+        var open=new MinimalGreyTenantRouteFilter(true,"1","grey-client",tasks,agents,true);
+        String list="/agent/"+id+"/team-supply";
+        assertFalse(through(off,"GET",list,null));
+        assertTrue(through(open,"GET",list,null));
+        assertFalse(through(open,"PUT",list,null));
+        assertFalse(through(off,"GET",path,null));
+        assertFalse(through(off,"PUT",path,null));
+        assertTrue(through(open,"GET",path,null));
+        assertTrue(through(open,"PUT",path,null));
+        assertTrue(through(open,"GET",path+"/request",null));
+        assertFalse(through(open,"PUT",path+"/request",null));
+        assertFalse(through(open,"POST",path,null));
+        assertFalse(through(open,"GET",path,"team-2"));
+        assertFalse(through(open,"GET",path.replace(id,"agt_"+"b".repeat(32)),null));
+        assertFalse(through(open,"PUT",path+"%2Fother",null));
+        var req=new MockHttpServletRequest("PUT",path);
+        open.doFilter(req,new MockHttpServletResponse(),(r,response)->{
+            assertEquals(id,r.getAttribute("cyf.team.grey.supplyAgent"));
+            assertEquals("approved-a",r.getAttribute("cyf.team.grey.supplyApproval"));
+            assertNull(r.getAttribute("cyf.team.grey.policyAgent"));
+        });
+        req.setQueryString("accepted=true");
+        var denied=new MockHttpServletResponse(); open.doFilter(req,denied,(r,response)->fail()); assertEquals(403,denied.getStatus());
+        context.setClientId("elsewhere"); assertFalse(through(open,"GET",path,null));
+    }
     private boolean through(MinimalGreyTenantRouteFilter filter,String method,String path,String protocol) throws Exception {
         var req=new MockHttpServletRequest(method,path);if(protocol!=null)req.addHeader("Team-Protocol",protocol);
         var res=new MockHttpServletResponse();var passed=new AtomicBoolean();

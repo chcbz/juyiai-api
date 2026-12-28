@@ -49,7 +49,8 @@ public class EsSecurityContextConfig {
             if (!canaries.isEmpty() && !agents.isBlank()) policyAgents = java.util.Set.of(agents.split(",", -1));
         }
         bean.setFilter(new MinimalGreyTenantRouteFilter(enabled, tenantId,
-                env.matchesProfiles("grey") ? admission.clientId() : null, canaries, policyAgents));
+                env.matchesProfiles("grey") ? admission.clientId() : null, canaries, policyAgents,
+                !policyAgents.isEmpty() && "true".equals(env.getProperty("cyf.team.supply.enabled"))));
         bean.addUrlPatterns("/*");
         bean.setOrder(3);
         return bean;

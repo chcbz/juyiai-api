@@ -39,8 +39,11 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
     private final String greyClient;
     private final Set<String> teamCanaries;
     private final Set<String> policyAgents;
+    private final boolean teamSupply;
     private static final String OPAQUE_AGENT = "agt_[0-9a-f]{32}";
     private static final Pattern TEAM_POLICY = Pattern.compile("/agent/("+OPAQUE_AGENT+")/external-service-policy(/request)?");
+    private static final Pattern TEAM_OFFERS = Pattern.compile("/agent/("+OPAQUE_AGENT+")/team-supply");
+    private static final Pattern TEAM_SUPPLY = Pattern.compile("/agent/("+OPAQUE_AGENT+")/team-supply/([A-Za-z0-9][A-Za-z0-9_-]{0,99})(/request)?");
     private static final Pattern TEAM_DETAIL = Pattern.compile("/agent/tasks/("+EXECUTION_ID+")");
     private static final Pattern TEAM_TASK = Pattern.compile("/agent/tasks/("+EXECUTION_ID+")/(.+)");
     private static final Pattern TEAM_NATIVE_POST = Pattern.compile("/internal/agent/executions/"+EXECUTION_ID+"/runs/"+EXECUTION_ID
@@ -56,6 +59,12 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
 
     public MinimalGreyTenantRouteFilter(boolean enabled,String fixedTenantId,String greyClient,Set<String> teamCanaries,
                                         Set<String> policyAgents) {
+        this(enabled,fixedTenantId,greyClient,teamCanaries,policyAgents,false);
+    }
+
+    public MinimalGreyTenantRouteFilter(boolean enabled,String fixedTenantId,String greyClient,Set<String> teamCanaries,
+                                        Set<String> policyAgents,boolean teamSupply) {
+        this.teamSupply=teamSupply;
         this.policyAgents=Set.copyOf(policyAgents);
         if (this.policyAgents.stream().anyMatch(id -> !id.matches(OPAQUE_AGENT))) throw new IllegalArgumentException("Invalid policy canary");
         this.teamCanaries=Set.copyOf(teamCanaries);
@@ -104,6 +113,22 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
             if (!policyAgents.contains(agent) || http.getQueryString()!=null || http.getHeader("Team-Protocol")!=null
                     || !(get || "PUT".equals(http.getMethod()) && policy.group(2)==null)) return false;
             http.setAttribute("cyf.team.grey.policyAgent",agent);
+            return true;
+        }
+        var offers=TEAM_OFFERS.matcher(path);
+        if (teamSupply && offers.matches()) {
+            String agent=offers.group(1);
+            if (!get || !policyAgents.contains(agent) || http.getQueryString()!=null || http.getHeader("Team-Protocol")!=null) return false;
+            http.setAttribute("cyf.team.grey.supplyAgent",agent);
+            return true;
+        }
+        var supply=TEAM_SUPPLY.matcher(path);
+        if (teamSupply && supply.matches()) {
+            String agent=supply.group(1);
+            if (!policyAgents.contains(agent) || http.getQueryString()!=null || http.getHeader("Team-Protocol")!=null
+                    || !(get || "PUT".equals(http.getMethod()) && supply.group(3)==null)) return false;
+            http.setAttribute("cyf.team.grey.supplyAgent",agent);
+            http.setAttribute("cyf.team.grey.supplyApproval",supply.group(2));
             return true;
         }
         var detail=TEAM_DETAIL.matcher(path);
