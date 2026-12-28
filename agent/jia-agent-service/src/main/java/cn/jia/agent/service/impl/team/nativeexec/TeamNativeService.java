@@ -107,6 +107,8 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
     }
     @Override public boolean available(TeamScope scope,String template,Target target) {
         var e=target.executor();
+        // Discovery and new assignment only. Existing nodes use accepting() and their signed grant.
+        if (env.matchesProfiles("grey") && !enabled("supply.enabled")) return false;
         if (env.matchesProfiles("grey") && !scope.ownerJiacn().equals(e.ownerJiacn())
                 && !Arrays.asList(env.getProperty("cyf.team.grey-policy-agent-ids", "").split(",",-1)).contains(e.agentId())) return false;
         return accepting(scope,template,target);
