@@ -15,9 +15,11 @@ import cn.jia.agent.team.*;
 import cn.jia.agent.team.TeamState.*;
 import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import cn.jia.core.util.JsonUtil;
+import jakarta.servlet.AsyncEvent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockAsyncContext;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -27,8 +29,10 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import reactor.core.publisher.Flux;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -66,7 +70,7 @@ class TeamEventStreamTest {
         }).when(access).locked(eq(S), any());
         var gate = new AgentTaskEventsGate(new AgentTaskEventsProperties(true,
                 List.of(new AgentTaskEventsProperties.AllowedScope("0", "web"))));
-        controller = new AgentTaskEventStreamController(legacy, replay, gate, events);
+        controller = spy(new AgentTaskEventStreamController(legacy, replay, gate, events));
         mvc = MockMvcBuilders.standaloneSetup(controller).build();
     }
 
@@ -94,12 +98,44 @@ class TeamEventStreamTest {
         verifyNoInteractions(legacy, replay);
     }
 
+    @Test void disconnectedAsyncDispatchLeavesCommittedStreamUntouchedAndCancelsSubscription() throws Exception {
+        var cancelled = mock(Runnable.class);
+        when(broker.stream(any())).thenReturn(Flux.<AgentTaskEventBroker.TaskEventWakeup>never().doOnCancel(cancelled));
+        var initial = mvc.perform(get("/agent/tasks/task/events").principal(jwt("owner", "payer-secret"))
+                        .accept(MediaType.TEXT_EVENT_STREAM).queryParam("actorAgentId", "external-lead")
+                        .queryParam("sinceVersion", "7"))
+                .andExpect(request().asyncStarted())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_EVENT_STREAM)).andReturn();
+        initial.getResponse().flushBuffer();
+        byte[] sent = initial.getResponse().getContentAsByteArray();
+        var async = (MockAsyncContext) initial.getRequest().getAsyncContext();
+        var error = new AsyncEvent(async, new AsyncRequestNotUsableException("client disconnected"));
+        for (var listener : async.getListeners()) listener.onError(error);
+
+        var result = mvc.perform(asyncDispatch(initial))
+                .andExpect(status().isOk()).andExpect(content().bytes(sent)).andReturn();
+        assertInstanceOf(AsyncRequestNotUsableException.class, result.getResolvedException());
+        verify(controller).handleUnusableResponse(any());
+        verify(controller, never()).handleUnexpected(any());
+        verify(cancelled).run();
+    }
+
+    @Test void ordinaryIoFailureBeforeStreamingStillReturnsJson503() throws Exception {
+        when(access.marked(S)).thenAnswer(call -> { throw new IOException("store unavailable"); });
+        mvc.perform(get("/agent/tasks/task/events").principal(jwt("owner", "payer-secret"))
+                        .accept(MediaType.TEXT_EVENT_STREAM).queryParam("actorAgentId", "external-lead"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(header().string("Cache-Control", "private, no-store"))
+                .andExpect(jsonPath("$.code").value("TASK_EVENTS_UNAVAILABLE"));
+    }
+
     @Test void cannotBorrowPayerOrChooseAnotherActor() throws Exception {
         for (var principal : List.of(jwt("owner", "provider"), jwt("owner", null), jwt("owner", "payer-secret"))) {
             mvc.perform(get("/agent/tasks/task/events").principal(principal).accept(MediaType.TEXT_EVENT_STREAM)
                             .queryParam("actorAgentId", "payer-secret".equals(principal.getToken().getSubject()) ? "other" : "external-lead")
                             .queryParam("payerUserId", "payer-secret"))
-                    .andExpect(status().isNotFound());
+                    .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("TASK_EVENTS_NOT_FOUND"));
         }
         verifyNoInteractions(legacy, replay, broker);
     }
