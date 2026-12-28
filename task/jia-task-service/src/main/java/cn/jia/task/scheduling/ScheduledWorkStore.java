@@ -65,6 +65,12 @@ public final class ScheduledWorkStore implements ScheduleService {
         });
     }
 
+    /** Non-locking admission read, using the same database clock and partition as discovery. */
+    boolean clusterCronActive(String clientId, String handler, long maxLagMillis) {
+        ScheduleAdmission.requireClient(scope, clientId);
+        return mapper.clusterCronActive(scope.businessTenantId(), clientId, handler, maxLagMillis);
+    }
+
     /** Index-only deadline discovery. Node identity comes from scheduler configuration, not HTTP. */
     public Long nextWake(String node) {
         return mapper.nextWake(scope.businessTenantId(), scope.clientId(), node);

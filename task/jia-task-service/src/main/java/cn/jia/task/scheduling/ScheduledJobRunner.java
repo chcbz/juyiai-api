@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** Bounded workers; no business callback on the owner/timer thread or inside claim transactions. */
 public final class ScheduledJobRunner implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(ScheduledJobRunner.class);
+    static final long FRESH_MILLIS = 30_000;
     private final ScheduledWorkStore store;
     private final JobRegistry registry;
     private final String tenant;
@@ -26,9 +27,15 @@ public final class ScheduledJobRunner implements AutoCloseable {
     private final ScheduledExecutorService heartbeats;
     private final AtomicInteger active = new AtomicInteger();
     private boolean closing;
-    private volatile boolean consumedSharedWork;
+    private record Target(String clientId, String handler) { }
+    private record Completion(long round, long nanos) { }
+    private final ConcurrentMap<Target, Completion> shared = new ConcurrentHashMap<>();
 
-    boolean consumedSharedWork() { return consumedSharedWork; }
+    boolean consumedSharedWork(String clientId, String handler, long round, long nowNanos) {
+        var last = shared.get(new Target(clientId, handler));
+        return round != 0 && last != null && last.round() == round
+                && nowNanos - last.nanos() < TimeUnit.MILLISECONDS.toNanos(FRESH_MILLIS);
+    }
 
     public ScheduledJobRunner(ScheduledWorkStore store, JobRegistry registry, FixedTenantAdmissionPolicy scope,
             String node, int concurrency, int controlConcurrency, int batch, long leaseMillis, long retryMillis, Consumer<String> wake) {
@@ -48,7 +55,9 @@ public final class ScheduledJobRunner implements AutoCloseable {
     public long tick() { return tick(node); }
 
     /** One owner and durable queue, with separate capacity for registered database-only control work. */
-    public synchronized long tick(String targetNode) {
+    public long tick(String targetNode) { return tick(targetNode, 0); }
+
+    synchronized long tick(String targetNode, long ownerRound) {
         if (closing) return Long.MAX_VALUE;
         var controls = registry.getAllHandlers().entrySet().stream()
                 .filter(entry -> entry.getValue() instanceof ScheduledJobHandler handler
@@ -58,15 +67,15 @@ public final class ScheduledJobRunner implements AutoCloseable {
         boolean runGeneral = general.hasCapacity(targetNode);
         if (runControl && runGeneral) {
             var delays = store.laneDelays(targetNode, controls);
-            return Math.min(tickLane(targetNode, control, controls, true, delays.control()),
-                    tickLane(targetNode, general, controls, false, delays.general()));
+            return Math.min(tickLane(targetNode, 0, control, controls, true, delays.control()),
+                    tickLane(targetNode, ownerRound, general, controls, false, delays.general()));
         }
-        if (runControl) return tickLane(targetNode, control, controls, true, store.nextDelay(targetNode, controls, true));
-        if (runGeneral) return tickLane(targetNode, general, controls, false, store.nextDelay(targetNode, controls, false));
+        if (runControl) return tickLane(targetNode, 0, control, controls, true, store.nextDelay(targetNode, controls, true));
+        if (runGeneral) return tickLane(targetNode, ownerRound, general, controls, false, store.nextDelay(targetNode, controls, false));
         return Long.MAX_VALUE;
     }
 
-    private long tickLane(String targetNode, Lane lane, java.util.Set<String> controls, boolean included, Long delay) {
+    private long tickLane(String targetNode, long ownerRound, Lane lane, java.util.Set<String> controls, boolean included, Long delay) {
         if (delay == null) return Long.MAX_VALUE;
         if (delay > 0) return delay;
         int slots = Math.min(batch, lane.capacity.availablePermits());
@@ -81,7 +90,7 @@ public final class ScheduledJobRunner implements AutoCloseable {
             active.incrementAndGet();
             var pulse = heartbeats.scheduleWithFixedDelay(() -> renew(claim),
                     Math.max(1, leaseMillis / 3), Math.max(1, leaseMillis / 3), TimeUnit.MILLISECONDS);
-            lane.workers.execute(() -> execute(claim, pulse, lane));
+            lane.workers.execute(() -> execute(claim, pulse, lane, ownerRound));
         }
         if (!lane.hasCapacity(targetNode)) return Long.MAX_VALUE;
         delay = store.nextDelay(targetNode, controls, included);
@@ -114,14 +123,19 @@ public final class ScheduledJobRunner implements AutoCloseable {
             throw failure;
         }
     }
-    private void execute(ScheduledWorkStore.LeasedWork claim, ScheduledFuture<?> pulse, Lane lane) {
+    private void execute(ScheduledWorkStore.LeasedWork claim, ScheduledFuture<?> pulse, Lane lane, long ownerRound) {
         try {
             var registered = registry.getHandler(claim.key().handler());
             if (!(registered instanceof ScheduledJobHandler handler))
                 throw new IllegalStateException("Durable handler unavailable: " + claim.key().handler());
             handler.executeScheduled(new ScheduledInvocation(tenant, claim.key(), claim.claim().revision()));
             if (!store.succeed(claim)) log.warn("Ignoring stale scheduled completion for handler {}", claim.key().handler());
-            else if (!consumedSharedWork && lane == general && "".equals(claim.key().targetNode())) consumedSharedWork = true;
+            else if (ownerRound != 0 && lane == general && "".equals(claim.key().targetNode())) {
+                // Capture the round at discovery: a slow old worker cannot revive or overwrite a new owner.
+                var target = new Target(claim.key().clientId(), claim.key().handler());
+                shared.compute(target, (key, last) -> last != null && last.round() > ownerRound
+                        ? last : new Completion(ownerRound, System.nanoTime()));
+            }
         } catch (Exception failure) {
             log.warn("Scheduled handler failed; durable work retained for reconciliation: {}", claim.key().handler(), failure);
             try { store.retryAfter(claim, retryMillis); }

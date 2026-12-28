@@ -66,7 +66,7 @@ class TaskSchedulingConfigurationTest {
         assertThrows(org.springframework.beans.factory.BeanCreationException.class, () -> context(props, redis));
         try (var ctx = context(props, redis, "grey-client")) {
             assertEquals(1, ctx.getBeansOfType(TaskSchedulingRuntime.class).size());
-            assertFalse(ctx.getBean(SchedulingReadiness.class).ready());
+            assertFalse(ctx.getBean(SchedulingReadiness.class).ready("grey-client", "job"));
         }
         props.put("profile", "minimal-grey");
         try (var ctx = context(props, redis, "grey-client")) {

@@ -197,14 +197,47 @@ class TeamDispatchTest {
         var consumer=mock(SchedulingReadiness.class);
         beans.registerSingleton("consumer",consumer);
         assertFalse(dispatch.ready(s),"not started");
-        when(consumer.ready()).thenReturn(true);
+        when(consumer.ready("client","agent.team-dispatch")).thenReturn(true);
         assertTrue(dispatch.ready(s));
         assertFalse(dispatch.ready(new TeamScope("0","other","buyer","task")));
-        when(consumer.ready()).thenReturn(false);
+        assertFalse(dispatch.ready(new TeamScope("foreign","client","buyer","task")));
+        when(consumer.ready("client","agent.team-dispatch")).thenReturn(false);
         assertFalse(dispatch.ready(s),"closed after registration");
-        when(consumer.ready()).thenReturn(true);
-        beans.registerSingleton("second",(SchedulingReadiness)()->true);
+        when(consumer.ready("client","agent.team-dispatch")).thenReturn(true);
+        beans.registerSingleton("second",(SchedulingReadiness)(client,handler)->true);
         assertFalse(dispatch.ready(s),"ambiguous consumers");
+    }
+    @Test void coldPassLeavesRecruitDueAndStillRunsInitThenNextPassCanSign() {
+        var consumer=mock(SchedulingReadiness.class);
+        beans.registerSingleton("consumer",consumer);
+        job.onApplicationEvent(null);
+        var recruit=new TeamWakeups.Due(TeamWakeups.Kind.RECRUIT,s,"short-mandate",1,0);
+        var init=new TeamWakeups.Due(TeamWakeups.Kind.INIT,s,"plan",1,0);
+        when(hints.due("0","client",recruit.kind(),32)).thenReturn(List.of(recruit));
+        when(hints.due("0","client",init.kind(),32)).thenReturn(List.of(init));
+        job.executeScheduled(new ScheduledInvocation("0",new ScheduleKey("client",job.getName(),"cron:100",""),1));
+        verify(hints,never()).due("0","client",recruit.kind(),32);
+        verify(hints,never()).process(recruit);
+        verify(hints).process(init);
+        verify(consumer).ready("client","agent.team-dispatch");
+        when(consumer.ready("client","agent.team-dispatch")).thenReturn(true);
+        job.executeScheduled(new ScheduledInvocation("0",new ScheduleKey("client",job.getName(),"cron:200",""),1));
+        verify(hints).process(recruit);
+    }
+    @Test void ownershipChangeRechecksReadinessUntilNewOwnerSettlesWithoutBlockingInit() {
+        var consumer=mock(SchedulingReadiness.class);
+        beans.registerSingleton("consumer",consumer);
+        when(consumer.ready("client","agent.team-dispatch")).thenReturn(true,false,false,true);
+        job.onApplicationEvent(null);
+        var recruit=new TeamWakeups.Due(TeamWakeups.Kind.RECRUIT,s,"short-mandate",1,0);
+        var init=new TeamWakeups.Due(TeamWakeups.Kind.INIT,s,"plan",1,0);
+        when(hints.due("0","client",recruit.kind(),32)).thenReturn(List.of(recruit));
+        when(hints.due("0","client",init.kind(),32)).thenReturn(List.of(init));
+        for (int pass=1;pass<=4;pass++) {
+            job.executeScheduled(new ScheduledInvocation("0",new ScheduleKey("client",job.getName(),"cron:"+pass,""),1));
+            verify(hints,times(pass)).process(init);
+            verify(hints,times(pass==4?2:1)).process(recruit);
+        }
     }
     @Test void stoppingOrdersDoesNotStopSignedWorkButStoppingDispatchFencesEvenAnOldHint() {
         setup("ready","failed","pending",3);
