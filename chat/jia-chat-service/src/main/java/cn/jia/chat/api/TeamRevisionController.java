@@ -8,7 +8,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.*;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
+import static cn.jia.agent.team.TeamFailure.*;
 
 @RestController
 @RequestMapping("/chat/conversations/{conversationId}/team-revisions")

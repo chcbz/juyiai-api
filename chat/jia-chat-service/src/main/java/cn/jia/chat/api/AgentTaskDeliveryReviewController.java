@@ -1,7 +1,6 @@
 package cn.jia.chat.api;
 
 import cn.jia.agent.team.*;
-import cn.jia.agent.service.impl.team.core.TeamFailure;
 import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;

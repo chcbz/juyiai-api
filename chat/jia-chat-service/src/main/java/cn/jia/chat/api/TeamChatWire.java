@@ -1,33 +1,54 @@
 package cn.jia.chat.api;
 
-import cn.jia.agent.hosting.HostingRentApplicationException;
-import cn.jia.agent.hosting.HostingRentHttp;
-import cn.jia.agent.service.impl.team.core.TeamFailure;
-import cn.jia.agent.service.impl.team.core.TeamJson;
 import cn.jia.agent.team.*;
 import cn.jia.chat.service.ChatDeliveryReviewContract.Receipt;
 import cn.jia.core.config.ApiJsonInput;
 import cn.jia.core.security.FixedTenantAdmissionPolicy;
+import cn.jia.core.security.TenantClaimPolicy;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import tools.jackson.databind.JsonNode;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
-import static cn.jia.agent.service.impl.team.core.TeamFailure.*;
-import static cn.jia.agent.service.impl.team.core.TeamRequests.*;
+import static cn.jia.agent.team.TeamFailure.*;
+import static cn.jia.agent.team.TeamFields.*;
 
 final class TeamChatWire {
     private TeamChatWire() { }
-    static HostingRentHttp.Actor actor(Authentication auth,FixedTenantAdmissionPolicy admission,HttpServletRequest request) {
+    // The signed subject is the payer; only jiacn identifies the personal owner.
+    record Actor(String actorId,String tenantId,String clientId,String ownerJiacn) {
+        Actor {
+            exact(actorId,100);
+            TenantClaimPolicy.exact(tenantId);
+            exact(clientId,50);
+            exact(ownerJiacn,50);
+            if ("0".equals(ownerJiacn)) throw missing();
+        }
+    }
+    static Actor actor(Authentication auth,FixedTenantAdmissionPolicy admission,HttpServletRequest request) {
         if (!"team-2".equals(request.getHeader("Team-Protocol"))) throw new TeamFailure("TEAM_CAPABILITY_REQUIRED");
         require(Collections.list(request.getHeaders("Team-Protocol")).size()==1);
         if ("GET".equals(request.getMethod())) require(request.getContentLengthLong()<=0 && request.getHeader("Transfer-Encoding")==null);
+        if (!(auth instanceof JwtAuthenticationToken jwt) || !jwt.isAuthenticated()) throw missing();
+        var claims=jwt.getToken().getClaims();
+        if (!(claims.get("sub") instanceof String payer) || !(claims.get("client_id") instanceof String client)
+                || !(claims.get("jiacn") instanceof String owner)) throw missing();
         try {
-            var actor=HostingRentHttp.actor(auth);
+            var actor=new Actor(payer,TenantClaimPolicy.resolve(claims),client,owner);
             admission.requireAdmitted(actor.tenantId(),actor.clientId());
             return actor;
-        } catch (HostingRentApplicationException | IllegalArgumentException unauthorized) { throw missing(); }
+        } catch (IllegalArgumentException unauthorized) { throw missing(); }
+    }
+    private static void exact(String text,int maxBytes) {
+        // codePoints combines valid pairs; any remaining surrogate is unpaired.
+        if (text==null || text.isEmpty() || text.getBytes(StandardCharsets.UTF_8).length>maxBytes
+                || padding(text.codePointAt(0)) || padding(text.codePointBefore(text.length()))
+                || text.codePoints().anyMatch(c->Character.isISOControl(c) || Character.getType(c)==Character.SURROGATE)) throw missing();
+    }
+    private static boolean padding(int c) {
+        return Character.isWhitespace(c) || Character.isSpaceChar(c);
     }
     static String key(HttpServletRequest request) {
         var keys=Collections.list(request.getHeaders("Idempotency-Key"));
