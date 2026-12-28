@@ -15,6 +15,8 @@ import cn.jia.economy.task.TaskBillingService;
 import cn.jia.economy.task.TaskBillingService.Task;
 import cn.jia.economy.task.TeamBilling;
 import cn.jia.economy.task.TeamBilling.*;
+import cn.jia.economy.task.TeamMeterReconciliation;
+import cn.jia.economy.task.TeamMeterReconciliation.Result;
 import cn.jia.economy.task.TeamOfferPublication;
 import org.apache.ibatis.session.Configuration;
 import org.junit.jupiter.api.BeforeEach;
@@ -62,6 +64,7 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
     private TeamBilling funds;
     private TeamOfferPublication offers;
     private Usage usage;
+    private TeamMeterReconciliation meter;
 
     @BeforeEach void setup() throws Exception {
         db=database();
@@ -89,6 +92,7 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
         offers=(TeamOfferPublication)proxy(new TeamOfferPublicationService(db,gate));
         ordinary=new TaskBillingServiceImpl(session.getMapper(EconomyTaskBillingMapper.class),ledger,posting,new ObjectMapper(),null);
         usage=usageOn("2026-12-27");
+        meter=(TeamMeterReconciliation)proxy(new TeamMeterReconciliationService(db,gate));
         db.update("INSERT INTO economy_team_fee VALUES ('t','c','fee1',500)");
         db.update("INSERT INTO economy_team_control VALUES ('t','c',1,1,1,'fee1',10,10,4,10,0)");
         account("wallet","USER","buyer","payer",0,"AVAILABLE",1000);
@@ -705,5 +709,101 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
         assertFalse(locked(B,()->usage.available(B,true,4)));
         assertThrows(TaskBillingException.class,()->mutate(B,()->usage.reserve(B,"new",true,4)));
         assertEquals(840,balance("wallet"));
+    }
+
+    private Result bill(Task task,String execution,String call,String evidence,long micros) {
+        return locked(task,()->meter.reconcile(task,execution,call,evidence,micros));
+    }
+
+    @Test void lateTrustedBillAfterReleaseCommitsOnceOnOriginalDayWithoutTouchingWen() {
+        start(A);
+        mutate(A,()->usage.reserve(A,"working",false,6));
+        assertTrue(locked(A,()->usage.consume(A,"working")));
+        var released=locked(A,()->funds.release(A));
+        assertEquals(State.RELEASED,released.state());
+        assertEquals(1000,balance("wallet"));
+        usage=usageOn("2026-12-28");
+        start(B);
+        mutate(B,()->usage.reserve(B,"tomorrow",false,6));
+        long journals=number("SELECT COUNT(*) FROM economy_transaction");
+        db.update("UPDATE economy_team_control SET signing=0,dispatching=0");
+        assertThrows(IllegalStateException.class,()->mutate(A,()->{
+            assertEquals(Result.APPLIED,meter.reconcile(A,"working","call1",BATCH,14));
+            throw new IllegalStateException("rollback caller");
+        }));
+        assertEquals(0,number("SELECT COUNT(*) FROM economy_team_meter_receipt"));
+        assertEquals(0,number("SELECT tripped FROM economy_team_control"));
+        assertEquals(1,number("SELECT COUNT(*) FROM economy_team_usage WHERE state='STARTED' AND actual_micros IS NULL"));
+        assertEquals(6,number("SELECT pending_micros FROM economy_team_day WHERE utc_day='2026-12-27'"));
+        assertEquals(Result.APPLIED,bill(A,"working","call1",BATCH,14));
+        assertEquals(Result.REPLAYED,bill(A,"working","call1",BATCH,14));
+        assertThrows(TaskBillingException.class,()->bill(A,"working","call1",BATCH,13));
+        assertThrows(TaskBillingException.class,()->bill(A,"working","call1",NEW,14));
+        assertThrows(TaskBillingException.class,()->bill(A,"working","call2",BATCH,14));
+        assertEquals(1,number("SELECT COUNT(*) FROM economy_team_meter_receipt"));
+        assertEquals(1,number("SELECT tripped FROM economy_team_control"));
+        assertEquals(14,number("SELECT spent_micros FROM economy_team_day WHERE utc_day='2026-12-27'"));
+        assertEquals(0,number("SELECT pending_micros FROM economy_team_day WHERE utc_day='2026-12-27'"));
+        assertEquals(6,number("SELECT pending_micros FROM economy_team_day WHERE utc_day='2026-12-28'"));
+        assertEquals(released,locked(A,()->funds.release(A)));
+        assertEquals(journals,number("SELECT COUNT(*) FROM economy_transaction"));
+        assertEquals(840,balance("wallet")); // Only B is held.
+    }
+
+    @Test void oneCallAndOneReceiptCannotSettleTwoExecutions() throws Exception {
+        start(A);
+        start(B);
+        for (var task : List.of(A,B)) {
+            String execution="exec-"+task.taskId();
+            mutate(task,()->usage.reserve(task,execution,false,3));
+            assertTrue(locked(task,()->usage.consume(task,execution)));
+        }
+        assertEquals(1,race(()->bill(A,"exec-"+A.taskId(),"shared",PLAN,2)==Result.APPLIED,
+                ()->bill(B,"exec-"+B.taskId(),"shared",NEW,2)==Result.APPLIED));
+        var winner=A.taskId().equals(db.queryForObject("SELECT task_id FROM economy_team_meter_receipt",String.class)) ? A : B;
+        var other=winner==A ? B : A;
+        String evidence=winner==A ? PLAN : NEW;
+        assertEquals(Result.REPLAYED,bill(winner,"exec-"+winner.taskId(),"shared",evidence,2));
+        assertThrows(TaskBillingException.class,()->bill(other,"exec-"+other.taskId(),"shared",BATCH,2));
+        assertThrows(TaskBillingException.class,()->bill(other,"exec-"+other.taskId(),"distinct",evidence,2));
+        assertEquals(1,number("SELECT COUNT(*) FROM economy_team_usage WHERE state='STARTED' AND actual_micros IS NULL"));
+        assertEquals(3,number("SELECT pending_micros FROM economy_team_day"));
+        assertEquals(Result.APPLIED,bill(other,"exec-"+other.taskId(),"distinct",BATCH,2));
+        assertEquals(4,number("SELECT spent_micros FROM economy_team_day"));
+        assertEquals(0,number("SELECT pending_micros FROM economy_team_day"));
+    }
+
+    @Test void trustedMeterRejectsWrongDomainUnconsumedUnknownAndLegacySyntheticSettlement() {
+        start(A);
+        mutate(A,()->usage.reserve(A,"unused",false,3));
+        assertThrows(TaskBillingException.class,()->bill(A,"unused","call",BATCH,1));
+        mutate(A,()->usage.reconcile(A,"unused",0,true));
+        assertThrows(TaskBillingException.class,()->bill(A,"unused","call",BATCH,1));
+        mutate(A,()->usage.reserve(A,"used",false,3));
+        assertTrue(locked(A,()->usage.consume(A,"used")));
+        assertThrows(IllegalTransactionStateException.class,()->meter.reconcile(A,"used","call",BATCH,1));
+        var read=new TransactionTemplate(manager);
+        read.setReadOnly(true);
+        assertThrows(IllegalStateException.class,()->read.execute(status->meter.reconcile(A,"used","call",BATCH,1)));
+        var outside=new Task(new EconomyScope("t","C"),A.ownerJiacn(),A.taskId());
+        assertThrows(EconomyPostingException.class,()->bill(outside,"used","call",BATCH,1));
+        var wrongOwner=new Task(A.scope(),"other",A.taskId());
+        assertThrows(TaskBillingException.class,()->bill(wrongOwner,"used","call",BATCH,1));
+        assertThrows(TaskBillingException.class,()->bill(B,"used","call",BATCH,1));
+        assertThrows(TaskBillingException.class,()->bill(A,"missing","call",BATCH,1));
+        assertThrows(TaskBillingException.class,()->bill(A,"used"," ",BATCH,1));
+        assertThrows(TaskBillingException.class,()->bill(A,"used","call",null,1));
+        assertThrows(TaskBillingException.class,()->bill(A,"used","call","not-a-receipt",1));
+        assertThrows(TaskBillingException.class,()->bill(A,"used","call",BATCH,0));
+        assertThrows(TaskBillingException.class,()->bill(A,"used","call",BATCH,-1));
+        db.update("UPDATE economy_team_control SET synthetic_only=0");
+        assertThrows(TaskBillingException.class,()->bill(A,"used","call",BATCH,1));
+        db.update("UPDATE economy_team_control SET synthetic_only=1");
+        assertEquals(3,number("SELECT pending_micros FROM economy_team_day"));
+        assertEquals(1,number("SELECT COUNT(*) FROM economy_team_usage WHERE state='STARTED' AND actual_micros IS NULL"));
+        mutate(A,()->usage.reconcile(A,"used",1,false));
+        assertThrows(TaskBillingException.class,()->bill(A,"used","call",BATCH,1));
+        assertEquals(0,number("SELECT COUNT(*) FROM economy_team_meter_receipt"));
+        assertEquals(1,number("SELECT spent_micros FROM economy_team_day"));
     }
 }
