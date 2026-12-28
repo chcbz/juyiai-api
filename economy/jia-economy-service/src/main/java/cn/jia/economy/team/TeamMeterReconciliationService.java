@@ -34,7 +34,7 @@ public class TeamMeterReconciliationService implements TeamMeterReconciliation {
                 && actualCostMicros>0);
         s.control(true);
         var u = TeamUsageService.usage(s,executionId);
-        conflict(u!=null);
+        conflict(u!=null && u.receiptRequired());
         if ("SETTLED".equals(u.state())) {
             // Never promote a legacy synthetic settlement into a trusted receipt, even at equal cost.
             conflict(Long.valueOf(actualCostMicros).equals(u.actual()));

@@ -8,8 +8,8 @@ import cn.jia.economy.task.TaskBillingService.Task;
  * Unknown cost stays pending: do not call with a placeholder, a timeout or a failure report.
  *
  * <p>Requires db/economy-team-v2.sql, a non-production profile, economy.team.isolated-enabled=true,
- * economy.preview.enabled=true with this exact allowed scope, and synthetic_only=1. Use after
- * consumption, including after release. Never pre-settle the call via TeamBilling.Usage.reconcile. */
+ * economy.preview.enabled=true with this exact allowed scope, and synthetic_only=1. Only reservations
+ * frozen as receipt-required qualify. Use after consumption, before or after result staging or release. */
 public interface TeamMeterReconciliation {
     enum Result { APPLIED, REPLAYED }
 
