@@ -16,6 +16,12 @@ public interface ScheduledWorkMapper {
     ScheduledWorkRow lock(@Param("tenant") String tenant, @Param("key") ScheduleKey key);
     boolean cursorAdvanced(@Param("tenant") String tenant, @Param("key") ScheduleKey key,
             @Param("scheduledAt") long scheduledAt);
+    @Select("SELECT EXISTS (SELECT 1 FROM task_cron_schedule "
+            + "WHERE tenant_id=#{tenant} AND client_id=#{client} AND handler=#{handler} AND target_node='' "
+            + "AND enabled=1 AND next_fire_at IS NOT NULL "
+            + "AND next_fire_at >= CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000 AS SIGNED) - #{maxLagMillis})")
+    boolean clusterCronActive(@Param("tenant") String tenant, @Param("client") String client,
+            @Param("handler") String handler, @Param("maxLagMillis") long maxLagMillis);
     int retireOccurrence(@Param("row") ScheduledWorkRow row);
     int replace(@Param("row") ScheduledWorkRow row, @Param("expectedVersion") long expectedVersion);
     List<ScheduledWorkRow> due(@Param("tenant") String tenant, @Param("client") String client,

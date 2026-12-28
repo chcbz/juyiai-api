@@ -430,6 +430,25 @@ class ScheduledWorkStoreMySqlTest {
         long due=mapper.nowMillis()-7200000;
         jdbc.update("UPDATE task_cron_schedule SET next_fire_at=?",due);return due;
     }
+    @Test void admissionRequiresLiveClusterCursorInExactPartition() throws Exception {
+        var cron = cron();
+        var other = store("other", null);
+        cron.register(new CronSchedule("client","hourly","node","0 0 * * * *","UTC",CronSchedule.Misfire.COALESCE));
+        assertFalse(store.clusterCronActive("client", "hourly", 30000));
+        cron.register(cronDefinition());
+        assertTrue(store.clusterCronActive("client", "hourly", 30000));
+        assertFalse(other.clusterCronActive("client", "hourly", 30000));
+        assertFalse(store.clusterCronActive("other", "hourly", 30000));
+        assertFalse(store.clusterCronActive("client", "other", 30000));
+        cron.cancel("client", "hourly", "");
+        assertFalse(store.clusterCronActive("client", "hourly", 30000));
+        jdbc.update("UPDATE task_cron_schedule SET next_fire_at=? WHERE target_node=''", mapper.nowMillis()+60000);
+        assertFalse(store.clusterCronActive("client", "hourly", 30000), "disabled with future cursor");
+        jdbc.update("UPDATE task_cron_schedule SET enabled=1,next_fire_at=NULL WHERE target_node=''");
+        assertFalse(store.clusterCronActive("client", "hourly", 30000), "exhausted cursor");
+        jdbc.update("UPDATE task_cron_schedule SET next_fire_at=? WHERE target_node=''", mapper.nowMillis()-60000);
+        assertFalse(store.clusterCronActive("client", "hourly", 30000), "stalled cursor");
+    }
     @Test void cronRestartAndRepeatedWakeCannotMintAnotherOccurrence() {
         var cron=cron();cron.register(cronDefinition());long due=makeCronOverdue();
         cron.register(cronDefinition());

@@ -1,7 +1,7 @@
 package cn.jia.task.scheduling;
 
-/** Live participation in shared durable scheduling, not registration or permission to claim work. */
+/** Recent shared consumption and an active cluster cron in this process tenant. Admission only. */
 @FunctionalInterface
 public interface SchedulingReadiness {
-    boolean ready();
+    boolean ready(String clientId, String handler);
 }

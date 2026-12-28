@@ -32,8 +32,8 @@ public final class RedisScheduleCoordinator implements AutoCloseable {
     private long wakeRevision;
     private boolean started;
     private volatile boolean closing;
-    enum Participation { UNAVAILABLE, STANDBY, OWNER }
-    private volatile Participation participation = Participation.UNAVAILABLE;
+    // Zero includes standby. Never reuse an ownership round after loss or failed discovery.
+    private volatile long ownerRound;
 
     /** step returns the delay until the nearest deadline, or Long.MAX_VALUE when idle. */
     public RedisScheduleCoordinator(RedissonClient redis, FixedTenantAdmissionPolicy scope, String node,
@@ -57,10 +57,11 @@ public final class RedisScheduleCoordinator implements AutoCloseable {
     }
     public CompletableFuture<Void> stopped() { return stopped; }
 
-    Participation participation() { return closing ? Participation.UNAVAILABLE : participation; }
+    long ownerRound() { return closing ? 0 : ownerRound; }
 
     private void run() {
         Integer subscription = null;
+        long sequence = 0;
         try {
             while (!closing) {
                 long observed;
@@ -71,17 +72,16 @@ public final class RedisScheduleCoordinator implements AutoCloseable {
                         if (client == null || client.equals(notifiedClient)) wake();
                     });
                     // Do not reacquire an already-owned reentrant lock on every tick.
-                    if (lock.isHeldByCurrentThread() || lock.tryLock(0, TimeUnit.MILLISECONDS)) {
-                        if (participation == Participation.STANDBY) participation = Participation.UNAVAILABLE;
+                    boolean held = lock.isHeldByCurrentThread();
+                    if (!held) ownerRound = 0; // Even immediate reacquisition is a different round.
+                    if (held || lock.tryLock(0, TimeUnit.MILLISECONDS)) {
+                        if (ownerRound == 0) ownerRound = ++sequence;
                         if (!closing) delay = Math.min(recoveryMillis, Math.max(0, step.getAsLong()));
-                        participation = Participation.OWNER;
-                    } else {
-                        participation = Participation.STANDBY;
                     }
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt(); break;
                 } catch (RuntimeException unavailable) {
-                    participation = Participation.UNAVAILABLE;
+                    ownerRound = 0;
                     // In particular: never call step after a failed ownership check.
                     log.warn("Schedule coordination/discovery unavailable; no unowned fallback", unavailable);
                 }
@@ -92,7 +92,7 @@ public final class RedisScheduleCoordinator implements AutoCloseable {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         } finally {
-            participation = Participation.UNAVAILABLE;
+            ownerRound = 0;
             try {
                 if (lock.isHeldByCurrentThread()) lock.unlock();
             } catch (RuntimeException unavailable) { log.warn("Schedule ownership release unavailable", unavailable); }

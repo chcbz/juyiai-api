@@ -56,9 +56,11 @@ public final class TeamDispatchJob implements ScheduledJobHandler,ApplicationLis
     }
     // Only new orders need this gate. Recovery must run even on the very first consumer pass.
     boolean ready(TeamScope s) {
-        if (!registered(s)) return false;
+        return registered(s) && consumerReady(s.clientId());
+    }
+    private boolean consumerReady(String client) {
         var consumers=readiness.stream().limit(2).toList();
-        return consumers.size()==1 && consumers.getFirst().ready();
+        return consumers.size()==1 && consumers.getFirst().ready(client,NAME);
     }
     @Override public void executeScheduled(ScheduledInvocation invocation) {
         String tenant=invocation.tenantId(); var key=invocation.key(); String client=key.clientId();
@@ -67,6 +69,9 @@ public final class TeamDispatchJob implements ScheduledJobHandler,ApplicationLis
                 || !key.businessKey().startsWith("cron:") || TransactionSynchronizationManager.isActualTransactionActive())
             throw new IllegalArgumentException("Invalid team discovery context");
         for (var kind:TeamWakeups.Kind.values()) {
+            // Only a settled occurrence proves consumption in this ownership round. Leave mandates
+            // due until then; the next ready pass checks expiry before signing. INIT is independent.
+            if (kind==TeamWakeups.Kind.RECRUIT && !consumerReady(client)) continue;
             for (var hint:wakeups.due(tenant,client,kind,PAGE)) {
                 if (same(tenant,client,hint.scope()) && hint.kind()==kind) attempt(kind.name(),()->wakeups.process(hint));
             }

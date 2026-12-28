@@ -86,6 +86,23 @@ class ScheduledJobRunnerTest {
     }
 
 
+    @Test void successfulControlWorkCannotProveGeneralConsumption() throws Exception {
+        var store = mock(ScheduledWorkStore.class);
+        var controls = Set.of("control");
+        var events = new LinkedBlockingQueue<String>();
+        var work = new ScheduledWorkStore.LeasedWork(new ScheduleKey("client", "control", "cron:100", ""),
+                new ScheduledWork.Claim("token", 1, 60000));
+        when(store.laneDelays("", controls)).thenReturn(new cn.jia.task.mapper.ScheduledWorkMapper.LaneDelays(0L, null));
+        when(store.claimDue("", 1, 60000, controls, true)).thenReturn(List.of(work));
+        when(store.succeed(work)).thenReturn(true);
+        try (var runner = new ScheduledJobRunner(store, controlRegistry(), new FixedTenantAdmissionPolicy("tenant", null),
+                "", 1, 1, 1, 60000, 1000, events::add)) {
+            runner.tick("", 1);
+            assertEquals("", events.poll(5, TimeUnit.SECONDS));
+            verify(store).succeed(work);
+            assertFalse(runner.consumedSharedWork("client", "control", 1, System.nanoTime()));
+        }
+    }
     @Test void completionOnlyWakesOwningPartition() throws Exception {
         checkWake("local", false, false);
     }
@@ -120,7 +137,7 @@ class ScheduledJobRunnerTest {
         try (var runner = new ScheduledJobRunner(store, registry, new FixedTenantAdmissionPolicy("tenant", null),
                 "", 1, 1, 1, 60000, 1000, events::add)) {
             try {
-                assertEquals(Long.MAX_VALUE, runner.tick(owner));
+                assertEquals(Long.MAX_VALUE, runner.tick(owner, 1));
                 if (blocked) {
                     assertEquals(Long.MAX_VALUE, runner.tick(other));
                     assertEquals(Long.MAX_VALUE, runner.tick(other));
@@ -130,7 +147,12 @@ class ScheduledJobRunnerTest {
             String first = events.poll(5, TimeUnit.SECONDS);
             if (blocked) assertEquals(Set.of(owner, other), Set.of(first, events.poll(5, TimeUnit.SECONDS)));
             else assertEquals(owner, first);
-            assertEquals(owner.isEmpty() && !fail, runner.consumedSharedWork());
+            long now = System.nanoTime();
+            assertEquals(owner.isEmpty() && !fail, runner.consumedSharedWork("client", "job", 1, now));
+            assertFalse(runner.consumedSharedWork("other", "job", 1, now));
+            assertFalse(runner.consumedSharedWork("client", "other", 1, now));
+            assertFalse(runner.consumedSharedWork("client", "job", 2, now));
+            assertFalse(runner.consumedSharedWork("client", "job", 1, now + TimeUnit.SECONDS.toNanos(30)));
             if (fail) verify(store).retryAfter(work, 1000);
             else verify(store).succeed(work);
         }
