@@ -176,7 +176,8 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
             assertEquals(map(staged).get("receiptId"),service.sealed(current,"execution").receiptId());
             service.cancel(current); assertTrue(new NativeAttempts(db).active(s).isEmpty());
         });
-        verify(usage).reconcile(s.billing(),"execution",0,false);
+        verify(usage).staged(s.billing(),"execution");
+        verify(usage,never()).reconcile(eq(s.billing()),eq("execution"),anyLong(),eq(false));
         assertThrows(TeamFailure.class,()->call.apply("renew",fence));
     }
     private static void inboxPlan(JdbcTemplate db,TeamScope scope,Run run,String template) {

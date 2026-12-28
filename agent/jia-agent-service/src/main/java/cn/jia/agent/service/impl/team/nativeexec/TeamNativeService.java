@@ -340,7 +340,8 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
                     check(Set.of("STARTED","STAGED").contains(row.phase()) && b.started>0);
                     validate(row,v,manifestId,data);
                     if (row.phase().equals("STARTED")) {
-                        usage.getIfUnique().reconcile(s.billing(),execution,0,false);
+                        // Sealing is not a bill. The reservation fixes whether an internal receipt is required.
+                        usage.getIfUnique().staged(s.billing(),execution);
                         j.receipt=id("ts_"); j.manifest=manifestId; j.sealedAt=now();
                         check(j.sealedAt>=b.started && j.sealedAt<b.expiry()); j.proof=sealProof(row);
                         rows.save(row,"STAGED",true,j.sealedAt);
