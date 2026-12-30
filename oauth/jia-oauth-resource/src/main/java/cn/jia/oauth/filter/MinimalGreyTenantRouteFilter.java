@@ -40,6 +40,7 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
     private final Set<String> teamCanaries;
     private final Set<String> policyAgents;
     private final boolean teamSupply;
+    private final boolean ordinaryTasks;
     private static final String OPAQUE_AGENT = "agt_[0-9a-f]{32}";
     private static final Pattern TEAM_POLICY = Pattern.compile("/agent/("+OPAQUE_AGENT+")/external-service-policy(/request)?");
     private static final Pattern TEAM_OFFERS = Pattern.compile("/agent/("+OPAQUE_AGENT+")/team-supply");
@@ -64,6 +65,13 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
 
     public MinimalGreyTenantRouteFilter(boolean enabled,String fixedTenantId,String greyClient,Set<String> teamCanaries,
                                         Set<String> policyAgents,boolean teamSupply) {
+        this(enabled, fixedTenantId, greyClient, teamCanaries, policyAgents, teamSupply, false);
+    }
+
+    public MinimalGreyTenantRouteFilter(boolean enabled, String fixedTenantId, String greyClient,
+                                        Set<String> teamCanaries, Set<String> policyAgents,
+                                        boolean teamSupply, boolean ordinaryTasks) {
+        this.ordinaryTasks = ordinaryTasks;
         this.teamSupply=teamSupply;
         this.policyAgents=Set.copyOf(policyAgents);
         if (this.policyAgents.stream().anyMatch(id -> !id.matches(OPAQUE_AGENT))) throw new IllegalArgumentException("Invalid policy canary");
@@ -85,7 +93,7 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
         if (publicInfrastructureAllowed(http.getMethod(), path)
                 || runtimeBootstrapAllowed(http.getMethod(), path)
                 || fixedTenantId.equals(EsContextHolder.getContext().getTenantId())
-                && (allowed(http.getMethod(), path) || teamRoute(http, path) || greyReadAllowed(http, path) || runtimeExecutionAllowed(http, path))) {
+                && (allowed(http.getMethod(), path) || teamRoute(http, path) || greyBrowserAllowed(http, path) || runtimeExecutionAllowed(http, path))) {
             chain.doFilter(request, response);
             return;
         }
@@ -161,12 +169,17 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
                 || op.matches("team/mandates/"+EXECUTION_ID+"/revocations"));
     }
 
-    private boolean greyReadAllowed(HttpServletRequest http, String path) {
-        if (greyClient == null || greyClient.isBlank() || !"GET".equals(http.getMethod())
+    private boolean greyBrowserAllowed(HttpServletRequest http, String path) {
+        if (greyClient == null || greyClient.isBlank()
                 || !greyClient.equals(EsContextHolder.getContext().getClientId())) return false;
         if (!(SecurityContextHolder.getContext().getAuthentication() instanceof JwtAuthenticationToken jwt)
                 || !jwt.isAuthenticated() || !fixedTenantId.equals(jwt.getToken().getClaims().get("tenant_id"))
                 || !greyClient.equals(jwt.getToken().getClaims().get("client_id"))) return false;
+        if (ordinaryTasks && http.getQueryString() == null && http.getHeader("Team-Protocol") == null) {
+            if ("POST".equals(http.getMethod()) && "/agent/tasks/creation-operations/v2".equals(path)) return true;
+            if ("GET".equals(http.getMethod()) && "/agent/tasks/creation-operations/v2/request".equals(path)) return true;
+        }
+        if (!"GET".equals(http.getMethod())) return false;
         return "/agent/hall/overview".equals(path)
                 || path.matches("/agent/conversations/[1-9][0-9]{0,18}/file-links");
     }

@@ -139,7 +139,7 @@ class HallReadTaskCreateMySqlTest {
                 new AgentTaskCreationOperationDaoImpl(template.getMapper(AgentTaskCreationOperationMapper.class)),
                 agents, requirements, mock(PersonalWorkspaceTaskLinkService.class),
                 mock(PersonalWorkspaceTaskLinkDao.class), mock(PersonalWorkspaceDao.class),
-                new tools.jackson.databind.ObjectMapper()), AgentTaskCreationOperationService.class);
+                new tools.jackson.databind.ObjectMapper(), new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null)), AgentTaskCreationOperationService.class);
         HallTaskCreationService creation = proxy(new HallTaskCreationServiceImpl(creations, tasks, provider((TaskService) taskService)), HallTaskCreationService.class);
         drafts = spy(new HallRequestDraftDaoImpl(template.getMapper(HallRequestDraftMapper.class)));
         failReceipt = new AtomicBoolean();

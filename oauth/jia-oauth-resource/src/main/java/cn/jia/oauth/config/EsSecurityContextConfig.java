@@ -50,7 +50,9 @@ public class EsSecurityContextConfig {
         }
         bean.setFilter(new MinimalGreyTenantRouteFilter(enabled, tenantId,
                 env.matchesProfiles("grey") ? admission.clientId() : null, canaries, policyAgents,
-                !policyAgents.isEmpty() && "true".equals(env.getProperty("cyf.team.supply.enabled"))));
+                !policyAgents.isEmpty() && "true".equals(env.getProperty("cyf.team.supply.enabled")),
+                enabled && env.matchesProfiles("grey & !prod & !production")
+                        && "true".equals(env.getProperty("cyf.grey.ordinary-tasks.enabled"))));
         bean.addUrlPatterns("/*");
         bean.setOrder(3);
         return bean;

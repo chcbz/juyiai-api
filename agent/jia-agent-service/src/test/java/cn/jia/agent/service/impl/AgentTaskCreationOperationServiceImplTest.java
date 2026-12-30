@@ -72,7 +72,7 @@ class AgentTaskCreationOperationServiceImplTest {
         linkRows = mock(PersonalWorkspaceTaskLinkDao.class);
         workspace = mock(PersonalWorkspaceDao.class);
         service = new AgentTaskCreationOperationServiceImpl(operations, agents, requirements,
-                links, linkRows, workspace, JsonMapper.builder().build());
+                links, linkRows, workspace, JsonMapper.builder().build(), new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null));
         DriverManagerDataSource source = new DriverManagerDataSource(
                 "jdbc:h2:mem:atco_unit;MODE=MYSQL;DB_CLOSE_DELAY=-1", "sa", "");
         transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
@@ -223,6 +223,42 @@ class AgentTaskCreationOperationServiceImplTest {
                 command("完整🚀标题", true, "", true, List.of(), true, null, List.of()))).replay());
         verify(agents).createTask(eq(new AgentService.TaskOwnerScope("0", "client-a", "owner-a")), any());
         verify(agents).getTask(eq(new AgentService.TaskOwnerScope("0", "client-a", "owner-a")), eq("task-1"));
+    }
+
+    @Test
+    void configuredPartitionOwnsBothV2WritesAndReceiptLookups() {
+        service = new AgentTaskCreationOperationServiceImpl(operations, agents, requirements,
+                links, linkRows, workspace, JsonMapper.builder().build(),
+                new cn.jia.core.security.FixedTenantAdmissionPolicy("71901", "client-a"));
+        var grey = new AgentTaskCreationOperationService.Scope("71901", "client-a", "owner-a");
+        var command = materialCommand(List.of());
+        for (var denied : List.of(SCOPE,
+                new AgentTaskCreationOperationService.Scope("71901", "other", "owner-a"),
+                new AgentTaskCreationOperationService.Scope("71901", "client-a", "0"))) {
+            assertEquals(AgentTaskCreationOperationService.Reason.FORBIDDEN,
+                    assertThrows(AgentTaskCreationOperationService.Failure.class,
+                            () -> inTransaction(() -> service.create(denied, "original", command))).reason());
+            assertEquals(AgentTaskCreationOperationService.Reason.FORBIDDEN,
+                    assertThrows(AgentTaskCreationOperationService.Failure.class,
+                            () -> service.getByIdempotencyKey(denied, "original", 2)).reason());
+        }
+        org.mockito.Mockito.verifyNoInteractions(operations, agents, requirements, links, linkRows, workspace);
+        var created = task("task-1", command.title(), command.description());
+        created.setTenantId(grey.tenantId());
+        var owner = new AgentService.TaskOwnerScope("71901", "client-a", "owner-a");
+        when(agents.createTask(eq(owner), any())).thenReturn(created);
+        when(agents.getTask(owner, "task-1")).thenReturn(created);
+        when(requirements.read(new AgentTaskExecutionGrantService.Scope("71901", "client-a", "owner-a"),
+                "task-1", 1L)).thenReturn(new AgentTaskRequirementSnapshotService.Snapshot(
+                        "71901", "client-a", "owner-a", "task-1", 1, command.title(), command.description(),
+                        "a".repeat(64), "CREATE"));
+        when(linkRows.taskExists("71901", "client-a", "owner-a", "task-1")).thenReturn(true);
+        var first = inTransaction(() -> service.create(grey, "original", command));
+        assertEquals("71901", stored.get().getTenantId());
+        when(operations.find("71901", "client-a", "owner-a", "original")).thenReturn(stored.get());
+        assertEquals(first.receipt(), service.getByIdempotencyKey(grey, "original", 2));
+        assertTrue(inTransaction(() -> service.create(grey, "original", command)).replay());
+        verify(agents).createTask(eq(owner), any());
     }
 
     @Test

@@ -14,6 +14,32 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class MinimalGreyTenantRouteFilterTest {
     @AfterEach void clear() { EsContextHolder.clearContext(); SecurityContextHolder.clearContext(); }
+    @Test void ordinaryCreationIsScopedAndIndependentOfSeededTeamTasks() throws Exception {
+        var ctx = EsContextHolder.getContext(); ctx.setTenantId("71901"); ctx.setClientId("local");
+        String path = "/agent/tasks/creation-operations/v2";
+        var open = new MinimalGreyTenantRouteFilter(true, "71901", "local",
+                java.util.Set.of(), java.util.Set.of(), false, true);
+        var closed = new MinimalGreyTenantRouteFilter(true, "71901", "local");
+        assertFalse(through(open, "POST", path, null));
+        for (String tenant : java.util.List.of("0", "71902", "71901")) {
+            var jwt = Jwt.withTokenValue("test").header("alg", "none").subject("user")
+                    .claim("tenant_id", tenant).claim("client_id", "local").claim("jiacn", "owner").build();
+            SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(jwt, java.util.List.of()));
+            assertEquals("71901".equals(tenant), through(open, "POST", path, null));
+            assertEquals("71901".equals(tenant), through(open, "GET", path + "/request", null));
+        }
+        assertFalse(through(closed, "POST", path, null));
+        assertFalse(through(closed, "GET", path + "/request", null));
+        assertFalse(through(open, "POST", path, "team-2"));
+        assertFalse(through(open, "GET", path, null));
+        assertFalse(through(open, "POST", path + "/request", null));
+        assertFalse(through(open, "POST", "/agent/tasks/creation-operations", null));
+        assertFalse(through(open, "POST", "/agent/tasks/72/team/confirmations", "team-2"));
+        var req = new MockHttpServletRequest("GET", path + "/request"); req.setQueryString("tenant_id=0");
+        var res = new MockHttpServletResponse(); open.doFilter(req, res, (r,s) -> fail()); assertEquals(403, res.getStatus());
+        ctx.setClientId("other"); assertFalse(through(open, "POST", path, null));
+        ctx.setClientId("local"); ctx.setTenantId("0"); assertFalse(through(open, "GET", path + "/request", null));
+    }
     @Test void teamCanaryIsOptInAndRequiresExactScopeProtocolAndLane() throws Exception {
         var context=EsContextHolder.getContext(); context.setTenantId("1");context.setClientId("grey-client");
         var jwt=Jwt.withTokenValue("test").header("alg","none").subject("user")

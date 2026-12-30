@@ -17,6 +17,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
+import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import org.springframework.dao.DataAccessException;
@@ -57,12 +58,14 @@ public class AgentTaskCreationOperationServiceImpl
     private final PersonalWorkspaceTaskLinkDao linkRows;
     private final PersonalWorkspaceDao workspace;
     private final ObjectMapper json;
+    private final FixedTenantAdmissionPolicy admission;
 
     @Inject
     public AgentTaskCreationOperationServiceImpl(AgentTaskCreationOperationDao operations,
             AgentService agents, AgentTaskRequirementSnapshotService requirements,
             PersonalWorkspaceTaskLinkService links, PersonalWorkspaceTaskLinkDao linkRows,
-            PersonalWorkspaceDao workspace, ObjectMapper json) {
+            PersonalWorkspaceDao workspace, ObjectMapper json, FixedTenantAdmissionPolicy admission) {
+        this.admission = Objects.requireNonNull(admission, "admission");
         this.operations = Objects.requireNonNull(operations, "operations");
         this.agents = Objects.requireNonNull(agents, "agents");
         this.requirements = Objects.requireNonNull(requirements, "requirements");
@@ -516,13 +519,16 @@ public class AgentTaskCreationOperationServiceImpl
         return new AgentService.TaskOwnerScope(scope.tenantId(), scope.clientId(), scope.ownerJiacn());
     }
 
-    // Identity is authenticated at the boundary. Keep production-only admission until every
-    // creation persistence path (including events and plan items) supports tenant isolation.
-    private static void requireSupportedScope(Scope scope) {
-        if (scope == null || !"0".equals(scope.tenantId())
-                || !validId(scope.clientId(), 50) || !validId(scope.ownerJiacn(), 50)
+    // HTTP and internal callers assert a scope; only the process may select the partition.
+    private void requireSupportedScope(Scope scope) {
+        if (scope == null || !validId(scope.clientId(), 50) || !validId(scope.ownerJiacn(), 50)
                 || "0".equals(scope.ownerJiacn())) {
             throw failure(Reason.FORBIDDEN);
+        }
+        try {
+            admission.requireAdmitted(scope.tenantId(), scope.clientId());
+        } catch (IllegalArgumentException denied) {
+            throw failure(Reason.FORBIDDEN, denied);
         }
     }
 

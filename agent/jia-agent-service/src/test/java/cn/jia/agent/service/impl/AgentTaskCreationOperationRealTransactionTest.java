@@ -157,7 +157,7 @@ class AgentTaskCreationOperationRealTransactionTest {
 
         AgentTaskCreationOperationServiceImpl raw = new AgentTaskCreationOperationServiceImpl(
                 operationRows, agentProxy, requirements, linkProxy, linkRows, workspace,
-                JsonMapper.builder().build());
+                JsonMapper.builder().build(), new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null));
         service = annotatedProxy(raw, manager);
     }
 
@@ -405,7 +405,7 @@ class AgentTaskCreationOperationRealTransactionTest {
                 PersonalWorkspaceTaskLinkDao linkRows, PersonalWorkspaceDao workspace,
                 ObjectMapper json) {
             return new AgentTaskCreationOperationServiceImpl(operations, agents, requirements,
-                    links, linkRows, workspace, json);
+                    links, linkRows, workspace, json, new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null));
         }
     }
 

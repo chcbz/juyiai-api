@@ -303,7 +303,7 @@ class CommissionMySqlTest extends SkillManagementMySqlFixture {
                 new AgentTaskCreationOperationDaoImpl(template.getMapper(AgentTaskCreationOperationMapper.class)),
                 agents, requirements, mock(PersonalWorkspaceTaskLinkService.class),
                 mock(PersonalWorkspaceTaskLinkDao.class), mock(PersonalWorkspaceDao.class),
-                new tools.jackson.databind.ObjectMapper()), AgentTaskCreationOperationService.class);
+                new tools.jackson.databind.ObjectMapper(), new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null)), AgentTaskCreationOperationService.class);
 
         var identities=mock(AgentIdentityService.class);
         when(identities.lockActiveCanonicalAgentIdsInScope("0","client","owner",List.of("agent"))).thenReturn(List.of("agent"));
