@@ -8,6 +8,7 @@ import cn.jia.agent.requirement.ConfirmedScope;
 import org.springframework.beans.factory.ObjectProvider;
 import cn.jia.agent.exception.AgentTaskCollaborationException;
 import cn.jia.agent.service.AgentTaskMutationTransaction;
+import cn.jia.agent.service.AgentTaskRootObservation;
 import cn.jia.agent.service.AgentTaskRequirementReadException;
 import cn.jia.agent.service.AgentTaskRequirementSnapshotService;
 import jakarta.inject.Inject;
@@ -37,8 +38,13 @@ public final class AgentTaskRequirementSnapshotServiceImpl implements AgentTaskR
     private final AgentTaskScopedRequirementStore scopedRequirements;
     private ObjectProvider<AgentTaskExecutionGrantService> inputCatalogues;
     private AgentTaskMetaDao taskRoots;
+    private AgentTaskRootObservation observations;
     private AgentTaskRequirementConfirmationActor confirmationActor;
     private cn.jia.agent.skill.PublishedCapabilityQuoteSpecs capabilitySpecifications;
+
+    @Inject void observations(AgentTaskRootObservation observations) {
+        this.observations = Objects.requireNonNull(observations);
+    }
 
     @Inject void capabilitySpecifications(cn.jia.agent.skill.PublishedCapabilityQuoteSpecs specifications) {
         this.capabilitySpecifications=Objects.requireNonNull(specifications);
@@ -244,6 +250,11 @@ public final class AgentTaskRequirementSnapshotServiceImpl implements AgentTaskR
     @Override public CurrentSnapshot readCurrent(
             AgentTaskExecutionGrantService.Scope scope, String taskId) {
         validReadScope(scope,taskId);
+        // A receipt lookup joins an existing read-only transaction. MySQL rejects FOR UPDATE there.
+        if (TransactionSynchronizationManager.isCurrentTransactionReadOnly()) {
+            return readSafely(() -> observations.observe(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),
+                    taskId,root -> currentForRoot(scope,taskId,root)));
+        }
         return readSafely(() -> transactions.executeWithLockedTaskRootInOwnerScope(
                 scope.tenantId(),scope.clientId(),scope.ownerJiacn(),taskId,root -> currentForRoot(scope,taskId,root)));
     }

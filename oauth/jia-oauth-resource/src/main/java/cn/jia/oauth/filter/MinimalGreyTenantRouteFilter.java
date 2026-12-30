@@ -42,6 +42,7 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
     private final boolean teamSupply;
     private final boolean ordinaryTasks;
     private static final Pattern ORDINARY_DETAIL = Pattern.compile("/agent/tasks/[1-9][0-9]{0,18}");
+    private static final Pattern ORDINARY_FILES = Pattern.compile(ORDINARY_DETAIL.pattern() + "/file-links");
     private static final Pattern DRAFT = Pattern.compile("/agent/hall/drafts/hdr_[0-9a-f]{32}(/submit|/discard)?");
     private static final String OPAQUE_AGENT = "agt_[0-9a-f]{32}";
     private static final Pattern TEAM_POLICY = Pattern.compile("/agent/("+OPAQUE_AGENT+")/external-service-policy(/request)?");
@@ -188,6 +189,10 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
 
     private static boolean ordinaryRoute(HttpServletRequest http, String path) {
         boolean get = "GET".equals(http.getMethod()), post = "POST".equals(http.getMethod());
+        if (get && ORDINARY_FILES.matcher(path).matches()) {
+            String query = http.getQueryString();
+            return query == null || query.matches("cursor=[A-Za-z0-9_-]+");
+        }
         // The draft controller accepts only the optional opaque cursor for list reads.
         if (get && "/agent/hall/drafts".equals(path)) return true;
         if (http.getQueryString() != null) return false;

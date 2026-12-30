@@ -3,6 +3,7 @@ package cn.jia.agent.service.impl;
 import cn.jia.agent.service.AgentTaskExecutionGrantService.Scope;
 import cn.jia.agent.service.AgentTaskRequirementSnapshotService.Snapshot;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** Exact scoped current-state persistence. Caller owns the task-root transaction/lock. */
 final class AgentTaskCurrentRequirementStore {
@@ -10,8 +11,10 @@ final class AgentTaskCurrentRequirementStore {
     AgentTaskCurrentRequirementStore(JdbcTemplate jdbc) { this.jdbc=jdbc; }
 
     Snapshot read(Scope scope,String taskId) {
+        // Pair the shared task-root read with a current read, not an older repeatable-read snapshot.
+        String lock = TransactionSynchronizationManager.isCurrentTransactionReadOnly() ? " FOR SHARE" : "";
         var rows=jdbc.query("SELECT revision,title,description,content_sha256,source,"+ConfirmedScopeJson.COLUMNS+" FROM agent_task_current_requirement "
-                        + "WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND task_id=?",
+                        + "WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND task_id=?" + lock,
                 (r,n)->new Snapshot(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),taskId,
                         r.getLong(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5),
                         ConfirmedScopeJson.read(r,r.getLong(1),r.getString(4))),

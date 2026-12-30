@@ -149,6 +149,27 @@ class AgentTaskRequirementSnapshotServiceImplTest {
         assertEquals(updatesBefore,jdbc.updateCalls,"GET projection must not write");
     }
 
+    @Test void receiptReadUsesSharedOwnerRootAndCurrentRowWithoutMutation() {
+        service.captureOnCreate(OWNER,"task-1","Original","Full body");
+        int writes=jdbc.updateCalls;
+        var observations=mock(cn.jia.agent.service.AgentTaskRootObservation.class);
+        service.observations(observations);
+        when(observations.observe(eq("0"),eq("client"),eq("owner"),eq("task-1"),any())).thenAnswer(call -> {
+            lockOrder.add("shared-root");
+            java.util.function.Function<AgentTaskMetaEntity,?> read=call.getArgument(4);
+            return read.apply(task);
+        });
+        lockOrder.clear();
+        TransactionSynchronizationManager.setCurrentTransactionReadOnly(true);
+        assertEquals("Full body",service.readCurrent(OWNER,"task-1").description());
+        assertEquals(List.of("shared-root","shared-current"),lockOrder);
+        assertEquals(writes,jdbc.updateCalls);
+        verifyNoInteractions(transactions);
+        task.setOwnerJiacn("other");
+        assertReason(AgentTaskRequirementReadException.Reason.INTEGRITY_ERROR,()->service.readCurrent(OWNER,"task-1"));
+        assertEquals(List.of("shared-root","shared-current","shared-root"),lockOrder);
+    }
+
     @Test void alreadyLockedReadChecksScopeAndTransactionWithoutAnotherRootLookup(){
         service.captureOnCreate(OWNER,"task-1","Original","Full body"); lockOrder.clear();
         assertEquals("Full body",service.readCurrentWithinLockedTask(OWNER,"task-1",task).description());
@@ -401,7 +422,7 @@ class AgentTaskRequirementSnapshotServiceImplTest {
             if (sql.contains("ORDER BY revision DESC") && sql.contains("FOR UPDATE"))
                 lockOrder.add("requirement-snapshot");
             boolean currentRead=sql.contains("FROM agent_task_current_requirement");
-            if(currentRead) lockOrder.add("requirement-current");
+            if(currentRead) lockOrder.add(sql.endsWith(" FOR SHARE") ? "shared-current" : "requirement-current");
             List<Row> matches=(currentRead?current:rows).stream().filter(r -> r.tenant.equals(args[0])
                     && r.client.equals(args[1]) && r.owner.equals(args[2])
                     && r.taskId.equals(args[3])).filter(r -> {

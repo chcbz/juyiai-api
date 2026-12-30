@@ -41,6 +41,20 @@ class MinimalGreyTenantRouteFilterTest {
         assertFalse(through(open, "GET", draft + "/submit", null));
         assertFalse(through(open, "POST", drafts + "/anything/submit", null));
         assertTrue(through(open, "GET", "/agent/tasks/72", null));
+        String files = "/agent/tasks/72/file-links";
+        assertTrue(through(open, "GET", files, null));
+        assertFalse(through(closed, "GET", files, null));
+        assertFalse(through(open, "GET", files, "team-2"));
+        assertFalse(through(open, "POST", files, null));
+        assertFalse(through(open, "DELETE", files + "/id", null));
+        assertFalse(through(open, "GET", "/agent/tasks/072/file-links", null));
+        for (String query : java.util.List.of("cursor=Ab-0_", "cursor=", "cursor=a&cursor=b", "owner=other")) {
+            var read = new MockHttpServletRequest("GET", files);
+            read.setQueryString(query);
+            var called = new AtomicBoolean();
+            open.doFilter(read, new MockHttpServletResponse(), (r,s) -> called.set(true));
+            assertEquals("cursor=Ab-0_".equals(query), called.get());
+        }
         assertFalse(through(open, "GET", "/agent/tasks/search", null));
         assertFalse(through(open, "POST", "/agent/tasks/72/cancel", null));
         ctx.setJiacn("another"); assertFalse(through(open, "GET", draft, null)); ctx.setJiacn("owner");
