@@ -61,7 +61,8 @@ class HallRequestDraftSubmissionServiceTest {
         now = new AtomicLong(1_790_000_000_000L);
         service = new HallRequestDraftServiceImpl(drafts, cases, executions,
                 mock(PersonalWorkspaceDao.class), tasks, agents, conversations,
-                new PersonalWorkspaceExecutionProperties(List.of(MIME)), now::get);
+                new PersonalWorkspaceExecutionProperties(List.of(MIME)), now::get, null,
+                new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null));
     }
 
     @Test
@@ -142,7 +143,8 @@ class HallRequestDraftSubmissionServiceTest {
     void duplicateSubmitReservationFailsBeforeCaseOrExecutionSideEffects() {
         service = new HallRequestDraftServiceImpl(drafts, cases, executions,
                 mock(PersonalWorkspaceDao.class), tasks, agents, conversations,
-                new PersonalWorkspaceExecutionProperties(List.of(MIME)), now::get, mock(cn.jia.agent.service.HallTaskCreationService.class));
+                new PersonalWorkspaceExecutionProperties(List.of(MIME)), now::get, mock(cn.jia.agent.service.HallTaskCreationService.class),
+                new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null));
         HallRequestDraftEntity editing = draft("hdr_target", "TASK_CREATE", 1, "EDITING").setTargetAgentId(null).setOutputMime(null);
         when(drafts.lock("0", "client-a", "owner-a", "hdr_target")).thenReturn(editing);
         when(drafts.reserveSubmitIntent(eq("0"), eq("client-a"), eq("owner-a"),
@@ -161,7 +163,8 @@ class HallRequestDraftSubmissionServiceTest {
     void nonDuplicateReservationIntegrityFailureIsNotMisclassifiedAsIdempotency() {
         service = new HallRequestDraftServiceImpl(drafts, cases, executions,
                 mock(PersonalWorkspaceDao.class), tasks, agents, conversations,
-                new PersonalWorkspaceExecutionProperties(List.of(MIME)), now::get, mock(cn.jia.agent.service.HallTaskCreationService.class));
+                new PersonalWorkspaceExecutionProperties(List.of(MIME)), now::get, mock(cn.jia.agent.service.HallTaskCreationService.class),
+                new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null));
         HallRequestDraftEntity editing = draft("hdr_target", "TASK_CREATE", 1, "EDITING").setTargetAgentId(null).setOutputMime(null);
         when(drafts.lock("0", "client-a", "owner-a", "hdr_target")).thenReturn(editing);
         DataIntegrityViolationException invalid = new DataIntegrityViolationException("CHECK failure");

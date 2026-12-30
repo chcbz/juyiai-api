@@ -7,6 +7,8 @@ import cn.jia.agent.service.HallRequestDraftService;
 import cn.jia.agent.service.HallTaskCreationService;
 import cn.jia.task.entity.TaskPlanEntity;
 import cn.jia.core.context.EsContextHolder;
+import cn.jia.core.security.TenantClaimPolicy;
+import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import cn.jia.task.service.TaskService;
 import jakarta.inject.Named;
 import org.springframework.beans.factory.ObjectProvider;
@@ -25,10 +27,12 @@ import java.util.Objects;
 public class HallTaskCreationServiceImpl implements HallTaskCreationService {
     private final AgentTaskCreationOperationService creations;
     private final AgentTaskMetaDao tasks;
+    private final FixedTenantAdmissionPolicy admission;
     private final ObjectProvider<TaskService> taskServices;
 
     public HallTaskCreationServiceImpl(AgentTaskCreationOperationService creations, AgentTaskMetaDao tasks,
-            ObjectProvider<TaskService> taskServices) {
+            ObjectProvider<TaskService> taskServices, FixedTenantAdmissionPolicy admission) {
+        this.admission = Objects.requireNonNull(admission);
         this.creations = Objects.requireNonNull(creations);
         this.tasks = Objects.requireNonNull(tasks);
         this.taskServices = Objects.requireNonNull(taskServices);
@@ -39,12 +43,6 @@ public class HallTaskCreationServiceImpl implements HallTaskCreationService {
     public HallRequestDraftService.TaskReference create(HallRequestDraftService.OwnerScope scope,
             String creationKey, String title, String description, List<HallRequestDraftService.InputSelection> inputs) {
         authenticated(scope);
-        var context = EsContextHolder.getContext();
-        if (context == null || !scope.ownerJiacn().equals(context.getJiacn())
-                || !scope.clientId().equals(context.getClientId())) {
-            throw new HallRequestDraftService.Failure(HallRequestDraftService.Reason.SOURCE_UNAVAILABLE,
-                    Map.of("field", "scope", "sourceType", "TASK_CREATE"));
-        }
         if (!TransactionSynchronizationManager.isActualTransactionActive()
                 || TransactionSynchronizationManager.isCurrentTransactionReadOnly()) throw storage();
         if (title == null || title.isBlank() || title.length() > 200
@@ -121,18 +119,27 @@ public class HallTaskCreationServiceImpl implements HallTaskCreationService {
                 || !scope.tenantId().equals(plan.getTenantId())) throw storage();
         return plan;
     }
-    private static void authenticated(HallRequestDraftService.OwnerScope scope) {
-        var authentication = SecurityContextHolder.getContext().getAuthentication();
-        if (scope == null || !"0".equals(scope.tenantId())
-                || !(authentication instanceof JwtAuthenticationToken jwt)
-                || !jwt.isAuthenticated() || scope.ownerJiacn() == null || scope.clientId() == null
-                || scope.ownerJiacn().isBlank() || scope.clientId().isBlank()
-                || "0".equals(scope.ownerJiacn())
-                || !scope.ownerJiacn().equals(jwt.getToken().getClaims().get("jiacn"))
-                || !scope.clientId().equals(jwt.getToken().getClaims().get("client_id"))) {
-            throw new HallRequestDraftService.Failure(HallRequestDraftService.Reason.SOURCE_UNAVAILABLE,
-                    Map.of("field", "scope", "sourceType", "TASK_CREATE"));
+    private void authenticated(HallRequestDraftService.OwnerScope scope) {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        var context = EsContextHolder.getContext();
+        if (scope == null || context == null || !(auth instanceof JwtAuthenticationToken jwt)
+                || !jwt.isAuthenticated()) throw invalidScope();
+        var claims = jwt.getToken().getClaims();
+        try {
+            admission.requireAdmitted(scope.tenantId(), scope.clientId());
+            if (!scope.tenantId().equals(TenantClaimPolicy.resolve(claims))) throw invalidScope();
+        } catch (IllegalArgumentException denied) {
+            throw invalidScope();
         }
+        if (scope.ownerJiacn() == null || scope.ownerJiacn().isBlank() || "0".equals(scope.ownerJiacn())
+                || !scope.ownerJiacn().equals(claims.get("jiacn")) || !scope.clientId().equals(claims.get("client_id"))
+                || !scope.tenantId().equals(context.getTenantId()) || !scope.clientId().equals(context.getClientId())
+                || !scope.ownerJiacn().equals(context.getJiacn())) throw invalidScope();
+    }
+
+    private static HallRequestDraftService.Failure invalidScope() {
+        return new HallRequestDraftService.Failure(HallRequestDraftService.Reason.SOURCE_UNAVAILABLE,
+                Map.of("field", "scope", "sourceType", "TASK_CREATE"));
     }
     private static HallRequestDraftService.Failure storage() {
         return new HallRequestDraftService.Failure(HallRequestDraftService.Reason.STORAGE_UNAVAILABLE);

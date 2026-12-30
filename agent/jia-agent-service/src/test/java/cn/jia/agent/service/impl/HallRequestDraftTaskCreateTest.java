@@ -28,7 +28,8 @@ class HallRequestDraftTaskCreateTest {
         service = new HallRequestDraftServiceImpl(drafts, cases, executions, mock(PersonalWorkspaceDao.class),
                 mock(AgentTaskMetaDao.class), mock(AgentService.class), null,
                 new PersonalWorkspaceExecutionProperties(List.of(PersonalWorkspaceExecutionProperties.DOCX)),
-                () -> 1000L, creation);
+                () -> 1000L, creation,
+                new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null));
         editing = new HallRequestDraftEntity().setDraftId("d").setTenantId("0").setClientId("c").setOwnerJiacn("o")
                 .setKind("TASK_CREATE").setOriginRef("hall").setTitle("title").setInstruction("body")
                 .setInputsJson("[]").setState("EDITING").setRevision(1L).setCreatedAt(1L).setUpdatedAt(1L);

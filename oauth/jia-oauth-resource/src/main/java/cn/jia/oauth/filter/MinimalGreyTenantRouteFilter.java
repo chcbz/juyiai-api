@@ -41,6 +41,8 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
     private final Set<String> policyAgents;
     private final boolean teamSupply;
     private final boolean ordinaryTasks;
+    private static final Pattern ORDINARY_DETAIL = Pattern.compile("/agent/tasks/[1-9][0-9]{0,18}");
+    private static final Pattern DRAFT = Pattern.compile("/agent/hall/drafts/hdr_[0-9a-f]{32}(/submit|/discard)?");
     private static final String OPAQUE_AGENT = "agt_[0-9a-f]{32}";
     private static final Pattern TEAM_POLICY = Pattern.compile("/agent/("+OPAQUE_AGENT+")/external-service-policy(/request)?");
     private static final Pattern TEAM_OFFERS = Pattern.compile("/agent/("+OPAQUE_AGENT+")/team-supply");
@@ -175,13 +177,27 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
         if (!(SecurityContextHolder.getContext().getAuthentication() instanceof JwtAuthenticationToken jwt)
                 || !jwt.isAuthenticated() || !fixedTenantId.equals(jwt.getToken().getClaims().get("tenant_id"))
                 || !greyClient.equals(jwt.getToken().getClaims().get("client_id"))) return false;
-        if (ordinaryTasks && http.getQueryString() == null && http.getHeader("Team-Protocol") == null) {
-            if ("POST".equals(http.getMethod()) && "/agent/tasks/creation-operations/v2".equals(path)) return true;
-            if ("GET".equals(http.getMethod()) && "/agent/tasks/creation-operations/v2/request".equals(path)) return true;
+        if (ordinaryTasks && http.getHeader("Team-Protocol") == null && ordinaryRoute(http, path)) {
+            return jwt.getToken().getClaims().get("jiacn") instanceof String owner
+                    && !owner.isBlank() && !"0".equals(owner) && owner.equals(EsContextHolder.getContext().getJiacn());
         }
         if (!"GET".equals(http.getMethod())) return false;
         return "/agent/hall/overview".equals(path)
                 || path.matches("/agent/conversations/[1-9][0-9]{0,18}/file-links");
+    }
+
+    private static boolean ordinaryRoute(HttpServletRequest http, String path) {
+        boolean get = "GET".equals(http.getMethod()), post = "POST".equals(http.getMethod());
+        // The draft controller accepts only the optional opaque cursor for list reads.
+        if (get && "/agent/hall/drafts".equals(path)) return true;
+        if (http.getQueryString() != null) return false;
+        if (post && Set.of("/agent/tasks/creation-operations/v2", "/agent/tasks/search",
+                "/agent/tasks/status-counts", "/agent/hall/drafts").contains(path)) return true;
+        if (get && ("/agent/tasks/creation-operations/v2/request".equals(path)
+                || "/agent/hall/submissions/request".equals(path)
+                || ORDINARY_DETAIL.matcher(path).matches())) return true;
+        var draft = DRAFT.matcher(path);
+        return draft.matches() && (draft.group(1) == null ? get || "PUT".equals(http.getMethod()) : post);
     }
 
     private boolean runtimeExecutionAllowed(HttpServletRequest http, String path) {

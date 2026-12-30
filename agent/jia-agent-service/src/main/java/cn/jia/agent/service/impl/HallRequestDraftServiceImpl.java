@@ -18,6 +18,7 @@ import cn.jia.agent.service.HallTaskCreationService;
 import cn.jia.agent.service.PersonalWorkspaceExecutionService;
 import cn.jia.chat.service.WorkspaceConversationAccessService;
 import cn.jia.core.util.JsonUtil;
+import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import org.springframework.beans.factory.ObjectProvider;
@@ -69,6 +70,7 @@ public class HallRequestDraftServiceImpl implements HallRequestDraftService {
     private final Set<String> allowedOutputMimes;
     private final LongSupplier clock;
     private final HallTaskCreationService taskCreation;
+    private final FixedTenantAdmissionPolicy admission;
 
     @Inject
     public HallRequestDraftServiceImpl(HallRequestDraftDao drafts, HallPrivateCaseDao cases,
@@ -76,19 +78,10 @@ public class HallRequestDraftServiceImpl implements HallRequestDraftService {
             AgentTaskMetaDao tasks, AgentService agents,
             ObjectProvider<WorkspaceConversationAccessService> conversations,
             PersonalWorkspaceExecutionProperties executionProperties,
-            HallTaskCreationService taskCreation) {
+            HallTaskCreationService taskCreation, FixedTenantAdmissionPolicy admission) {
         this(drafts, cases, executions, workspace, tasks, agents,
                 conversations == null ? null : conversations.getIfAvailable(),
-                executionProperties, System::currentTimeMillis, taskCreation);
-    }
-
-    HallRequestDraftServiceImpl(HallRequestDraftDao drafts, HallPrivateCaseDao cases,
-            PersonalWorkspaceExecutionService executions, PersonalWorkspaceDao workspace,
-            AgentTaskMetaDao tasks, AgentService agents,
-            WorkspaceConversationAccessService conversations,
-            PersonalWorkspaceExecutionProperties executionProperties, LongSupplier clock) {
-        this(drafts, cases, executions, workspace, tasks, agents, conversations,
-                executionProperties, clock, null);
+                executionProperties, System::currentTimeMillis, taskCreation, admission);
     }
 
     HallRequestDraftServiceImpl(HallRequestDraftDao drafts, HallPrivateCaseDao cases,
@@ -96,8 +89,9 @@ public class HallRequestDraftServiceImpl implements HallRequestDraftService {
             AgentTaskMetaDao tasks, AgentService agents,
             WorkspaceConversationAccessService conversations,
             PersonalWorkspaceExecutionProperties executionProperties, LongSupplier clock,
-            HallTaskCreationService taskCreation) {
+            HallTaskCreationService taskCreation, FixedTenantAdmissionPolicy admission) {
         this.taskCreation = taskCreation;
+        this.admission = Objects.requireNonNull(admission);
         this.drafts = Objects.requireNonNull(drafts, "drafts");
         this.cases = Objects.requireNonNull(cases, "cases");
         this.executions = Objects.requireNonNull(executions, "executions");
@@ -1087,8 +1081,13 @@ public class HallRequestDraftServiceImpl implements HallRequestDraftService {
         return value;
     }
 
-    private static void requireScope(OwnerScope scope) {
-        if (scope == null || !"0".equals(scope.tenantId())) throw failure(Reason.BAD_REQUEST);
+    private void requireScope(OwnerScope scope) {
+        if (scope == null) throw failure(Reason.BAD_REQUEST);
+        try {
+            admission.requireAdmitted(scope.tenantId(), scope.clientId());
+        } catch (IllegalArgumentException denied) {
+            throw failure(Reason.BAD_REQUEST);
+        }
         requireId(scope.clientId(), "clientId", 50);
         requireId(scope.ownerJiacn(), "ownerJiacn", 50);
         if ("0".equals(scope.ownerJiacn())) throw failure(Reason.BAD_REQUEST);

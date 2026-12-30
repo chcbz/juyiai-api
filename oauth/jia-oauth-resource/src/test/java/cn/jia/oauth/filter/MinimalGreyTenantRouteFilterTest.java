@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class MinimalGreyTenantRouteFilterTest {
     @AfterEach void clear() { EsContextHolder.clearContext(); SecurityContextHolder.clearContext(); }
     @Test void ordinaryCreationIsScopedAndIndependentOfSeededTeamTasks() throws Exception {
-        var ctx = EsContextHolder.getContext(); ctx.setTenantId("71901"); ctx.setClientId("local");
+        var ctx = EsContextHolder.getContext(); ctx.setTenantId("71901"); ctx.setClientId("local"); ctx.setJiacn("owner");
         String path = "/agent/tasks/creation-operations/v2";
         var open = new MinimalGreyTenantRouteFilter(true, "71901", "local",
                 java.util.Set.of(), java.util.Set.of(), false, true);
@@ -28,6 +28,22 @@ class MinimalGreyTenantRouteFilterTest {
             assertEquals("71901".equals(tenant), through(open, "POST", path, null));
             assertEquals("71901".equals(tenant), through(open, "GET", path + "/request", null));
         }
+        String drafts = "/agent/hall/drafts", draft = drafts + "/hdr_" + "a".repeat(32);
+        for (String route : java.util.List.of(drafts, draft + "/submit", draft + "/discard",
+                "/agent/tasks/search", "/agent/tasks/status-counts")) {
+            assertFalse(through(closed, "POST", route, null));
+            assertTrue(through(open, "POST", route, null));
+            assertFalse(through(open, "POST", route, "team-2"));
+        }
+        assertTrue(through(open, "PUT", draft, null));
+        assertTrue(through(open, "GET", draft, null));
+        assertFalse(through(open, "POST", draft, null));
+        assertFalse(through(open, "GET", draft + "/submit", null));
+        assertFalse(through(open, "POST", drafts + "/anything/submit", null));
+        assertTrue(through(open, "GET", "/agent/tasks/72", null));
+        assertFalse(through(open, "GET", "/agent/tasks/search", null));
+        assertFalse(through(open, "POST", "/agent/tasks/72/cancel", null));
+        ctx.setJiacn("another"); assertFalse(through(open, "GET", draft, null)); ctx.setJiacn("owner");
         assertFalse(through(closed, "POST", path, null));
         assertFalse(through(closed, "GET", path + "/request", null));
         assertFalse(through(open, "POST", path, "team-2"));

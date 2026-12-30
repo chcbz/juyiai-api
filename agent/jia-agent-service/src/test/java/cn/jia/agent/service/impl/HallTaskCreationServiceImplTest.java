@@ -34,7 +34,8 @@ class HallTaskCreationServiceImplTest {
     @BeforeEach @SuppressWarnings("unchecked") void setUp() {
         creations = mock(AgentTaskCreationOperationService.class); tasks = mock(AgentTaskMetaDao.class); plans = mock(TaskService.class);
         provider = mock(ObjectProvider.class); when(provider.getIfAvailable()).thenReturn(plans);
-        service = new HallTaskCreationServiceImpl(creations, tasks, provider);
+        service = new HallTaskCreationServiceImpl(creations, tasks, provider,
+                new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null));
         identity("o", "c");
         TransactionSynchronizationManager.setActualTransactionActive(true); // unit marker only, real DB test is separate
         var task = new AgentTaskDTO(); task.setId("42"); when(creations.create(any(), anyString(), any())).thenAnswer(i -> new AgentTaskCreationOperationService.Result(
@@ -65,6 +66,14 @@ class HallTaskCreationServiceImplTest {
         when(provider.getIfAvailable()).thenReturn(null);
         assertReason(HallRequestDraftService.Reason.STORAGE_UNAVAILABLE, () -> service.create(SCOPE, "hall-task-key", "title", "body", List.of()));
         verifyNoInteractions(creations);
+    }
+    @Test void tenantMismatchCannotReadOrCreateEvenWithMatchingOwnerAndClient() {
+        EsContextHolder.getContext().setTenantId("71901");
+        assertReason(HallRequestDraftService.Reason.SOURCE_UNAVAILABLE, () -> service.get(SCOPE, "42"));
+        var other = new HallRequestDraftService.OwnerScope("71901", "c", "o");
+        assertReason(HallRequestDraftService.Reason.SOURCE_UNAVAILABLE,
+                () -> service.create(other, "key", "title", "body", List.of()));
+        verifyNoInteractions(creations, tasks, plans, provider);
     }
     @Test void identityContextMismatchIsRejectedBeforeAnyTaskMutation() {
         identity("foreign", "c");
@@ -109,7 +118,7 @@ class HallTaskCreationServiceImplTest {
                 .issuedAt(Instant.ofEpochSecond(1)).expiresAt(Instant.ofEpochSecond(2)).build());
         authentication.setAuthenticated(true); // fixture models the post-authentication principal
         SecurityContextHolder.getContext().setAuthentication(authentication);
-        EsContext context = new EsContext(); context.setJiacn(owner); context.setClientId(client); EsContextHolder.setContext(context);
+        EsContext context = new EsContext(); context.setTenantId("0"); context.setJiacn(owner); context.setClientId(client); EsContextHolder.setContext(context);
     }
     private static void assertReason(HallRequestDraftService.Reason reason, Runnable call) {
         assertEquals(reason, assertThrows(HallRequestDraftService.Failure.class, call::run).reason());

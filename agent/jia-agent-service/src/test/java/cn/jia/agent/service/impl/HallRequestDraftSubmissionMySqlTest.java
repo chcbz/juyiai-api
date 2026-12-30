@@ -212,7 +212,8 @@ class HallRequestDraftSubmissionMySqlTest extends cn.jia.agent.skill.SkillManage
                 mock(PersonalWorkspaceDao.class), mock(AgentTaskMetaDao.class), agents,
                 mock(WorkspaceConversationAccessService.class),
                 new PersonalWorkspaceExecutionProperties(List.of(MIME)),
-                () -> 1_790_000_000_000L + taskSequence.get(), taskCreation);
+                () -> 1_790_000_000_000L + taskSequence.get(), taskCreation,
+                new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null));
         service = transactionalProxy(raw, new DataSourceTransactionManager(source));
     }
 

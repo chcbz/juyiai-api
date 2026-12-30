@@ -392,7 +392,8 @@ class HallRequestDraftServiceImplTest {
             this.conversations = conversations;
             this.service = new HallRequestDraftServiceImpl(dao, cases, executions,
                     workspace, tasks, agents, conversations, new PersonalWorkspaceExecutionProperties(
-                            List.of(PersonalWorkspaceExecutionProperties.DOCX)), now::get);
+                            List.of(PersonalWorkspaceExecutionProperties.DOCX)), now::get, null,
+                new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null));
         }
     }
 

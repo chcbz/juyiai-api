@@ -140,7 +140,8 @@ class HallReadTaskCreateMySqlTest {
                 agents, requirements, mock(PersonalWorkspaceTaskLinkService.class),
                 mock(PersonalWorkspaceTaskLinkDao.class), mock(PersonalWorkspaceDao.class),
                 new tools.jackson.databind.ObjectMapper(), new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null)), AgentTaskCreationOperationService.class);
-        HallTaskCreationService creation = proxy(new HallTaskCreationServiceImpl(creations, tasks, provider((TaskService) taskService)), HallTaskCreationService.class);
+        HallTaskCreationService creation = proxy(new HallTaskCreationServiceImpl(creations, tasks, provider((TaskService) taskService),
+                new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null)), HallTaskCreationService.class);
         drafts = spy(new HallRequestDraftDaoImpl(template.getMapper(HallRequestDraftMapper.class)));
         failReceipt = new AtomicBoolean();
         doAnswer(invocation -> failReceipt.get() ? 0 : invocation.callRealMethod()).when(drafts)
@@ -150,7 +151,8 @@ class HallReadTaskCreateMySqlTest {
         executions = mock(PersonalWorkspaceExecutionService.class);
         hall = proxy(new HallRequestDraftServiceImpl(drafts, cases, executions, mock(PersonalWorkspaceDao.class), tasks,
                 agents, null, new PersonalWorkspaceExecutionProperties(List.of(PersonalWorkspaceExecutionProperties.DOCX)),
-                System::currentTimeMillis, creation), HallRequestDraftService.class);
+                System::currentTimeMillis, creation,
+                new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null)), HallRequestDraftService.class);
         readMapper = template.getMapper(HallReadMapper.class);
         reads = new HallReadServiceImpl(new HallReadDaoImpl(readMapper, true), System::currentTimeMillis, true);
         PersonalWorkspaceExecutionDao executionDao = new PersonalWorkspaceExecutionDaoImpl(
@@ -481,7 +483,7 @@ class HallReadTaskCreateMySqlTest {
         ObjectProvider<T> provider = mock(ObjectProvider.class); when(provider.getIfAvailable()).thenReturn(values.length == 0 ? null : values[0]); return provider;
     }
     private static void identity(HallRequestDraftService.OwnerScope scope) {
-        EsContext context = new EsContext(); context.setJiacn(scope.ownerJiacn()); context.setClientId(scope.clientId()); EsContextHolder.setContext(context);
+        EsContext context = new EsContext(); context.setTenantId(scope.tenantId()); context.setJiacn(scope.ownerJiacn()); context.setClientId(scope.clientId()); EsContextHolder.setContext(context);
         JwtAuthenticationToken authentication = new JwtAuthenticationToken(Jwt.withTokenValue("fixture").claim("tenant_id", scope.tenantId()).header("alg", "none")
                 .subject(scope.ownerJiacn()).claim("jiacn", scope.ownerJiacn()).claim("client_id", scope.clientId())
                 .issuedAt(Instant.ofEpochSecond(1)).expiresAt(Instant.ofEpochSecond(2)).build());
