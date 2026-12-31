@@ -164,7 +164,8 @@ class HallRequestDraftSubmissionMySqlTest extends cn.jia.agent.skill.SkillManage
         assertNotNull(factory);
         SqlSessionTemplate template = new SqlSessionTemplate(factory);
         drafts = spy(new HallRequestDraftDaoImpl(
-                template.getMapper(HallRequestDraftMapper.class)));
+                template.getMapper(HallRequestDraftMapper.class),
+                new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null)));
         HallPrivateCaseDao cases = new HallPrivateCaseDaoImpl(
                 template.getMapper(HallPrivateCaseMapper.class),
                 template.getMapper(HallCaseExecutionMapper.class));

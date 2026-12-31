@@ -78,9 +78,26 @@ class HallRequestDraftTaskCreateTest {
         when(drafts.findBySubmitKey("0", "c", "o", "key")).thenReturn(editing);
         assertReason(HallRequestDraftService.Reason.STORAGE_UNAVAILABLE, () -> service.getSubmissionByIdempotencyKey(SCOPE, "key"));
     }
+    @Test void realDaoUsesConfiguredScopeForLookupReservationAndCommit() {
+        var mapper = mock(HallRequestDraftMapper.class);
+        var dao = new HallRequestDraftDaoImpl(mapper, new cn.jia.core.security.FixedTenantAdmissionPolicy("71901", "c"));
+        var draft = new HallRequestDraftEntity().setTenantId("71901").setClientId("c").setOwnerJiacn("o");
+        dao.findByCreateKey("71901", "c", "o", "key");
+        dao.reserveCreate(draft);
+        dao.markSubmitted("71901", "c", "o", "d", 2, "key", "a".repeat(64), null, "42", null, 1000);
+        verify(mapper).findByCreateKey("71901", "c", "o", "key");
+        verify(mapper).reserveCreate(draft);
+        verify(mapper).markSubmitted("71901", "c", "o", "d", 2, "key", "a".repeat(64), null, "42", null, 1000);
+        assertThrows(IllegalArgumentException.class, () -> dao.findByCreateKey("0", "c", "o", "key"));
+        assertThrows(IllegalArgumentException.class, () -> dao.lock("71901", "other", "o", "d"));
+        assertThrows(IllegalArgumentException.class, () -> dao.find("71901", "c", "0", "d"));
+        assertThrows(IllegalArgumentException.class, () -> dao.reserveCreate(new HallRequestDraftEntity()
+                .setTenantId("71902").setClientId("c").setOwnerJiacn("o")));
+        verifyNoMoreInteractions(mapper);
+    }
     @Test void realDaoForwardsNullableTaskReceiptToKindGuardedSql() {
         HallRequestDraftMapper mapper = mock(HallRequestDraftMapper.class);
-        HallRequestDraftDao dao = new HallRequestDraftDaoImpl(mapper);
+        HallRequestDraftDao dao = new HallRequestDraftDaoImpl(mapper, new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null));
         String hash = "a".repeat(64);
         when(mapper.markSubmitted("0", "c", "o", "d", 1, "key", hash, null, "42", null, 1000))
                 .thenReturn(1);
@@ -89,7 +106,7 @@ class HallRequestDraftTaskCreateTest {
     }
     @Test void realDaoStillRejectsMalformedExecutionAndCaseWithoutExecutionBeforeSql() {
         HallRequestDraftMapper mapper = mock(HallRequestDraftMapper.class);
-        HallRequestDraftDao dao = new HallRequestDraftDaoImpl(mapper);
+        HallRequestDraftDao dao = new HallRequestDraftDaoImpl(mapper, new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null));
         String hash = "a".repeat(64);
         assertThrows(IllegalArgumentException.class,
                 () -> dao.markSubmitted("0", "c", "o", "d", 1, "key", hash, null, "42", " ", 1000));

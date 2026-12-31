@@ -4,6 +4,7 @@ import cn.jia.agent.dao.HallRequestDraftDao;
 import cn.jia.agent.entity.HallExecutionResultRow;
 import cn.jia.agent.entity.HallRequestDraftEntity;
 import cn.jia.agent.mapper.HallRequestDraftMapper;
+import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
 
@@ -13,9 +14,11 @@ import java.util.Objects;
 @Named
 public class HallRequestDraftDaoImpl implements HallRequestDraftDao {
     private final HallRequestDraftMapper mapper;
+    private final FixedTenantAdmissionPolicy admission;
 
     @Inject
-    public HallRequestDraftDaoImpl(HallRequestDraftMapper mapper) {
+    public HallRequestDraftDaoImpl(HallRequestDraftMapper mapper, FixedTenantAdmissionPolicy admission) {
+        this.admission = Objects.requireNonNull(admission, "admission");
         this.mapper = Objects.requireNonNull(mapper, "mapper");
     }
 
@@ -60,7 +63,9 @@ public class HallRequestDraftDaoImpl implements HallRequestDraftDao {
                 beforeUpdatedAt, beforeDraftId, limit);
     }
     @Override public void reserveCreate(HallRequestDraftEntity entity) {
-        Objects.requireNonNull(entity, "entity"); mapper.reserveCreate(entity);
+        Objects.requireNonNull(entity, "entity");
+        scope(entity.getTenantId(), entity.getClientId(), entity.getOwnerJiacn());
+        mapper.reserveCreate(entity);
     }
     @Override public int replaceEditing(String tenantId, String clientId, String ownerJiacn,
             String draftId, long expectedRevision, String title, String instruction,
@@ -126,9 +131,9 @@ public class HallRequestDraftDaoImpl implements HallRequestDraftDao {
         return mapper.listPrivateExecutionResults(tenantId, clientId, ownerJiacn, executionId);
     }
 
-    private static void scope(String tenant, String client, String owner) {
-        if (!"0".equals(tenant)) throw new IllegalArgumentException("tenantId");
-        id(client, "clientId", 50); id(owner, "ownerJiacn", 50);
+    private void scope(String tenant, String client, String owner) {
+        admission.requireAdmitted(tenant, client);
+        id(owner, "ownerJiacn", 50);
         if ("0".equals(owner)) throw new IllegalArgumentException("ownerJiacn");
     }
     private static void id(String value, String field, int max) {

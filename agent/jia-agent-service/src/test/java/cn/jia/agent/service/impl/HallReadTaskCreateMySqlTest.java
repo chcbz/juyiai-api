@@ -142,7 +142,8 @@ class HallReadTaskCreateMySqlTest {
                 new tools.jackson.databind.ObjectMapper(), new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null)), AgentTaskCreationOperationService.class);
         HallTaskCreationService creation = proxy(new HallTaskCreationServiceImpl(creations, tasks, provider((TaskService) taskService),
                 new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null)), HallTaskCreationService.class);
-        drafts = spy(new HallRequestDraftDaoImpl(template.getMapper(HallRequestDraftMapper.class)));
+        drafts = spy(new HallRequestDraftDaoImpl(template.getMapper(HallRequestDraftMapper.class),
+                new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null)));
         failReceipt = new AtomicBoolean();
         doAnswer(invocation -> failReceipt.get() ? 0 : invocation.callRealMethod()).when(drafts)
                 .markSubmitted(anyString(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString(),
