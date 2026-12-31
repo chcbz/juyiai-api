@@ -64,10 +64,11 @@ class AgentTaskRequirementSnapshotServiceImplTest {
                     return ((AgentTaskMutationTransaction.LockedTaskMutation<?>)i.getArgument(4)).apply(task);
                 });
         service=new AgentTaskRequirementSnapshotServiceImpl(jdbc,transactions);
-        service.confirmationActor(new cn.jia.agent.security.AuthenticatedRequirementConfirmationActor());
+        service.confirmationActor(new cn.jia.agent.security.AuthenticatedRequirementConfirmationActor(
+                new cn.jia.core.security.FixedTenantAdmissionPolicy(OWNER.tenantId(),OWNER.clientId())));
         TransactionSynchronizationManager.setActualTransactionActive(true);
         TransactionSynchronizationManager.setCurrentTransactionReadOnly(false);
-        EsContext context=new EsContext();context.setClientId("client");context.setJiacn("owner");
+        EsContext context=new EsContext();context.setTenantId(OWNER.tenantId());context.setClientId("client");context.setJiacn("owner");
         EsContextHolder.setContext(context);
     }
     @AfterEach void after() {

@@ -70,16 +70,17 @@ class ConfirmedScopeTransactionTest {
                         "ownerJiacn",i.getArgument(2),"taskId",i.getArgument(3),"expectedVersion",i.getArgument(4),"updateTime",1L)));
         mutations=new AgentTaskMutationTransactionImpl(roots,manager);
         service=new AgentTaskRequirementSnapshotServiceImpl(jdbc,mutations);
-        service.confirmationActor(new cn.jia.agent.security.AuthenticatedRequirementConfirmationActor());
+        service.confirmationActor(new cn.jia.agent.security.AuthenticatedRequirementConfirmationActor(
+                new cn.jia.core.security.FixedTenantAdmissionPolicy(OWNER.tenantId(),OWNER.clientId())));
         specifications=mock(cn.jia.agent.skill.PublishedCapabilityQuoteSpecs.class);service.capabilitySpecifications(specifications);
         catalogues=mock(AgentTaskExecutionGrantService.class);
         when(catalogues.snapshotTaskInputsWithinLockedTask(OWNER,"task")).thenReturn(new AgentTaskExecutionGrantService.InputCatalogue(INPUTS,
                 List.of(new AgentTaskExecutionGrantService.AuthorizedInput("f-text",1,"INPUT","text/plain",1000,"a".repeat(64)))));
         @SuppressWarnings("unchecked") ObjectProvider<AgentTaskExecutionGrantService> provider=mock(ObjectProvider.class);
         when(provider.getObject()).thenReturn(catalogues);service.scopeDependencies(provider,roots);
-        var context=new EsContext();context.setJiacn("owner");context.setClientId("client");EsContextHolder.setContext(context);
+        var context=new EsContext();context.setTenantId(OWNER.tenantId());context.setJiacn("owner");context.setClientId("client");EsContextHolder.setContext(context);
         var token=new JwtAuthenticationToken(Jwt.withTokenValue("fixture").header("alg","none")
-                .claim("jiacn","owner").claim("client_id","client").build());token.setAuthenticated(true);
+                .claim("jiacn","owner").claim("client_id","client").claim("tenant_id",OWNER.tenantId()).build());token.setAuthenticated(true);
         SecurityContextHolder.getContext().setAuthentication(token);
         tx.execute(s->service.captureOnCreate(OWNER,"task","Title","Body"));
     }
@@ -113,6 +114,18 @@ class ConfirmedScopeTransactionTest {
         assertThrows(IllegalArgumentException.class,this::confirm);
         assertEquals(0,version());assertEquals(1,snapshots());
         verifyNoInteractions(catalogues);
+    }
+
+    @Test void confirmationRequiresTheSameProcessTokenContextAndTaskPartition() {
+        var other=new AgentTaskExecutionGrantService.Scope("other",OWNER.clientId(),OWNER.ownerJiacn());
+        assertThrows(IllegalArgumentException.class,()->service.confirmScope(other,"task",0,"other",command(List.of("f-text@1"))));
+        EsContextHolder.getContext().setTenantId(other.tenantId());
+        assertThrows(IllegalArgumentException.class,this::confirm);
+        var jwt=Jwt.withTokenValue("fixture").header("alg","none").claim("jiacn",other.ownerJiacn())
+                .claim("client_id",other.clientId()).claim("tenant_id",other.tenantId()).build();
+        SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(jwt,List.of()));
+        assertThrows(IllegalArgumentException.class,()->service.confirmScope(other,"task",0,"other",command(List.of("f-text@1"))));
+        assertEquals(0,version());assertEquals(1,snapshots());verifyNoInteractions(catalogues);
     }
 
     @Test void confirmationFailsClosedWithoutSecurityAdapter() {

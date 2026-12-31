@@ -81,15 +81,13 @@ public final class AgentTaskRequirementSnapshotServiceImpl implements AgentTaskR
 
     private void requireAuthenticatedOwner(AgentTaskExecutionGrantService.Scope scope) {
         if (confirmationActor==null) throw new IllegalStateException("Confirmation security boundary unavailable");
-        var owner=confirmationActor.authenticatedOwner();
-        if (owner==null || !scope.ownerJiacn().equals(owner.ownerJiacn())
-                || !scope.clientId().equals(owner.clientId()))
+        if (!scope.equals(confirmationActor.authenticatedOwner()))
             throw new IllegalArgumentException("Authenticated task owner required for re-confirmation");
     }
 
     @Override public Snapshot confirmScope(AgentTaskExecutionGrantService.Scope scope,String taskId,
             long expectedTaskVersion,String confirmationId,ConfirmScopeCommand command) {
-        validScope(scope,taskId);
+        validReadScope(scope,taskId);
         requireAuthenticatedOwner(scope);
         if (command==null || command.payload()==null || expectedTaskVersion<0
                 || confirmationId==null || !confirmationId.matches("[A-Za-z0-9_-]{1,100}")
@@ -163,7 +161,7 @@ public final class AgentTaskRequirementSnapshotServiceImpl implements AgentTaskR
 
     @Override public Snapshot reconfirm(AgentTaskExecutionGrantService.Scope scope, String taskId,
             long expectedTaskVersion, String confirmationId, String title, String description) {
-        validScope(scope,taskId);
+        validReadScope(scope,taskId);
         requireAuthenticatedOwner(scope);
         if (expectedTaskVersion<0 || confirmationId==null || !confirmationId.matches("[A-Za-z0-9_-]{1,100}")
                 || "CREATE".equals(confirmationId))
@@ -433,11 +431,6 @@ public final class AgentTaskRequirementSnapshotServiceImpl implements AgentTaskR
         } catch (CharacterCodingException invalid) {
             throw new IllegalArgumentException("Invalid Unicode in requirement", invalid);
         }
-    }
-    private static void validScope(AgentTaskExecutionGrantService.Scope scope,String taskId) {
-        validReadScope(scope, taskId);
-        if (!"0".equals(scope.tenantId()))
-            throw new IllegalArgumentException("Task requirement mutation scope is not supported");
     }
     private static void validReadScope(AgentTaskExecutionGrantService.Scope scope,String taskId) {
         if (scope==null || !exact(scope.tenantId(),50) || !exact(scope.clientId(),50)

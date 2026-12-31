@@ -588,7 +588,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             pricing=new OrdinaryScopePricing(db,sql,TENANT,CLIENT);
             beans.registerSingleton("catalogue",catalogue);
             ReflectionTestUtils.invokeMethod(requirements,"scopeDependencies",beans.getBeanProvider(AgentTaskExecutionGrantService.class),meta);
-            ReflectionTestUtils.invokeMethod(requirements,"confirmationActor",new AuthenticatedRequirementConfirmationActor());
+            ReflectionTestUtils.invokeMethod(requirements,"confirmationActor",new AuthenticatedRequirementConfirmationActor(partition));
             ReflectionTestUtils.invokeMethod(requirements,"capabilitySpecifications",pricing.specs);
             var edit=new AgentTaskRequirementEditServiceImpl(tx,requirements,taskLinks,meta,
                     beans.getBeanProvider(cn.jia.task.service.TaskService.class),db);

@@ -84,7 +84,8 @@ class ConfirmedScopeMySqlTest extends SkillManagementMySqlFixture {
         var field=cn.jia.common.dao.BaseDaoImpl.class.getDeclaredField("baseMapper");field.setAccessible(true);
         field.set(roots,session.getMapper(AgentTaskMetaMapper.class));
         service=new AgentTaskRequirementSnapshotServiceImpl(jdbc,new AgentTaskMutationTransactionImpl(roots,manager));
-        service.confirmationActor(new AuthenticatedRequirementConfirmationActor());
+        service.confirmationActor(new AuthenticatedRequirementConfirmationActor(
+                new cn.jia.core.security.FixedTenantAdmissionPolicy(OWNER.tenantId(),OWNER.clientId())));
         specificationMapper=spy(session.getMapper(CapabilityQuoteSpecMapper.class));
         specifications=new PublishedCapabilityQuoteSpecs(specificationMapper);
         service.capabilitySpecifications(specifications);
@@ -123,7 +124,7 @@ class ConfirmedScopeMySqlTest extends SkillManagementMySqlFixture {
         if (database!=null && database.matches("cyf_scope_[0-9a-f]{32}")) admin.execute("DROP DATABASE `"+database+"`");
     }
     private static void authenticate() {
-        var context=new EsContext();context.setJiacn("owner");context.setClientId("client");EsContextHolder.setContext(context);
+        var context=new EsContext();context.setTenantId(OWNER.tenantId());context.setJiacn("owner");context.setClientId("client");EsContextHolder.setContext(context);
         var token=new JwtAuthenticationToken(Jwt.withTokenValue("fixture").header("alg","none")
                 .claim("jiacn","owner").claim("client_id","client").claim("tenant_id","0").build(),List.of());
         SecurityContextHolder.getContext().setAuthentication(token);
