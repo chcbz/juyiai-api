@@ -27,6 +27,7 @@ class SpringTaskFeatureEncoderTest {
     @Test void disabledProviderNeverReceivesTaskText() {
         var model = org.mockito.Mockito.mock(org.springframework.ai.embedding.EmbeddingModel.class);
         var encoder = new SpringTaskFeatureEncoder(model, "test-generation", "none");
+        assertTrue(encoder.disabled());
         assertThrows(TaskFeatureEncoder.Unavailable.class, () -> encoder.encode("private input"));
         org.mockito.Mockito.verifyNoInteractions(model);
     }
@@ -70,6 +71,7 @@ class SpringTaskFeatureEncoderTest {
                     beans.getBeanProvider(ObservationRegistry.class), beans.getBeanProvider(MeterRegistry.class),
                     beans.getBeanProvider(EmbeddingModelObservationConvention.class), beans.getBeanProvider(OpenAiHttpClientBuilderCustomizer.class));
             var encoder = new SpringTaskFeatureEncoder(model, "test-generation", "openai");
+            assertFalse(encoder.disabled());
             if (status != 200) assertThrows(TaskFeatureEncoder.Unavailable.class, () -> encoder.encode("fixture"));
             else if (!MODEL.equals(returnedModel) || dimensions != 1024)
                 assertThrows(TaskFeatureEncoder.InvalidResult.class, () -> encoder.encode("fixture"));

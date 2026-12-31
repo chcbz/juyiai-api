@@ -49,7 +49,7 @@ class CapabilitySearchTest {
         org.mockito.Mockito.when(encoder.encode("写作")).thenThrow(new TaskFeatureEncoder.Unavailable());
         assertThrows(TaskFeatureEncoder.Unavailable.class,()->repair.executeScheduled(invocation));
         var order=org.mockito.Mockito.inOrder(writer,encoder);for(var d:docs)order.verify(writer).publishText(d.doc());order.verify(encoder).encode("写作");
-        org.mockito.Mockito.when(writer.encodedIds(org.mockito.ArgumentMatchers.anyList()))
+        org.mockito.Mockito.when(writer.completeIds(org.mockito.ArgumentMatchers.anyList(),org.mockito.ArgumentMatchers.eq(true)))
                 .thenReturn(Set.of(docs.get(0).doc().id(),docs.get(1).doc().id()));
         org.mockito.Mockito.clearInvocations(writer,encoder);repair.executeScheduled(invocation);
         org.mockito.Mockito.verify(encoder,org.mockito.Mockito.never()).encode(org.mockito.ArgumentMatchers.anyString());
@@ -86,9 +86,12 @@ class CapabilitySearchTest {
             writer.repair(CapabilityDocuments.declared("0","client","owner","a",labels,ID),encoder);
             assertEquals(List.of(128,1),sizes);
             assertTrue(paths.stream().allMatch(path -> path.startsWith("/agent_capability_evidence_v1_write/_mget?") && path.contains("_source_includes=encoded")));
-            org.mockito.Mockito.verifyNoInteractions(encoder);
-            assertEquals(Set.of("ok"),writer.encodedIds(List.of("absent","ok","pending")));
-            assertThrows(java.io.IOException.class,()->writer.encodedIds(List.of("ok","failure")));
+            org.mockito.Mockito.verify(encoder,org.mockito.Mockito.never()).encode(org.mockito.ArgumentMatchers.anyString());
+            var ids=List.of("absent","ok","pending");
+            assertEquals(Set.of("ok"),writer.completeIds(ids,true));
+            assertEquals(Set.of("ok","pending"),writer.completeIds(ids,false));
+            for(boolean requireVector:List.of(true,false))
+                assertThrows(java.io.IOException.class,()->writer.completeIds(List.of("ok","failure"),requireVector));
         } finally { server.stop(0); }
     }
     @Test void skillSweepEmitsOnlyLocalHintsAndConsumerReadsAuthorityNotScheduledContents() throws Exception {

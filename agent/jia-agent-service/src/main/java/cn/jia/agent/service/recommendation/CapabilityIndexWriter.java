@@ -38,22 +38,24 @@ final class CapabilityIndexWriter {
     }
     void repair(java.util.List<CapabilityDocuments.Citation> docs,cn.jia.agent.service.TaskFeatureEncoder encoder) throws IOException {
         // Publish all lexical documents first. Failure of the first encoding must not hide later keywords.
+        // A deliberately text-only provider has no vector work to retry. Never mark text as encoded.
+        boolean requireVector=!encoder.disabled();
         var missing=new java.util.ArrayList<CapabilityDocuments.Doc>();
         for (int start = 0; start < docs.size(); start += 128) {
             var batch = docs.subList(start, Math.min(docs.size(), start + 128));
-            var complete = encodedIds(batch.stream().map(c -> c.doc().id()).toList());
+            var complete = completeIds(batch.stream().map(c -> c.doc().id()).toList(),requireVector);
             for (var citation : batch) {
                 var doc = citation.doc();
                 if (!complete.contains(doc.id())) {
                     publishText(doc);
-                    missing.add(doc);
+                    if(requireVector)missing.add(doc);
                 }
             }
         }
         for(var doc:missing)publishVector(doc,encoder.encode(doc.text()));
     }
     // A failed item is not a missing vector. Let the durable job retry instead of re-encoding it.
-    Set<String> encodedIds(List<String> ids) throws IOException {
+    Set<String> completeIds(List<String> ids, boolean requireVector) throws IOException {
         var items = clients.getObject().mget(b -> b.index(GENERATION + "_write")
                 .ids(ids).sourceIncludes("encoded"), Map.class).docs();
         if (items.size() != ids.size()) throw new IOException("Incomplete capability multi-get");
@@ -64,7 +66,7 @@ final class CapabilityIndexWriter {
                 throw new IOException("Failed or misaligned capability multi-get item");
             }
             var row = item.result();
-            if (row.found() && row.source() != null && Boolean.TRUE.equals(row.source().get("encoded"))) {
+            if (row.found() && (!requireVector || row.source() != null && Boolean.TRUE.equals(row.source().get("encoded")))) {
                 complete.add(row.id());
             }
         }

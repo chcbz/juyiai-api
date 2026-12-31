@@ -568,7 +568,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     for(var src:sources())assertTrue(text.contains("原始文件名: "+src.filename()));
                     assertFalse(text.contains("私有标记"));
                 });
-                search.indexSkill(TENANT,CLIENT,SKILLED,skills);
+                publicSkills=skills;
+                search.repairSkill(TENANT,CLIENT,SKILLED,skills,true);
                 search.refresh();
             } else single=RecommendationHttpTestWiring.offline(tx,details,skills,inputs);
             var quoteRows=sql.getMapper(EconomyTaskBillingMapper.class);
@@ -624,6 +625,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private static final String SKILLED="agt_"+"b".repeat(32);
     private boolean indexed;
     private final cn.jia.chat.handler.SkillExecutionSessionRegistry skillSessions=new cn.jia.chat.handler.SkillExecutionSessionRegistry();
+    private cn.jia.agent.skill.SkillManagementService publicSkills;
     private RecommendationHttpTestWiring search;
     private RecommendationHttpTestWiring.ReadOnlyRecommendation single;
     private IndependentTaskQuoteController quotes;
@@ -880,12 +882,13 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertThrows(IllegalArgumentException.class,()->auth.currentRegisteredProof(TENANT,CLIENT,agent));
         assertFalse(ready.ready(new TaskDeliberationRuntimeLookup.Scope(TENANT,CLIENT,provider(agent),agent)));
     }
-    private void assertIndexedRecommendation() throws Exception {
+    private void assertIndexedRecommendation(boolean hybrid) throws Exception {
         String path="@"+taskPath()+"/recommend";
         var version=Map.<String,Object>of("expectedTaskVersion","0");
         var result=request(path,"",version,OWNER,PAYER,200);
-        assertEquals("READY",result.get("state"));
-        assertEquals("HYBRID",result.get("retrievalMode"));
+        assertEquals(hybrid?"READY":"DEGRADED",result.get("state"));
+        assertEquals(hybrid?"HYBRID":"LEXICAL_ONLY",result.get("retrievalMode"));
+        assertEquals(hybrid?List.of():List.of("CAPABILITY_VECTOR_INCOMPLETE"),result.get("degradedReasons"));
         assertEquals(true,result.get("candidateSetComplete"));
         var rows=(List<Map<String,Object>>)result.get("recommendations");
         assertEquals(2,rows.size());
@@ -898,7 +901,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals("agt_"+"a".repeat(32),((Map<?,?>)rows.getLast().get("agent")).get("agentId"));
         assertEquals(List.of(),rows.getLast().get("evidence"));
         request(path,"",version,"other","user-other",404);
-        assertEquals(1,search.encodes.get());
+        assertEquals(hybrid?1:0,search.encodes.get());
         assertUnsigned();
     }
     private void assertOrdinaryRecommendation(List<?> candidates) throws Exception {
@@ -977,8 +980,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals("online",entry.get("availability"));
         }
         if(fresh){
-            if(indexed)assertIndexedRecommendation();
-            else assertOrdinaryRecommendation(entries);
+            if(indexed) {
+                assertIndexedRecommendation(false);
+                search.repairSkill(TENANT,CLIENT,SKILLED,publicSkills,false);
+                search.refresh();
+                assertIndexedRecommendation(true);
+            } else assertOrdinaryRecommendation(entries);
             assertIndependentQuotes(entries);
             if(indexed) {
                 // Stale index entries cannot authorize a citation. Both providers remain selectable.

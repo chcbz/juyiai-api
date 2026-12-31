@@ -4,6 +4,8 @@ package cn.jia.agent.service;
 public interface TaskFeatureEncoder {
     record Identity(String providerConfigVersion, String model, int dimensions) { }
     Identity identity();
+    /** Configuration only. Transient failures still surface from encode and must not disable repair. */
+    default boolean disabled() { return false; }
     Vector encode(String text);
 
     /** Response data is private; no raw array escapes to mutate a cached feature. */

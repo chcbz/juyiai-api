@@ -23,6 +23,7 @@ final class SpringTaskFeatureEncoder implements TaskFeatureEncoder {
         this.model = model;
         this.identity = new Identity(generation, "text-embedding-3-small", 1024);
     }
+    @Override public boolean disabled() { return disabled; }
     @Override public Identity identity() { return identity; }
 
     @Override public Vector encode(String text) {

@@ -101,6 +101,17 @@ public final class RecommendationHttpTestWiring implements AutoCloseable {
     public void index(String tenant,String clientId,String owner,String agent,List<String> abilities)throws Exception {
         var docs=CapabilityDocuments.declared(tenant,clientId,owner,agent,abilities,id);assertEquals(abilities.size(),docs.size());for(var citation:docs)writer.publishVector(citation.doc(),vector());
     }
+    public void repairSkill(String tenant,String clientId,String agent,SkillManagementService skills,boolean textOnly)throws Exception {
+        var docs=CapabilityDocuments.purposes(tenant,clientId,agent,skills.indexableSkillPurposes(tenant,clientId,agent),id);
+        assertEquals(1,docs.size());
+        var encoder=org.mockito.Mockito.mock(TaskFeatureEncoder.class);
+        org.mockito.Mockito.when(encoder.disabled()).thenReturn(textOnly);
+        if(!textOnly)org.mockito.Mockito.when(encoder.encode(docs.getFirst().doc().text())).thenReturn(vector());
+        writer.repair(docs,encoder);
+        writer.repair(docs,encoder);
+        org.mockito.Mockito.verify(encoder,org.mockito.Mockito.times(textOnly?0:1)).encode(org.mockito.ArgumentMatchers.anyString());
+        assertEquals(!textOnly,writer.encoded(docs.getFirst().doc()));
+    }
     public void indexSkill(String tenant,String clientId,String agent,SkillManagementService skills)throws Exception {
         var docs=CapabilityDocuments.purposes(tenant,clientId,agent,skills.indexableSkillPurposes(tenant,clientId,agent),id);
         assertEquals(1,docs.size());writer.publishVector(docs.getFirst().doc(),vector());
