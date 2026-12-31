@@ -176,11 +176,14 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
         } catch (java.security.NoSuchAlgorithmException e) {throw new AssertionError(e);}
     }
-    private record Material(String slot,String text) {
-        String fileId(){return "file-"+slot;}
+    private record Material(String slot,String text,String fileId) {
+        Material(String slot,String text) { this(slot,text,"file-"+slot); }
+        String filename() { return "file-"+slot+".txt"; }
         Map<String,String> selection(){return Map.of("slot",slot,"fileId",fileId(),"version","1","sha256",sha(text));}
     }
+    private List<Material> uploaded;
     private List<Material> sources() {
+        if (uploaded!=null) return uploaded;
         if (!notice) return List.of(new Material("brief","5月6日预告，轻便折叠水杯，预约入口见群公告，未定价。"),
                 new Material("brand","不得宣称全网最低、不得许诺赠品。"));
         return List.of(new Material("base","原安排：14:00，A厅，请携带纸质书。私有标记"+baseMark),
@@ -448,7 +451,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 sql.getMapper(PersonalWorkspaceVersionMapper.class),sql.getMapper(PersonalWorkspaceOperationMapper.class));
         var links=new PersonalWorkspaceTaskLinkDaoImpl(sql.getMapper(PersonalWorkspaceTaskFileLinkMapper.class));
         var storage=new FileSystemPersonalWorkspaceStorage(workspaceDirectory.resolve("private"),32768L);
-        for(var src:sources()) {
+        if (!fresh) for(var src:sources()) {
             String id=src.fileId();
             var blob=storage.store(new PersonalWorkspaceStorage.Scope(TENANT,CLIENT,OWNER),src.text().getBytes(StandardCharsets.UTF_8),"text/plain");
             assertEquals(sha(src.text()),blob.sha256());
@@ -462,7 +465,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                         byte_length,content_hash,storage_uri,created_at,tenant_id,client_id)
                     VALUES (?,?,1,?,?,?,?,?,1,?,?)
                     """,id,OWNER,id+".txt",blob.mimeType(),blob.byteLength(),blob.sha256(),blob.storageUri(),TENANT,CLIENT);
-            if (!fresh) db.update("""
+            db.update("""
                     INSERT INTO agent_personal_workspace_task_file_link(relation_id,owner_jiacn,task_id,file_id,file_version,
                         link_role,link_state,relation_revision,created_at,tenant_id,client_id)
                     VALUES (?,?,?,?,1,'INPUT','ACTIVE',1,1,?,?)
@@ -535,6 +538,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     new AgentTaskCreationOperationDaoImpl(sql.getMapper(AgentTaskCreationOperationMapper.class)),
                     details,requirements,new PersonalWorkspaceTaskLinkServiceImpl(links),links,workspace,
                     new ObjectMapper(),partition),AgentTaskCreationOperationService.class);
+            var claims=transactional(new PersonalWorkspaceOperationClaimTx(workspace),PersonalWorkspaceOperationClaimTx.class);
+            var writes=transactional(new PersonalWorkspaceWriteService(workspace,claims),PersonalWorkspaceWriteService.class);
+            filesService=new PersonalWorkspaceServiceImpl(workspace,storage,writes);
             beforeSupply=RecommendationHttpTestWiring.beforeSupply(tx,details);
             createOrdinaryTask(env);
         }
@@ -553,6 +559,33 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 "replacementPolicy",Map.of("enabled",false,"alternates",List.of(),"lockedSlots",List.of("copy"),"maxChanges",0,"expiresAtMs","0"));
     }
 
+    private PersonalWorkspaceService filesService;
+    private Material upload(Material src) throws Exception {
+        String boundary="form-"+UUID.randomUUID();
+        String body="--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\""+src.filename()+
+                "\"\r\nContent-Type: text/plain\r\n\r\n"+src.text()+"\r\n--"+boundary+"--\r\n";
+        String rid=UUID.randomUUID().toString();
+        var req=HttpRequest.newBuilder(URI.create(origin+"/agent/personal-workspace/files"))
+                .timeout(java.time.Duration.ofSeconds(35)).header("X-Request-Id",rid)
+                .header("Authorization","Bearer "+httpToken(OWNER,PAYER))
+                .header("Idempotency-Key",UUID.randomUUID().toString())
+                .header("Content-Type","multipart/form-data; boundary="+boundary)
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+        try(var client=HttpClient.newHttpClient()) {
+            var response=client.send(req,HttpResponse.BodyHandlers.ofString());
+            var tree=new ObjectMapper().readTree(response.body());
+            assertEquals(201,response.statusCode(),tree.path("code").asText());
+            assertEquals("E0",tree.path("code").asText());
+            assertEquals(rid,tree.path("requestId").asText());
+            assertEquals("COMMITTED",tree.at("/data/operation/state").asText());
+            assertEquals("1",tree.at("/data/version/version").asText());
+            assertEquals(sha(src.text()),tree.at("/data/version/sha256").asText());
+            String id=tree.at("/data/file/fileId").asText();
+            assertFalse(id.isBlank());
+            assertEquals(id,tree.at("/data/version/fileId").asText());
+            return new Material(src.slot(),src.text(),id);
+        }
+    }
     private AgentTaskCreationOperationService creation;
     private RecommendationHttpTestWiring.ReadOnlyRecommendation beforeSupply;
     private static void ordinaryAdmission(org.springframework.core.env.ConfigurableEnvironment env,String taskId) {
@@ -570,9 +603,14 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals(List.of(),db.queryForList(Files.readString(spec.resolve(name))),name);
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_task_meta",Integer.class));
         startServer();
+        var originals=sources();
+        var inputs=new ArrayList<Material>();
+        for (var src:originals) inputs.add(upload(src));
+        uploaded=List.copyOf(inputs);
+        assertNotEquals(uploaded.getFirst().fileId(),uploaded.getLast().fileId());
         String key="ordinary-create-001";
         var attachments=sources().stream().map(src->Map.of("fileId",src.fileId(),"version","1")).toList();
-        var command=Map.<String,Object>of("title","读书会通知核对","attachments",attachments);
+        var command=Map.<String,Object>of("title",notice?"读书会通知核对":"写社群预告和分镜","attachments",attachments);
         var receipt=request(CREATE,key,command,OWNER,PAYER,201);
         String id=(String)receipt.get("taskId");
         assertTrue(id.matches("[1-9][0-9]{0,18}"));
@@ -580,7 +618,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals("COMMITTED",receipt.get("state"));
         assertEquals("1",receipt.get("requirementRevision"));
         assertEquals("0",((Map<?,?>)receipt.get("task")).get("taskVersion"));
-        assertEquals(attachments,receipt.get("attachments"));
+        assertEquals(attachments.stream().sorted(Comparator.comparing(ref->ref.get("fileId"))).toList(),receipt.get("attachments"));
         var lookup=request(CREATE+"/request",key,null,OWNER,PAYER,200);
         assertEquals(receipt.get("operationId"),lookup.get("operationId"));
         assertEquals(id,request(CREATE,key,command,OWNER,PAYER,200).get("taskId"));
@@ -588,13 +626,17 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM task_item WHERE plan_id=?",Integer.class,id));
         assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_personal_workspace_task_file_link WHERE task_id=? AND link_role='INPUT' AND link_state='ACTIVE'",Integer.class,id));
         String path="@"+taskPath();
-        assertEquals(List.of(),request(path+"/assignee-candidates?pageSize=50","",null,OWNER,PAYER,200).get("items"));
-        request(path+"/assignee-candidates?pageSize=50","",null,worker,"user-"+worker,404);
+        var before=(List<?>)request(path+"/assignee-candidates?pageSize=50","",null,OWNER,PAYER,200).get("items");
+        long owned=agents().stream().filter(x->OWNER.equals(provider("agt_"+x.repeat(32)))).count();
+        assertEquals(owned,before.size());
+        request(path+"/assignee-candidates?pageSize=50","",null,"other","user-other",404);
         var version=Map.<String,Object>of("expectedTaskVersion","0");
-        var recommendation=request(path+"/recommend","",version,OWNER,PAYER,200);
-        assertEquals("NO_CANDIDATES",recommendation.get("state"));
-        assertEquals(List.of(),recommendation.get("recommendations"));
-        request(path+"/recommend","",version,worker,"user-"+worker,404);
+        if (owned==0) {
+            var recommendation=request(path+"/recommend","",version,OWNER,PAYER,200);
+            assertEquals("NO_CANDIDATES",recommendation.get("state"));
+            assertEquals(List.of(),recommendation.get("recommendations"));
+        }
+        request(path+"/recommend","",version,"other","user-other",404);
         request(path+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,409);
         beforeSupply.verifyReads().run();
         request("/options","",null,OWNER,PAYER,403);
@@ -638,6 +680,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             var admission=new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT,CLIENT);
             factory.registerSingleton("admission",admission);
             if (fresh) {
+                factory.registerSingleton("files",new cn.jia.agent.api.PersonalWorkspaceController(filesService));
                 factory.registerSingleton("creation",new cn.jia.agent.api.AgentTaskCreationOperationController(creation));
                 factory.registerSingleton("recommendations",beforeSupply.controller());
             }
@@ -826,9 +869,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals("1",options.get("requirementRevision"));
             var files=(List<Map<String,String>>)options.get("files");
             assertEquals(2,files.size());
-            for (var src:sources()) assertTrue(files.contains(Map.of("fileId",src.fileId(),"name",src.fileId()+".txt",
+            for (var src:sources()) assertTrue(files.contains(Map.of("fileId",src.fileId(),"name",src.filename(),
                     "version","1","sha256",sha(src.text()))));
-            request("/options","",null,workerOwner,"user-"+workerOwner,404);
+            for (var owner:Set.copyOf(List.of(leadOwner,workerOwner,"other"))) {
+                if (!OWNER.equals(owner)) request("/options","",null,owner,"user-"+owner,404);
+            }
             var other=request(CREATE,"other-create-001",Map.of("title","另一张普通单","attachments",List.of()),OWNER,PAYER,201);
             request("@/agent/tasks/"+other.get("taskId")+"/team/options","",null,OWNER,PAYER,403);
         }
@@ -897,7 +942,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             if (fresh) {
                 var recommended=new HashMap<>(preview());
                 recommended.put("mode","RECOMMENDED");
-                recommended.remove("preferences");
+                recommended.put("preferences",List.of());
+                recommended.put("replacementPolicy",Map.of("enabled",false,"alternates",List.of(),"lockedSlots",List.of(),"maxChanges",0,"expiresAtMs","0"));
                 var selected=confirmation("recommend-preview-001",recommended);
                 assertEquals(body.get("assignments"),selected.get("assignments"));
                 assertUnsigned();
@@ -1480,6 +1526,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     @Test void manualCancellation()throws Exception{cancelOnly=true;exercise();}
     @Test void onlyStoryboard()throws Exception{revise=true;exercise();}
     @Test void onlyFinal()throws Exception{revise=true;wording=true;exercise();}
+    @Test void ordinaryOrderOwnedTeam() throws Exception { fresh=true; exercise(OWNER,OWNER); }
+    @Test void ordinaryOrderOwnedLead() throws Exception { fresh=true; exercise(OWNER,"owner-a"); }
+    @Test void ordinaryOrderOwnedWorker() throws Exception { fresh=true; exercise("owner-b",OWNER); }
+    @Test void ordinaryOrderSameProvider() throws Exception { fresh=true; exercise("owner-b","owner-b"); }
+    @Test void ordinaryOrderExternalCancellation() throws Exception { fresh=true; cancelOnly=true; exercise(); }
+    @Test void ordinaryOrderExternalRevision() throws Exception { fresh=true; revise=true; exercise(); }
     @Test void ordinaryOrderRecommendedExternalTeam() throws Exception { fresh=true; notice=true; exercise(); }
     @Test void resolveTentativeLocation()throws Exception{notice=true;exercise();}
     @Test void changedTimeMustPropagate()throws Exception{notice=true;time="16:10";exercise();}
