@@ -8,6 +8,7 @@ import cn.jia.agent.dao.impl.team.TeamStore;
 import cn.jia.agent.entity.*;
 import cn.jia.agent.mapper.*;
 import cn.jia.agent.security.*;
+import cn.jia.agent.service.recommendation.RecommendationHttpTestWiring;
 import cn.jia.agent.service.*;
 import cn.jia.agent.service.funding.PersistedFundedBountyLegacyGuard;
 import cn.jia.agent.service.impl.*;
@@ -84,10 +85,14 @@ import tools.jackson.databind.ObjectMapper;
  * Only resident* cases run the real scheduler; other cases advance the clock explicitly. No external model or production credentials. */
 @SuppressWarnings("unchecked")
 class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
-    private static final String TENANT="t22grey",CLIENT="client",OWNER="buyer",TASK="task";
+    private static final String TENANT="t22grey",CLIENT="client",OWNER="buyer";
     private static final Path DDL=Path.of("../jia-agent-mapper/src/main/resources/db");
     private static final String HASH="e0a70f8de85fa579c4bddfb71441496941caa2ae6fd966aee3f22de2a32f7164", PAYER="authenticated-user";
-    private static final TeamScope S=new TeamScope(TENANT,CLIENT,OWNER,TASK);
+    private TeamScope scope=new TeamScope(TENANT,CLIENT,OWNER,"task");
+    private boolean fresh;
+    private String taskPath() { return "/agent/tasks/" + scope.taskId(); }
+    private String initialVersion() { return fresh ? "0" : "7"; }
+    private static final String CREATE="@/agent/tasks/creation-operations/v2";
     private static final String PREVIEW="preview-request-001", CONFIRM="confirm-request-001";
     private JdbcTemplate db;
     private TeamTasks tasks;
@@ -155,10 +160,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     cn.jia.agent.api.TeamSupplyController.class,Class.forName("cn.jia.GreyStartupSafetyConfiguration"));
             ctx.refresh();
             assertTrue(ctx.getBeansOfType(AgentTaskDeliveryReviewController.class).isEmpty());
-            assertFalse(ctx.getBean(TeamChatService.class).ready(S));
+            assertFalse(ctx.getBean(TeamChatService.class).ready(scope));
             assertTrue(ctx.getBeansOfType(TeamSupplyService.class).isEmpty());
             assertTrue(ctx.getBeansOfType(cn.jia.agent.api.TeamSupplyController.class).isEmpty());
-            assertFalse(TeamPolicy.isolatedScope(env,S));
+            assertFalse(TeamPolicy.isolatedScope(env,scope));
         }
     }
     private boolean trio, notice, cancelOnly, revise, wording, dropConsumeAck;
@@ -296,7 +301,13 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         new ResourceDatabasePopulator(new FileSystemResource("src/main/resources/db/agent-personal-workspace-v1_11-task-links.sql"),
                 new org.springframework.core.io.ClassPathResource("db/economy-v0-hosting-rent.sql")).execute(source);
         var manager = new DataSourceTransactionManager(source);
-        db.update("insert into agent_task_meta(task_id,owner_jiacn,tenant_id,client_id,task_version) values('task','buyer',?,?,7)",TENANT,CLIENT);
+        if (fresh) {
+            new ResourceDatabasePopulator(new FileSystemResource(DDL.resolve("agent-task-creation-operation-v1.sql")),
+                    new FileSystemResource(DDL.resolve("agent-task-provider-cost-consent-v1.sql")),
+                    new FileSystemResource("../../task/jia-task-mapper/src/test/resources/db/schema.sql"),
+                    new org.springframework.core.io.ClassPathResource("db/task-scheduled-work-v1.sql"),
+                    new org.springframework.core.io.ClassPathResource("db/task-cron-schedule-v1.sql")).execute(source);
+        } else db.update("insert into agent_task_meta(task_id,owner_jiacn,tenant_id,client_id,task_version) values('task','buyer',?,?,7)",TENANT,CLIENT);
         var config = new MybatisConfiguration(); config.setMapUnderscoreToCamelCase(true);
         for (Class<?> mapper : List.of(AgentTaskArtifactMapper.class, AgentTaskMetaMapper.class, AgentTaskMemberMapper.class,
                 PersonalWorkspaceFileMapper.class, PersonalWorkspaceVersionMapper.class, PersonalWorkspaceOperationMapper.class,
@@ -307,6 +318,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 EconomyLedgerMapper.class, EconomyTaskBillingMapper.class, ControlledImageBridgeOperationMapper.class,
                 cn.jia.economy.mapper.EconomyHostingRentMapper.class, cn.jia.economy.mapper.EconomyHostingRenewalMapper.class,
                 HostingRentFinishingMapper.class, AgentPersonaBindingMapper.class,cn.jia.task.mapper.ScheduledWorkMapper.class,cn.jia.economy.mapper.TaskMembershipReceiptMapper.class)) config.addMapper(mapper);
+        if (fresh) {
+            config.addMapper(AgentTaskCreationOperationMapper.class);
+            config.addMapper(cn.jia.task.mapper.TaskPlanMapper.class);
+            config.addMapper(cn.jia.task.mapper.TaskItemMapper.class);
+        }
         if (resident) config.addMapper(cn.jia.task.mapper.CronScheduleMapper.class);
         var global = new GlobalConfig(); global.setIdentifierGenerator(new DefaultIdentifierGenerator());
         var factory = new MybatisSqlSessionFactoryBean(); factory.setDataSource(source);
@@ -361,6 +377,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         }
         var hosting=new cn.jia.agent.hosting.HostingRentWorkAdmission(sql.getMapper(cn.jia.economy.mapper.EconomyHostingRentMapper.class),true);
         var env=greyEnvironment(true);
+        if (fresh) ordinaryAdmission(env, "");
         var approvals=new ArrayList<Map<String,Object>>();
         long now=System.currentTimeMillis();
         for(String x:agents()) {
@@ -424,8 +441,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             db.update("INSERT INTO economy_team_eligibility VALUES (?,?,'AGENT',?,?,?,?,'SYNTHETIC_UNRESTRICTED')",t,c,agent,provider,bindingId,"earn-"+agent);
         }
         var requirements=new AgentTaskRequirementSnapshotServiceImpl(db,tx);
-        new org.springframework.transaction.support.TransactionTemplate(manager).executeWithoutResult(status->
-                requirements.captureOnCreate(S.owner(),TASK,"title","text"));
+        ReflectionTestUtils.setField(requirements,"observations",tx);
+        if (!fresh) new org.springframework.transaction.support.TransactionTemplate(manager).executeWithoutResult(status->
+                requirements.captureOnCreate(scope.owner(),scope.taskId(),"title","text"));
         var workspace=new PersonalWorkspaceDaoImpl(sql.getMapper(PersonalWorkspaceFileMapper.class),
                 sql.getMapper(PersonalWorkspaceVersionMapper.class),sql.getMapper(PersonalWorkspaceOperationMapper.class));
         var links=new PersonalWorkspaceTaskLinkDaoImpl(sql.getMapper(PersonalWorkspaceTaskFileLinkMapper.class));
@@ -444,11 +462,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                         byte_length,content_hash,storage_uri,created_at,tenant_id,client_id)
                     VALUES (?,?,1,?,?,?,?,?,1,?,?)
                     """,id,OWNER,id+".txt",blob.mimeType(),blob.byteLength(),blob.sha256(),blob.storageUri(),TENANT,CLIENT);
-            db.update("""
+            if (!fresh) db.update("""
                     INSERT INTO agent_personal_workspace_task_file_link(relation_id,owner_jiacn,task_id,file_id,file_version,
                         link_role,link_state,relation_revision,created_at,tenant_id,client_id)
                     VALUES (?,?,?,?,1,'INPUT','ACTIVE',1,1,?,?)
-                    ""","rel-"+id,OWNER,TASK,id,TENANT,CLIENT);
+                    ""","rel-"+id,OWNER,scope.taskId(),id,TENANT,CLIENT);
         }
         var legacy=new AgentLegacyTaskCompatibilityService(meta,members,work,identities,tx,actualEvents);
         var catalogue=new AgentTaskExecutionGrantServiceImpl(grants,
@@ -472,7 +490,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         prepareRuntime(identities,rt,registry,installs);
         // Exercise the actual task projection: only an open root enables ASSIGN in the hall.
         var detailService=new AgentServiceImpl(rt,identities,null,null,meta,members,legacy,null,null,
-                null,beans.getBeanProvider(cn.jia.task.service.TaskService.class),null,null,null,null,tx,actualEvents,
+                beans.getBeanProvider(cn.jia.agent.event.AgentEventPublisher.class),beans.getBeanProvider(cn.jia.task.service.TaskService.class),null,null,null,null,tx,actualEvents,
                 new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT,CLIENT));
         detailService.setRequirementSnapshots(requirements);
         detailService.setExternalServicePolicies(external);
@@ -503,34 +521,110 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var close=new TeamClose(access,policy,store,db,work,meta,members,grants,new AgentTaskArtifactDaoImpl(sql.getMapper(AgentTaskArtifactMapper.class)),new AgentTaskFormalDeliveryDaoImpl(sql.getMapper(AgentTaskFormalDeliveryMapper.class)),identities,executions,beans.getBeanProvider(TeamExchange.Gateway.class),beans.getBeanProvider(TeamReview.Thread.class));
         beans.registerSingleton("close",close);
         var swap=new cn.jia.agent.service.impl.team.replacement.TeamReplacement(access,policy,store,plans,candidates,materials,signing,operations,dispatch,work,members,grants,db);
-        beans.registerSingleton("swap",swap);assertEquals(3,policy.newOrder(S).maxMembers());
+        beans.registerSingleton("swap",swap);
         cancellation=new AgentTaskCancellationServiceImpl(tx,new AgentTaskStateServiceImpl(meta,members,work,tx,actualEvents,mock(AgentWorkItemDependencyService.class)),work,grants,
                 new AgentTaskCancellationDaoImpl(sql.getMapper(AgentTaskCancellationMapper.class)),mock(TaskBillingService.class),mock(TaskBenchmarkAdmission.class),
                 mock(TaskExecutionCancellationService.class),mock(cn.jia.chat.service.TaskDiscussionCancellation.class),mock(AgentWorkItemLeaseService.class),mock(AgentTaskProviderCostConsentService.class),executions);
         cancellation.setTeamClose(close);
-        assertTrue(close.ready(S) && nativeService.ready(S) && chat.ready(S));
+        if (fresh) {
+            var plansService=new cn.jia.task.service.impl.TaskServiceImpl();
+            ReflectionTestUtils.setField(plansService,"baseDao",wire(new cn.jia.task.service.impl.TaskPlanDaoImpl(),sql.getMapper(cn.jia.task.mapper.TaskPlanMapper.class)));
+            ReflectionTestUtils.setField(plansService,"taskItemDao",wire(new cn.jia.task.service.impl.TaskItemDaoImpl(),sql.getMapper(cn.jia.task.mapper.TaskItemMapper.class)));
+            beans.registerSingleton("plans",transactional(plansService,cn.jia.task.service.TaskService.class));
+            creation=transactional(new AgentTaskCreationOperationServiceImpl(
+                    new AgentTaskCreationOperationDaoImpl(sql.getMapper(AgentTaskCreationOperationMapper.class)),
+                    details,requirements,new PersonalWorkspaceTaskLinkServiceImpl(links),links,workspace,
+                    new ObjectMapper(),partition),AgentTaskCreationOperationService.class);
+            beforeSupply=RecommendationHttpTestWiring.beforeSupply(tx,details);
+            createOrdinaryTask(env);
+        }
+        assertEquals(3,policy.newOrder(scope).maxMembers());
+        assertTrue(close.ready(scope) && nativeService.ready(scope) && chat.ready(scope));
     }
     private static long binding(String id) { return id.equals("agt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?1:id.equals("agt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")?2:id.equals("agt_dddddddddddddddddddddddddddddddd")?4:3; }
     private Map<String,Object> preview() {
-        if(notice) return Map.of("taskVersion","7","requirementRevision","1","template","notice:1","goals",List.of("basis","notice"),"mode","MANUAL",
+        if(notice) return Map.of("taskVersion",initialVersion(),"requirementRevision","1","template","notice:1","goals",List.of("basis","notice"),"mode","MANUAL",
                 "preferences",List.of(Map.of("slot","base","agentId","agt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),Map.of("slot","change","agentId","agt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
                 "sources",sources().stream().map(Material::selection).toList(),
                 "replacementPolicy",Map.of("enabled",false,"alternates",List.of(),"lockedSlots",List.of("base"),"maxChanges",0,"expiresAtMs","0"));
-        return Map.of("taskVersion","7","requirementRevision","1","goals",List.of("shots","social"),"mode","MANUAL",
+        return Map.of("taskVersion",initialVersion(),"requirementRevision","1","goals",List.of("shots","social"),"mode","MANUAL",
                 "preferences",List.of(Map.of("slot","copy","agentId","agt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),Map.of("slot","story","agentId","agt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
                 "sources",sources().stream().map(Material::selection).toList(),
                 "replacementPolicy",Map.of("enabled",false,"alternates",List.of(),"lockedSlots",List.of("copy"),"maxChanges",0,"expiresAtMs","0"));
     }
 
+    private AgentTaskCreationOperationService creation;
+    private RecommendationHttpTestWiring.ReadOnlyRecommendation beforeSupply;
+    private static void ordinaryAdmission(org.springframework.core.env.ConfigurableEnvironment env,String taskId) {
+        env.getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("ordinary",
+                Map.of("cyf.grey.ordinary-tasks.enabled","true","cyf.team.grey-task-ids",taskId)));
+    }
+    private void assertUnsigned() {
+        assertEquals(2000,balance("test-wallet"));
+        for (String table:List.of("agent_task_execution_grant","agent_team_run","economy_team_allocation","economy_escrow"))
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+    }
+    private void createOrdinaryTask(org.springframework.core.env.ConfigurableEnvironment env) throws Exception {
+        var spec=Path.of(System.getenv("CYF_TEAM_SPEC_DIR"));
+        for (String name:List.of("grey-creation-preflight.sql","grey-preflight.sql"))
+            assertEquals(List.of(),db.queryForList(Files.readString(spec.resolve(name))),name);
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_task_meta",Integer.class));
+        startServer();
+        String key="ordinary-create-001";
+        var attachments=sources().stream().map(src->Map.of("fileId",src.fileId(),"version","1")).toList();
+        var command=Map.<String,Object>of("title","读书会通知核对","attachments",attachments);
+        var receipt=request(CREATE,key,command,OWNER,PAYER,201);
+        String id=(String)receipt.get("taskId");
+        assertTrue(id.matches("[1-9][0-9]{0,18}"));
+        scope=new TeamScope(TENANT,CLIENT,OWNER,id);
+        assertEquals("COMMITTED",receipt.get("state"));
+        assertEquals("1",receipt.get("requirementRevision"));
+        assertEquals("0",((Map<?,?>)receipt.get("task")).get("taskVersion"));
+        assertEquals(attachments,receipt.get("attachments"));
+        var lookup=request(CREATE+"/request",key,null,OWNER,PAYER,200);
+        assertEquals(receipt.get("operationId"),lookup.get("operationId"));
+        assertEquals(id,request(CREATE,key,command,OWNER,PAYER,200).get("taskId"));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_task_creation_operation",Integer.class));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM task_item WHERE plan_id=?",Integer.class,id));
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_personal_workspace_task_file_link WHERE task_id=? AND link_role='INPUT' AND link_state='ACTIVE'",Integer.class,id));
+        String path="@"+taskPath();
+        assertEquals(List.of(),request(path+"/assignee-candidates?pageSize=50","",null,OWNER,PAYER,200).get("items"));
+        request(path+"/assignee-candidates?pageSize=50","",null,worker,"user-"+worker,404);
+        var version=Map.<String,Object>of("expectedTaskVersion","0");
+        var recommendation=request(path+"/recommend","",version,OWNER,PAYER,200);
+        assertEquals("NO_CANDIDATES",recommendation.get("state"));
+        assertEquals(List.of(),recommendation.get("recommendations"));
+        request(path+"/recommend","",version,worker,"user-"+worker,404);
+        request(path+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,409);
+        beforeSupply.verifyReads().run();
+        request("/options","",null,OWNER,PAYER,403);
+        request("/previews",PREVIEW,preview(),OWNER,PAYER,403);
+        assertUnsigned();
+        stopServer();
+        // Re-register the production filters with precisely the server-issued ID, keeping SQL and storage.
+        ordinaryAdmission(env,id);
+        clearInvocations(details);
+    }
     private void startHttp() throws Exception { startHttp(true); }
     private void startHttp(boolean declareTeam) throws Exception {
+        startServer();
+        for (String x:agents()) {
+            String id="agt_"+x.repeat(32);
+            if(!OWNER.equals(provider(id))) policy(id,true,0);
+            else assertEquals(false,request("@/agent/"+id+"/external-service-policy","",null,OWNER,PAYER,200).get("enabled"));
+        }
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_team_capability",Integer.class));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_team_offer",Integer.class));
+        if (declareTeam) publishTeam();
+    }
+    private void startServer() throws Exception {
         signingKey = new byte[32]; new SecureRandom().nextBytes(signingKey);
         var decoder = NimbusJwtDecoder.withSecretKey(new SecretKeySpec(signingKey, "HmacSHA256"))
                 .macAlgorithm(MacAlgorithm.HS256).build();
         decoder.setJwtValidator(JwtValidators.createDefaultWithIssuer("cyf-agent-billing-fixture"));
         httpServer = new Tomcat(); httpServer.setBaseDir(httpDirectory.toString()); httpServer.setPort(0);
         httpServer.getConnector().setProperty("address", "127.0.0.1");
-        var context = httpServer.addContext("", Files.createDirectory(httpDirectory.resolve("webroot")).toString());
+        var context = httpServer.addContext("", Files.createTempDirectory(httpDirectory,"webroot").toString());
         context.setParentClassLoader(getClass().getClassLoader());
         httpContext = new AnnotationConfigWebApplicationContext(); httpContext.setServletContext(context.getServletContext());
         httpContext.setParent(services);
@@ -543,6 +637,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             factory.registerSingleton("jwtDecoder", decoder);
             var admission=new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT,CLIENT);
             factory.registerSingleton("admission",admission);
+            if (fresh) {
+                factory.registerSingleton("creation",new cn.jia.agent.api.AgentTaskCreationOperationController(creation));
+                factory.registerSingleton("recommendations",beforeSupply.controller());
+            }
             factory.registerSingleton("picker",new cn.jia.agent.api.AgentExternalServicePolicyController(external,new ObjectMapper(),admission));
             factory.registerSingleton("events",new cn.jia.agent.api.AgentTaskEventStreamController(mock(AgentTaskEventAccessService.class),
                     mock(AgentTaskEventReplayService.class),events,new TeamEventService(access,broker,admission)));
@@ -562,14 +660,6 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertNotNull(httpContext.getBean(AgentTaskDeliveryReviewController.class));
         installDispatcher(context,httpContext);
         httpServer.start(); origin = "http://127.0.0.1:" + httpServer.getConnector().getLocalPort();
-        for (String x:agents()) {
-            String id="agt_"+x.repeat(32);
-            if(!OWNER.equals(provider(id))) policy(id,true,0);
-            else assertEquals(false,request("@/agent/"+id+"/external-service-policy","",null,OWNER,PAYER,200).get("enabled"));
-        }
-        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_team_capability",Integer.class));
-        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_team_offer",Integer.class));
-        if (declareTeam) publishTeam();
     }
     private String supplyPath(String x) { return "@/agent/agt_"+x.repeat(32)+"/team-supply/approved-"+x; }
     private Map<String,Object> supply(String x,boolean accepted,int expected,int status) throws Exception {
@@ -642,11 +732,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private record Reply(int status, Map<String,Object> body) {}
     private Reply exchange(String path,String key,Map<String,Object> data,String actor,String user,Set<Integer> allowed) throws Exception {
         String rid=UUID.randomUUID().toString();
-        var b=HttpRequest.newBuilder(URI.create(origin+(path.startsWith("@")?path.substring(1):"/agent/tasks/task/team"+path)))
+        var b=HttpRequest.newBuilder(URI.create(origin+(path.startsWith("@")?path.substring(1):taskPath()+"/team"+path)))
             .timeout(java.time.Duration.ofSeconds(35))
             .header("X-Request-Id",rid).header("Authorization","Bearer "+httpToken(actor,user));
         boolean policyRequest=path.contains("/external-service-policy") || path.contains("/team-supply");
-        if (!policyRequest && !path.equals("@/agent/tasks/task") && !path.contains("/assignee-candidates")) b.header("Team-Protocol","team-2");
+        if (!policyRequest && !path.equals("@"+taskPath()) && !path.contains("/assignee-candidates")
+                && !path.startsWith(CREATE) && !path.endsWith("/recommend")) b.header("Team-Protocol","team-2");
         if(!key.isBlank())b.header("Idempotency-Key",key);
         if (path.equals("/operations/request")) b.header("Team-Operation","PREVIEW");
         if(data!=null)b.header("Content-Type","application/json").method(policyRequest?"PUT":"POST",HttpRequest.BodyPublishers.ofString(new ObjectMapper().writeValueAsString(Map.of("protocolVersion",1,"requestId",rid,"data",data))));
@@ -654,15 +745,15 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             var response=client.send(b.build(),HttpResponse.BodyHandlers.ofString());
             var tree=new ObjectMapper().readTree(response.body());
             assertTrue(allowed.contains(response.statusCode()),()->path+" status="+response.statusCode()+" code="+tree.path("code").asText());
-            if(response.statusCode()!=200)return new Reply(response.statusCode(),Map.of());
+            if(response.statusCode()!=200 && response.statusCode()!=201)return new Reply(response.statusCode(),Map.of());
             assertEquals("E0",tree.path("code").asText());assertEquals(rid,tree.path("requestId").asText());
-            if(path.startsWith("@"))return new Reply(200,new ObjectMapper().readValue(tree.path("data").toString(),Map.class));
+            if(path.startsWith("@"))return new Reply(response.statusCode(),new ObjectMapper().readValue(tree.path("data").toString(),Map.class));
             assertEquals("team-2",tree.path("data").path("schema").asText());
             return new Reply(200,TeamJson.object(tree.path("data").toString()));
         }
     }
     private void assertReconnect(String lead,Object version) throws Exception {
-        var uri=URI.create(origin+"/agent/tasks/task/events?actorAgentId="+lead+"&sinceVersion=0");
+        var uri=URI.create(origin+taskPath()+"/events?actorAgentId="+lead+"&sinceVersion=0");
         var req=HttpRequest.newBuilder(uri).timeout(java.time.Duration.ofSeconds(12))
                 .header("Accept","text/event-stream").header("X-Request-Id",UUID.randomUUID().toString())
                 .header("Authorization","Bearer "+httpToken(OWNER,PAYER)).build();
@@ -670,13 +761,16 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             var response=client.send(req,HttpResponse.BodyHandlers.ofString());
             assertEquals(200,response.statusCode());
             var body=response.body();
-            assertTrue(body.contains("event:task.event") && body.contains("id:task:task:"+version));
+            assertTrue(body.contains("event:task.event") && body.contains("id:task:"+scope.taskId()+":"+version));
             assertTrue(body.contains("\"redacted\":true"));
             assertFalse(body.contains(lead) || body.contains(OWNER) || body.contains(PAYER));
         }
     }
     private Map<String,Object> manualConfirmation(String key) throws Exception {
-        var p=request("/previews",key,preview(),OWNER,PAYER,200);
+        return confirmation(key,preview());
+    }
+    private Map<String,Object> confirmation(String key, Map<String,Object> input) throws Exception {
+        var p=request("/previews",key,input,OWNER,PAYER,200);
         assertEquals(true,p.get("available"));assertEquals("160",p.get("totalWen"));
         var body=new HashMap<>(p);
         body.keySet().retainAll(Set.of("taskVersion","requirementRevision","planId","planDigest","quoteId","assignments"));
@@ -685,7 +779,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private void rejectStale(Map<String,Object> old,String key) throws Exception {
         request("/confirmations",key,old,OWNER,PAYER,409);
         assertEquals(2000,balance("test-wallet"));
-        assertEquals(7L,db.queryForObject("SELECT task_version FROM agent_task_meta WHERE task_id='task'",Long.class));
+        assertEquals(initialVersion(),db.queryForObject("SELECT task_version FROM agent_task_meta WHERE task_id=?",String.class,scope.taskId()));
         for(String table:List.of("agent_task_member","agent_task_work_item","agent_task_execution_grant","agent_team_run",
                 "agent_team_attempt","economy_team_allocation","economy_team_usage"))
             assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
@@ -706,12 +800,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     void exercise()throws Exception { exercise("owner-b","owner-a"); }
     private void exercise(String leadOwner,String workerOwner)throws Exception {
         setup(leadOwner,workerOwner);startHttp();
-        var detail=request("@/agent/tasks/task","",null,OWNER,PAYER,200);
-        assertEquals(TASK,detail.get("id")); assertEquals("open",detail.get("status")); assertEquals("7",detail.get("taskVersion"));
-        verify(details).getTask(new AgentService.TaskOwnerScope(TENANT,CLIENT,OWNER),TASK);
-        request("@/agent/tasks/task","",null,"0",PAYER,403);
+        var detail=request("@"+taskPath(),"",null,OWNER,PAYER,200);
+        assertEquals(scope.taskId(),detail.get("id")); assertEquals("open",detail.get("status")); assertEquals(initialVersion(),detail.get("taskVersion"));
+        verify(details).getTask(new AgentService.TaskOwnerScope(TENANT,CLIENT,OWNER),scope.taskId());
+        request("@"+taskPath(),"",null,"0",PAYER,403);
         verify(details,never()).getTask(anyString());
-        var picker=request("@/agent/tasks/task/assignee-candidates?pageSize=50","",null,OWNER,PAYER,200);
+        var picker=request("@"+taskPath()+"/assignee-candidates?pageSize=50","",null,OWNER,PAYER,200);
         var entries=(List<Map<String,Object>>)picker.get("items");
         assertEquals(agents().size(),entries.size());
         for(String x:agents()) {
@@ -723,9 +817,21 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         }
         request("@/agent/tasks/other","",null,OWNER,PAYER,403);
         // A seed task is not a marked plan yet. Neither legacy adapter may accept the canary request.
-        request("@/agent/tasks/task/delivery-review-context","",null,OWNER,PAYER,404);
-        request("@/agent/tasks/task/cancel","",Map.of("expectedTaskVersion","7"),OWNER,PAYER,404);
-        assertEquals(false, request("/options","",null,OWNER,PAYER,200).get("activePlan"));
+        request("@"+taskPath()+"/delivery-review-context","",null,OWNER,PAYER,404);
+        request("@"+taskPath()+"/cancel","",Map.of("expectedTaskVersion",initialVersion()),OWNER,PAYER,404);
+        var options=request("/options","",null,OWNER,PAYER,200);
+        assertEquals(false,options.get("activePlan"));
+        if (fresh) {
+            assertEquals("0",options.get("taskVersion"));
+            assertEquals("1",options.get("requirementRevision"));
+            var files=(List<Map<String,String>>)options.get("files");
+            assertEquals(2,files.size());
+            for (var src:sources()) assertTrue(files.contains(Map.of("fileId",src.fileId(),"name",src.fileId()+".txt",
+                    "version","1","sha256",sha(src.text()))));
+            request("/options","",null,workerOwner,"user-"+workerOwner,404);
+            var other=request(CREATE,"other-create-001",Map.of("title","另一张普通单","attachments",List.of()),OWNER,PAYER,201);
+            request("@/agent/tasks/"+other.get("taskId")+"/team/options","",null,OWNER,PAYER,403);
+        }
         String a="agt_"+"a".repeat(32),b="agt_"+"b".repeat(32),c="agt_"+"c".repeat(32),d="agt_"+"d".repeat(32);
         if(trio) {
             var m=new HashMap<>(preview());m.remove("mode");m.remove("preferences");
@@ -770,7 +876,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 assertEquals(TeamWakeups.Outcome.SIGNED,recovery.process(recovery.due(TENANT,CLIENT,TeamWakeups.Kind.RECRUIT,1).getFirst()));
             }
             if (cancelOnly && !resident) {
-                assertEquals(d,db.queryForObject("SELECT agent_id FROM agent_team_target WHERE plan_id=? AND slot='story'",String.class,store.run(S).planId()));
+                assertEquals(d,db.queryForObject("SELECT agent_id FROM agent_team_target WHERE plan_id=? AND slot='story'",String.class,store.run(scope).planId()));
                 assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_team_allocation",Integer.class));
             }
             assertEquals(3,db.queryForObject("select count(*) from agent_task_member where member_status='accepted'",Integer.class));
@@ -788,6 +894,15 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 queue.boot(true,true);
             }
             var body=manualConfirmation(PREVIEW);
+            if (fresh) {
+                var recommended=new HashMap<>(preview());
+                recommended.put("mode","RECOMMENDED");
+                recommended.remove("preferences");
+                var selected=confirmation("recommend-preview-001",recommended);
+                assertEquals(body.get("assignments"),selected.get("assignments"));
+                assertUnsigned();
+                body=selected;
+            }
             if (policyCycle) {
                 String endpoint="@/agent/"+a+"/external-service-policy";
                 var deniedBody=Map.<String,Object>of("enabled",false,"expectedRevision","1");
@@ -813,12 +928,13 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(1,db.queryForObject("select count(*) from agent_task_execution_grant where state='ACTIVE'",Integer.class));
         if (resident) {
             if (!trio) {
-                assertFalse(store.run(S).initialized());
+                assertFalse(store.run(scope).initialized());
                 queue.restartAfterLostLease();
             }
             ResidentQueue.await("init and two independent claims",()->phase("CLAIMED")==2);
         } else assertEquals(TeamWakeups.Outcome.INITIALIZED,recovery.process(recovery.due(TENANT,CLIENT,TeamWakeups.Kind.INIT,1).getFirst()));
         var snapshot=request("","",null,OWNER,PAYER,200);assertEquals("HELD",snapshot.get("holdState"));
+        if (fresh) assertEquals("RECOMMENDED",snapshot.get("mode"));
         if (cancelOnly && !dropConsumeAck) assertReconnect(b,snapshot.get("eventVersion"));
         assertEquals(trio?4:3,((List<?>)snapshot.get("nodes")).size());assertEquals("2",snapshot.get("controlVersion"));
         request("","",null,"other","other",404);request("","",null,OWNER,"other",404);
@@ -854,14 +970,14 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals(2,phase("STARTED"));
             tick(); tick();
             assertUnresolvedCosts();
-            request("@/agent/tasks/task/cancel","",Map.of("expectedTaskVersion",snapshot.get("taskVersion")),OWNER,PAYER,409);
+            request("@"+taskPath()+"/cancel","",Map.of("expectedTaskVersion",snapshot.get("taskVersion")),OWNER,PAYER,409);
             snapshot=request("","",null,OWNER,PAYER,200);
             assertEquals("HELD",snapshot.get("holdState"));
         }
         if (cancelOnly) {
             var data=Map.<String,Object>of("expectedTaskVersion",snapshot.get("taskVersion"));
-            var receipt=request("@/agent/tasks/task/cancel","",data,OWNER,PAYER,200);
-            assertEquals(receipt,request("@/agent/tasks/task/cancel","",data,OWNER,PAYER,200));
+            var receipt=request("@"+taskPath()+"/cancel","",data,OWNER,PAYER,200);
+            assertEquals(receipt,request("@"+taskPath()+"/cancel","",data,OWNER,PAYER,200));
             assertEquals("cancelled",receipt.get("status"));assertEquals(2000,balance("test-wallet"));assertEquals(expectedClaims,phase("CANCELLED"));
             assertEquals("RELEASED",request("","",null,OWNER,PAYER,200).get("holdState"));
             assertEquals(0,balance("earn-agt_"+"a".repeat(32)));assertEquals(0,balance("earn-agt_"+"b".repeat(32)));
@@ -875,14 +991,14 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         if(trio) {
             // The lead opted out of future quotes after signing. Only the failed story seat may be repriced.
             supply("b",false,1,200);
-            var original=store.run(S);String thread=db.queryForObject("SELECT conversation_id FROM chat_bounty_binding",String.class);
+            var original=store.run(scope);String thread=db.queryForObject("SELECT conversation_id FROM chat_bounty_binding",String.class);
             for(int i=0;i<10 && phase("SUBMITTED")==0;i++) {
                 if(phase("CLAIMED")>0)poll();tick();if(phase("SUBMITTED")==0){Thread.sleep(2200);tick();}
             }
             assertEquals(1,phase("SUBMITTED"));
             var after=request("","",null,OWNER,PAYER,200);
             for(String name:List.of("generation","assignmentRevision","allocationRevision"))assertEquals(String.valueOf(Long.parseLong(snapshot.get(name).toString())+1),after.get(name),name);
-            assertEquals(original.reserveTransactionId(),store.run(S).reserveTransactionId());assertNotEquals(original.grantId(),store.run(S).grantId());
+            assertEquals(original.reserveTransactionId(),store.run(scope).reserveTransactionId());assertNotEquals(original.grantId(),store.run(scope).grantId());
             assertEquals(2,phase("NOT_STARTED"));
             assertEquals(thread,db.queryForObject("SELECT conversation_id FROM chat_bounty_binding",String.class));
             assertEquals(2,db.queryForObject("select count(*) from agent_team_attempt where node_id in ('social','questions')",Integer.class));
@@ -929,7 +1045,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM agent_team_attempt",Integer.class));
             }
         }
-        String path="@/agent/tasks/task/delivery-review-";
+        String path="@"+taskPath()+"/delivery-review-";
         var view=request(path+"context","",null,OWNER,PAYER,200);assertEquals("REVIEWING",view.get("taskState"));assertNotNull(view.get("currentDelivery"));
         request(path+"context","",null,OWNER,"other",404);
         var originalDelivery=(Map<String,Object>)view.get("currentDelivery");
@@ -942,7 +1058,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             String thread=db.queryForObject("SELECT conversation_id FROM chat_bounty_binding",String.class);
             var before=request("","",null,OWNER,PAYER,200);var prev=(Map<String,Object>)view.get("currentDelivery");
             var ref=new HashMap<>(prev);ref.keySet().retainAll(Set.of("deliveryId","deliveryVersion","batchSha256"));
-            var change=Map.<String,Object>of("taskId",TASK,"planId",before.get("planId"),"generation",before.get("generation"),"controlVersion",before.get("controlVersion"),"action","TEAM_REVISION_V1","targetNodeIds",List.of(wording?"merge":"shots"),"instruction",wording?"调整统一措辞":"请把分镜改为户外场景。","deliveryRef",ref);
+            var change=Map.<String,Object>of("taskId",scope.taskId(),"planId",before.get("planId"),"generation",before.get("generation"),"controlVersion",before.get("controlVersion"),"action","TEAM_REVISION_V1","targetNodeIds",List.of(wording?"merge":"shots"),"instruction",wording?"调整统一措辞":"请把分镜改为户外场景。","deliveryRef",ref);
             String endpoint="@/chat/conversations/"+thread+"/team-revisions", k="edit-story-request-01";
             var receipt=request(endpoint,k,change,OWNER,PAYER,200);assertEquals(receipt,request(endpoint+"/request",k,null,OWNER,PAYER,200));
             request(originalPath,"",null,OWNER,PAYER,404);
@@ -983,7 +1099,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             request(resultsPath(delivery),"",null,OWNER,PAYER,409);
         }
         assertEquals("CAPTURED",request("","",null,OWNER,PAYER,200).get("holdState"));
-        assertEquals("completed",request("@/agent/tasks/task","",null,OWNER,PAYER,200).get("status"));
+        assertEquals("completed",request("@"+taskPath(),"",null,OWNER,PAYER,200).get("status"));
         assertEquals(trio?1800:1840,balance("test-wallet"));
         assertEquals(trio?0:57,balance("earn-"+a));assertEquals(96,balance("earn-"+b));
         if(trio){assertEquals(57,balance("earn-"+d));assertEquals(38,balance("earn-"+c));}
@@ -1028,11 +1144,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private void raceDecisions(String path,Map<String,Object> delivery,Map<String,Object> accept) throws Exception {
         String key="accept-contested-001", editKey="revise-contested-001";
         String thread=db.queryForObject("SELECT conversation_id FROM chat_bounty_binding",String.class);
-        String revise="@/chat/conversations/"+thread+"/team-revisions", cancel="@/agent/tasks/task/cancel";
+        String revise="@/chat/conversations/"+thread+"/team-revisions", cancel="@"+taskPath()+"/cancel";
         var before=request("","",null,OWNER,PAYER,200);
         assertTrue(((List<?>)before.get("allowedActions")).containsAll(List.of("ACCEPT","REVISE","CANCEL")));
         var ref=new HashMap<>(delivery);ref.keySet().retainAll(Set.of("deliveryId","deliveryVersion","batchSha256"));
-        var change=Map.<String,Object>of("taskId",TASK,"planId",before.get("planId"),"generation",before.get("generation"),
+        var change=Map.<String,Object>of("taskId",scope.taskId(),"planId",before.get("planId"),"generation",before.get("generation"),
                 "controlVersion",before.get("controlVersion"),"action","TEAM_REVISION_V1","targetNodeIds",List.of("merge"),
                 "instruction","调整统一措辞","deliveryRef",ref);
         var stop=Map.<String,Object>of("expectedTaskVersion",before.get("taskVersion"));
@@ -1095,10 +1211,13 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     @AfterEach void stopHttp() throws Exception {
         try { if(queue!=null) queue.close(); }
         finally {
-            if(httpServer!=null){httpServer.stop();httpServer.destroy();}
-            if(httpContext!=null)httpContext.close();
+            stopServer();
             if(services!=null)services.close();
         }
+    }
+    private void stopServer() throws Exception {
+        if(httpServer!=null){httpServer.stop();httpServer.destroy();httpServer=null;}
+        if(httpContext!=null){httpContext.close();httpContext=null;}
     }
     private static String hash(Map<String,Object> delivery,String purpose) {
         return ((List<Map<String,Object>>)delivery.get("items")).stream().filter(m->purpose.equals(m.get("purpose"))).findFirst().orElseThrow().get("contentHash").toString();
@@ -1135,12 +1254,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         System.out.println("NOTICE_ANSWER_PASS location=A厅/B厅 selected=A厅 replay=one_user_message");
     }
     private String resultsPath(Map<String,Object> delivery) {
-        return "@/agent/tasks/task/team/deliveries/"+delivery.get("deliveryId")+"/results";
+        return "@"+taskPath()+"/team/deliveries/"+delivery.get("deliveryId")+"/results";
     }
     private Map<String,Object> assertResults(Map<String,Object> delivery) throws Exception {
         var data=request(resultsPath(delivery),"",null,OWNER,PAYER,200);
         assertEquals(Set.of("schema","taskId","deliveryId","items"),data.keySet());
-        assertEquals("team-2",data.get("schema")); assertEquals(TASK,data.get("taskId"));
+        assertEquals("team-2",data.get("schema")); assertEquals(scope.taskId(),data.get("taskId"));
         assertEquals(delivery.get("deliveryId"),data.get("deliveryId"));
         var expected=new HashMap<Object,Map<String,Object>>();
         for (var row:(List<Map<String,Object>>)delivery.get("items"))
@@ -1191,10 +1310,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             String execution=executions.get(i),call="synthetic-final-"+i;
             long amount=300L+i;
             String proof=sha(call+":"+execution+":"+amount);
-            assertEquals(TeamMeterReconciliation.Result.APPLIED,access.root(S,
-                    root->meter.reconcile(S.billing(),execution,call,proof,amount)));
-            assertEquals(TeamMeterReconciliation.Result.REPLAYED,access.root(S,
-                    root->meter.reconcile(S.billing(),execution,call,proof,amount)));
+            assertEquals(TeamMeterReconciliation.Result.APPLIED,access.root(scope,
+                    root->meter.reconcile(scope.billing(),execution,call,proof,amount)));
+            assertEquals(TeamMeterReconciliation.Result.REPLAYED,access.root(scope,
+                    root->meter.reconcile(scope.billing(),execution,call,proof,amount)));
         }
         assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM economy_team_meter_receipt",Integer.class));
         assertEquals(0L,db.queryForObject("SELECT SUM(pending_micros) FROM economy_team_day",Long.class));
@@ -1210,12 +1329,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(2,executions.size());
         // Synthetic internal final bill for one ambiguous consume. No runtime/API can attest it.
         String execution=executions.getFirst(),call="synthetic-meter-call-1",proof=sha(call+":"+execution+":1100");
-        var result=access.root(S,root->meter.reconcile(S.billing(),execution,call,proof,1100));
+        var result=access.root(scope,root->meter.reconcile(scope.billing(),execution,call,proof,1100));
         assertEquals(TeamMeterReconciliation.Result.APPLIED,result);
-        var repeated=access.root(S,root->meter.reconcile(S.billing(),execution,call,proof,1100));
+        var repeated=access.root(scope,root->meter.reconcile(scope.billing(),execution,call,proof,1100));
         assertEquals(TeamMeterReconciliation.Result.REPLAYED,repeated);
-        assertThrows(cn.jia.economy.task.TaskBillingException.class,()->access.root(S,
-                root->meter.reconcile(S.billing(),executions.getLast(),call,proof,1100)));
+        assertThrows(cn.jia.economy.task.TaskBillingException.class,()->access.root(scope,
+                root->meter.reconcile(scope.billing(),executions.getLast(),call,proof,1100)));
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_team_meter_receipt",Integer.class));
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_team_usage WHERE state='STARTED' AND actual_micros IS NULL",Integer.class));
         assertEquals(1000L,db.queryForObject("SELECT SUM(pending_micros) FROM economy_team_day",Long.class));
@@ -1293,7 +1412,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(1,db.update("""
                 UPDATE agent_personal_workspace_task_file_link SET link_state='DETACHED',detached_at=?,relation_revision=2
                 WHERE owner_jiacn=? AND task_id=? AND file_id='file-brand' AND tenant_id=? AND client_id=? AND link_state='ACTIVE'
-                """,System.currentTimeMillis(),OWNER,TASK,TENANT,CLIENT));
+                """,System.currentTimeMillis(),OWNER,scope.taskId(),TENANT,CLIENT));
         rejectStale(old,"confirm-unlinked-001");
         request("/previews","preview-unlinked-001",preview(),OWNER,PAYER,409);
     }
@@ -1361,6 +1480,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     @Test void manualCancellation()throws Exception{cancelOnly=true;exercise();}
     @Test void onlyStoryboard()throws Exception{revise=true;exercise();}
     @Test void onlyFinal()throws Exception{revise=true;wording=true;exercise();}
+    @Test void ordinaryOrderRecommendedExternalTeam() throws Exception { fresh=true; notice=true; exercise(); }
     @Test void resolveTentativeLocation()throws Exception{notice=true;exercise();}
     @Test void changedTimeMustPropagate()throws Exception{notice=true;time="16:10";exercise();}
 }

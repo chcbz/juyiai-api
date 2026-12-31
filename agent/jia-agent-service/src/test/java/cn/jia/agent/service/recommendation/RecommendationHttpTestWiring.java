@@ -62,6 +62,16 @@ public final class RecommendationHttpTestWiring implements AutoCloseable {
             controller=new AssigneeRecommendationController(new AssigneeRecommendationService(agents,skills,materials,new TaskQueryVectors(encoder,256,8,Duration.ofMinutes(10),reg),new CapabilitySearch(clients,reg),roots,reg));
         }catch(Exception|Error failure){try{client.close();}catch(Exception cleanup){failure.addSuppressed(cleanup);}throw failure;}
     }
+    /** Real task, provider policy and candidate reads before anyone has opted in. */
+    public static ReadOnlyRecommendation beforeSupply(AgentTaskRootObservation roots, AgentService agents) {
+        var skills = org.mockito.Mockito.mock(SkillManagementService.class);
+        var materials = org.mockito.Mockito.mock(RecommendationMaterials.class);
+        var vectors = org.mockito.Mockito.mock(TaskQueryVectors.class);
+        var search = org.mockito.Mockito.mock(CapabilitySearch.class);
+        var service = new AssigneeRecommendationService(agents, skills, materials, vectors, search, roots);
+        return new ReadOnlyRecommendation(new AssigneeRecommendationController(service),
+                () -> org.mockito.Mockito.verifyNoInteractions(skills, materials, vectors, search));
+    }
     /** Real SQL ownership reader and HTTP endpoint; candidate data is an explicit empty fixture. */
     public record ReadOnlyRecommendation(AssigneeRecommendationController controller,Runnable verifyReads) {}
     public static ReadOnlyRecommendation readOnly(AgentTaskRootObservation roots,String taskId){
