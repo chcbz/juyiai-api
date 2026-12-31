@@ -4,7 +4,6 @@ import cn.jia.agent.mapper.skill.CapabilityQuoteSpecMapper;
 import cn.jia.agent.requirement.ConfirmedScope;
 import cn.jia.agent.security.RegisteredPricingProfiles;
 import cn.jia.agent.service.AgentManagedSessionLookup.SessionFence;
-import cn.jia.agent.service.SkillCapabilityLookup;
 import cn.jia.agent.skill.*;
 import cn.jia.agent.skill.quote.*;
 import cn.jia.economy.mapper.*;
@@ -21,7 +20,6 @@ import tools.jackson.databind.ObjectMapper;
 import javax.sql.DataSource;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.*;
 
 /** Isolated upstream facts, not payment or a calibration result. The ordinary quote reader must
  * resolve the actual registration, cost route, approved policy and published revision from MySQL. */
@@ -30,7 +28,6 @@ final class OrdinaryScopePricing {
     private final JdbcTemplate db;
     private final EconomyScope scope;
     private final CapabilityQuoteSpecMapper declarations;
-    private final SkillManagementService installations=mock(SkillManagementService.class);
     final RegisteredPricingProfiles profiles;
     final PublishedCapabilityQuoteSpecs specs;
     final DatabaseCostRouteBindings routes;
@@ -52,10 +49,11 @@ final class OrdinaryScopePricing {
         triggers.setSeparator("$$");triggers.execute(source);
         new ResourceDatabasePopulator(new ClassPathResource("db/economy-group-study-scope-v1.sql")).execute(source);
     }
-    OrdinaryScopePricing(JdbcTemplate db,SqlSessionTemplate sql,String tenant,String client) {
+    OrdinaryScopePricing(JdbcTemplate db,SqlSessionTemplate sql,String tenant,String client,
+                         PublishedCapabilityQuoteSpecs specs,SkillManagementService installations) {
         this.db=db;scope=new EconomyScope(tenant,client);
         declarations=sql.getMapper(CapabilityQuoteSpecMapper.class);
-        specs=new PublishedCapabilityQuoteSpecs(declarations);
+        this.specs=specs;
         profiles=new RegisteredPricingProfiles(db,installations);
         routes=new DatabaseCostRouteBindings(sql.getMapper(CostRouteBindingMapper.class),json);
         policies=new DatabaseScopedGroupPolicies(sql.getMapper(ScopedGroupPolicyMapper.class));
@@ -69,14 +67,8 @@ final class OrdinaryScopePricing {
                 SELECT runtime_installation_id,runtime_host_id,runtime_instance_id,runtime_session_generation
                 FROM agent_runtime WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND agent_id=?
                 """,(r,i)->new SessionFence(r.getString(1),r.getString(2),r.getString(3),r.getLong(4)),tenant,client,provider,agent);
-        var providerScope=new SkillCapabilityLookup.Scope(tenant,client,provider,agent);
+        InstalledPurposeHttpFixture.completed(db,tenant,client,provider,agent,fence.runtimeInstallationId(),fence.hostId(),specs);
         var slot=new MeasuredCostProfile.Slot(0,spec.capabilityId(),"1",spec.specSha(),List.of(),"rec-skill","1.0.0",H,"si_"+agent);
-        var capabilities=Set.of(new SkillManagementService.QuoteCapability(spec.capabilityId(),"1",spec.specSha(),"rec-skill","1.0.0",H,"si_"+agent));
-        String rt=fence.runtimeInstallationId(),host=fence.hostId();
-        when(installations.quoteCapabilities(providerScope,rt,host)).thenReturn(capabilities);
-        when(installations.lockQuoteCapabilities(providerScope,rt,host)).thenReturn(capabilities);
-        when(installations.costProfileBindings(providerScope,rt,host,Set.of(slot))).thenReturn(Set.of(slot));
-        when(installations.lockCostProfileBindings(providerScope,rt,host,Set.of(slot))).thenReturn(Set.of(slot));
         var measurement=new MeasuredCostProfile("plan",1,0,List.of(slot),"native-1","ctx",H,H,"capture-1",List.of(reference));
         profile=new CostProfile(measurement,List.of(new CostProfile.Route(reference,route)));
         tx.executeWithoutResult(status->{

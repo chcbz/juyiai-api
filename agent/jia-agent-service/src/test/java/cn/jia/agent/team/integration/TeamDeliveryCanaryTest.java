@@ -13,6 +13,13 @@ import cn.jia.agent.service.recommendation.RecommendationMaterials;
 import cn.jia.agent.service.recommendation.QuoteHttpTestWiring;
 import cn.jia.agent.api.IndependentTaskQuoteController;
 import cn.jia.agent.mapper.skill.SkillManagementMapper;
+import cn.jia.agent.mapper.skill.SkillCatalogMapper;
+import cn.jia.agent.mapper.skill.SkillInstallationMapper;
+import cn.jia.agent.mapper.skill.CapabilityQuoteSpecMapper;
+import cn.jia.agent.skill.PublishedCapabilityQuoteSpecs;
+import cn.jia.agent.skill.SkillRelationshipAuthorizations;
+import cn.jia.economy.mapper.SkillTradeMapper;
+import cn.jia.economy.service.impl.SkillTradeServiceImpl;
 import cn.jia.agent.skill.InstalledPurposeHttpFixture;
 import cn.jia.agent.service.*;
 import cn.jia.agent.service.funding.PersistedFundedBountyLegacyGuard;
@@ -255,8 +262,6 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals(proof,auth.currentRegisteredProof(TENANT,CLIENT,id));
             registerDiscussion("channel-"+x,id,own,proof);
             if(indexed && id.equals(SKILLED)) {
-                InstalledPurposeHttpFixture.publish(db,TENANT,CLIENT,"通知核对","核对活动通知和变更单");
-                InstalledPurposeHttpFixture.authorize(db,TENANT,CLIENT,id,inst,host);
                 InstalledPurposeHttpFixture.register(skillSessions,auth,"channel-"+x,receipt);
             }
             sessions.add(Map.of("session",sess,"receipt",receipt));
@@ -345,7 +350,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         if (fresh) {
             config.addMapper(AgentTaskCreationOperationMapper.class);
             config.addMapper(SkillManagementMapper.class);
-            config.addMapper(cn.jia.agent.mapper.skill.CapabilityQuoteSpecMapper.class);
+            config.addMapper(SkillCatalogMapper.class);
+            config.addMapper(SkillInstallationMapper.class);
+            config.addMapper(SkillTradeMapper.class);
+            config.addMapper(CapabilityQuoteSpecMapper.class);
             config.addMapper(cn.jia.economy.mapper.GroupBaselineMapper.class);
             config.addMapper(cn.jia.economy.mapper.CostRouteBindingMapper.class);
             config.addMapper(cn.jia.economy.mapper.ScopedGroupPolicyMapper.class);
@@ -568,10 +576,16 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             var claims=transactional(new PersonalWorkspaceOperationClaimTx(workspace),PersonalWorkspaceOperationClaimTx.class);
             var writes=transactional(new PersonalWorkspaceWriteService(workspace,claims),PersonalWorkspaceWriteService.class);
             filesService=new PersonalWorkspaceServiceImpl(workspace,storage,writes);
-            var skills=InstalledPurposeHttpFixture.reader(sql.getMapper(SkillManagementMapper.class),manager,
-                    partition,auth,skillSessions);
+            var management=sql.getMapper(SkillManagementMapper.class);
+            var specs=new PublishedCapabilityQuoteSpecs(sql.getMapper(CapabilityQuoteSpecMapper.class));
+            var trade=new SkillTradeServiceImpl(sql.getMapper(SkillTradeMapper.class),ledger,posting,gate);
+            var skills=InstalledPurposeHttpFixture.reader(management,manager,partition,auth,skillSessions,
+                    sql.getMapper(SkillCatalogMapper.class),sql.getMapper(SkillInstallationMapper.class),trade,specs);
+            skills.setRelationshipAuthorizations(new SkillRelationshipAuthorizations(management,true));
+            pricing=new OrdinaryScopePricing(db,sql,TENANT,CLIENT,specs,skills);
             var inputs=new RecommendationMaterials(taskLinks,filesService);
             if(indexed) {
+                pricing.install(new org.springframework.transaction.support.TransactionTemplate(manager),provider(SKILLED),SKILLED);
                 search=new RecommendationHttpTestWiring(details,skills,inputs,tx,text->{
                     assertTrue(text.contains("事项: 读书会通知核对"));
                     for(var src:sources())assertTrue(text.contains("原始文件名: "+src.filename()));
@@ -585,7 +599,6 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             var batches=transactional(new TaskQuoteBatchStore(quoteRows,new ObjectMapper()),TaskQuoteBatches.class);
             var billing=transactional(new TaskBillingServiceImpl(quoteRows,ledger,posting,new ObjectMapper(),
                     mock(cn.jia.economy.pricing.TaskPricingService.class)),TaskBillingService.class);
-            pricing=new OrdinaryScopePricing(db,sql,TENANT,CLIENT);
             beans.registerSingleton("catalogue",catalogue);
             ReflectionTestUtils.invokeMethod(requirements,"scopeDependencies",beans.getBeanProvider(AgentTaskExecutionGrantService.class),meta);
             ReflectionTestUtils.invokeMethod(requirements,"confirmationActor",new AuthenticatedRequirementConfirmationActor(partition));
@@ -906,9 +919,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertThrows(IllegalArgumentException.class,()->auth.currentRegisteredProof(TENANT,CLIENT,agent));
         assertFalse(ready.ready(new TaskDeliberationRuntimeLookup.Scope(TENANT,CLIENT,provider(agent),agent)));
     }
-    private void assertIndexedRecommendation(boolean hybrid) throws Exception {
+    private void assertIndexedRecommendation(boolean hybrid,String taskVersion) throws Exception {
         String path="@"+taskPath()+"/recommend";
-        var version=Map.<String,Object>of("expectedTaskVersion","0");
+        var version=Map.<String,Object>of("expectedTaskVersion",taskVersion);
         var result=request(path,"",version,OWNER,PAYER,200);
         assertEquals(hybrid?"READY":"DEGRADED",result.get("state"));
         assertEquals(hybrid?"HYBRID":"LEXICAL_ONLY",result.get("retrievalMode"));
@@ -929,8 +942,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertUnsigned();
     }
     private void assertOrdinaryRecommendation(List<?> candidates) throws Exception {
+        assertOrdinaryRecommendation(candidates,"0");
+    }
+    private void assertOrdinaryRecommendation(List<?> candidates,String taskVersion) throws Exception {
         String path="@"+taskPath()+"/recommend";
-        var version=Map.<String,Object>of("expectedTaskVersion","0");
+        var version=Map.<String,Object>of("expectedTaskVersion",taskVersion);
         var response=request(path,"",version,OWNER,PAYER,200);
         assertEquals(candidates.isEmpty()?"NO_CANDIDATES":"NO_MATCH",response.get("state"));
         assertEquals("NOT_NEEDED",response.get("retrievalMode"));
@@ -1005,10 +1021,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         }
         if(fresh){
             if(indexed) {
-                assertIndexedRecommendation(false);
+                assertIndexedRecommendation(false,"0");
                 search.repairSkill(TENANT,CLIENT,SKILLED,publicSkills,false);
                 search.refresh();
-                assertIndexedRecommendation(true);
+                assertIndexedRecommendation(true,"0");
             } else assertOrdinaryRecommendation(entries);
             assertIndependentQuotes(entries);
             if(indexed) {
@@ -1689,10 +1705,14 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     @Test void manualCancellation()throws Exception{cancelOnly=true;exercise();}
     @Test void onlyStoryboard()throws Exception{revise=true;exercise();}
     @Test void onlyFinal()throws Exception{revise=true;wording=true;exercise();}
-    @Test void ordinaryOrderConfirmedScopeRepricesWithoutAssignment() throws Exception {
+    @Test void ordinaryOrderConfirmedScopeRepricesWithoutAssignment() throws Exception { confirmedScopeRepricing(); }
+    @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
+    void indexedOrdinaryConfirmedScope() throws Exception { indexed=true;confirmedScopeRepricing(); }
+    private void confirmedScopeRepricing() throws Exception {
         fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
         var tx=new org.springframework.transaction.support.TransactionTemplate(transactions);
-        pricing.install(tx,provider(SKILLED),SKILLED);
+        if(indexed)assertIndexedRecommendation(false,"0");
+        else pricing.install(tx,provider(SKILLED),SKILLED);
         String path="@"+taskPath(),edit=path+"/requirements/edit",quote=path+"/quotes",key="confirm-scope";
         var ids=List.of("agt_"+"a".repeat(32),SKILLED);
         var initial=Map.<String,Object>of("expectedTaskVersion","0","agentIds",ids);
@@ -1729,6 +1749,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         request(quote,"stale-quote",initial,OWNER,PAYER,409);
         assertEquals(old,request(quote,"before-confirm",initial,OWNER,PAYER,200));
         var intent=Map.<String,Object>of("expectedTaskVersion","1","agentIds",ids);
+        if(indexed) {
+            search.repairSkill(TENANT,CLIENT,SKILLED,publicSkills,false);
+            search.refresh();
+            assertIndexedRecommendation(true,"1");
+        }
         var fixed=request(quote,"before-baseline",intent,OWNER,PAYER,200);
         var fixedRow=(Map<?,?>)((List<?>)fixed.get("quotes")).getLast();
         assertEquals("FIXED_FALLBACK",((Map<?,?>)fixedRow.get("estimateSummary")).get("method"));
@@ -1746,6 +1771,21 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 AND owner_jiacn=? AND task_id=? AND payer_user_id=? AND amount_wen=7
                 """,Integer.class,priced.get("quoteId"),TENANT,CLIENT,OWNER,scope.taskId(),PAYER));
         assertEquals(fixed,request(quote,"before-baseline",intent,OWNER,PAYER,200));
+        // Keep both the old search document and the reported profile. Neither can substitute for live authorization.
+        assertEquals(1,db.update("""
+                UPDATE agent_skill_managed_state SET desired_enabled=FALSE,skill_revision=skill_revision+1
+                WHERE tenant_id=? AND client_id=? AND agent_id=? AND active_installation_id=? AND desired_enabled=TRUE
+                """,TENANT,CLIENT,SKILLED,"si_"+SKILLED));
+        if(indexed) {
+            assertEquals(1L,search.documentCount());
+            assertOrdinaryRecommendation(ids.stream().map(id->Map.of("agentId",id)).toList(),"1");
+        }
+        var revoked=request(quote,"after-disable",intent,OWNER,PAYER,200);
+        var disabled=(Map<?,?>)((List<?>)revoked.get("quotes")).getLast();
+        assertEquals(SKILLED,disabled.get("agentId"));assertEquals("UNAVAILABLE",disabled.get("state"));
+        assertEquals("CAPABILITY_MISMATCH",disabled.get("unavailableReason"));
+        assertNull(disabled.get("amount"));assertNull(disabled.get("quoteId"));
+        assertEquals(result,request(quote,"after-baseline",intent,OWNER,PAYER,200));
         command.remove("scopeConfirmation");command.put("expectedTaskVersion","1");command.put("expectedRequirementRevision","2");
         var changed=request(edit,"revise-scope",command,OWNER,PAYER,200);
         assertEquals("2",changed.get("taskVersion"));assertNull(changed.get("confirmedScope"));

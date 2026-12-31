@@ -13,6 +13,7 @@ import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.transaction.PlatformTransactionManager;
 import java.util.List;
+import static cn.jia.agent.skill.SkillManagementCodec.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -57,14 +58,80 @@ public final class InstalledPurposeHttpFixture {
     public static SkillManagementService reader(SkillManagementMapper mapper,PlatformTransactionManager tx,
             cn.jia.core.security.FixedTenantAdmissionPolicy partition,AgentRuntimeAuthenticationService auth,
             SkillCapabilityLookup catalog) {
+        return reader(mapper,tx,partition,auth,catalog,mock(SkillCatalogMapper.class),mock(SkillInstallationMapper.class),
+                mock(SkillTradeService.class),mock(PublishedCapabilityQuoteSpecs.class));
+    }
+    public static SkillManagementService reader(SkillManagementMapper mapper,PlatformTransactionManager tx,
+            cn.jia.core.security.FixedTenantAdmissionPolicy partition,AgentRuntimeAuthenticationService auth,
+            SkillCapabilityLookup catalog,SkillCatalogMapper market,SkillInstallationMapper installations,
+            SkillTradeService trade,PublishedCapabilityQuoteSpecs specs) {
         var beans=new org.springframework.beans.factory.support.DefaultListableBeanFactory();beans.registerSingleton("catalog",catalog);
-        return new SkillManagementService(mapper,mock(SkillCatalogMapper.class),mock(SkillInstallationMapper.class),mock(SkillMarketplaceService.class),mock(SkillTradeService.class),mock(SkillAgentVersions.class),mock(AgentRuntimeDao.class),mock(AgentRuntimeV1InstallationDao.class),auth,mock(AgentIdentityService.class),beans.getBeanProvider(SkillPackages.class),beans.getBeanProvider(SkillInstallCommandWriter.class),beans.getBeanProvider(AgentManagedSessionLookup.class),beans.getBeanProvider(SkillCapabilityLookup.class),tx,mock(cn.jia.agent.hosting.HostingRentWorkAdmission.class),mock(PublishedCapabilityQuoteSpecs.class),partition);
+        return new SkillManagementService(mapper,market,installations,mock(SkillMarketplaceService.class),trade,
+                mock(SkillAgentVersions.class),mock(AgentRuntimeDao.class),mock(AgentRuntimeV1InstallationDao.class),auth,
+                mock(AgentIdentityService.class),beans.getBeanProvider(SkillPackages.class),beans.getBeanProvider(SkillInstallCommandWriter.class),
+                beans.getBeanProvider(AgentManagedSessionLookup.class),beans.getBeanProvider(SkillCapabilityLookup.class),tx,
+                mock(cn.jia.agent.hosting.HostingRentWorkAdmission.class),specs,partition);
+    }
+    private static java.util.Map<String,Object> instruction(String agent) {
+        return map("skillInstallationId","si_"+agent,"productVersionId","rec-version","skillVersion","1.0.0",
+                "packageSha256",HASH,"manifestSha256",null,"byteLength","1","kind","INSTRUCTION");
     }
     public static void authorize(JdbcTemplate db,String tenant,String client,String agent,String rt,String host) {
+        authorize(db,tenant,client,agent,rt,host,json(instruction(agent)));
+    }
+    private static void authorize(JdbcTemplate db,String tenant,String client,String agent,String rt,String host,String pkg) {
         String install="si_"+agent;
-        String pkg="{\"skillInstallationId\":\""+install+"\",\"productVersionId\":\"rec-version\",\"skillVersion\":\"1.0.0\",\"packageSha256\":\""+HASH+"\",\"manifestSha256\":null,\"byteLength\":\"1\",\"kind\":\"INSTRUCTION\"}";
         db.update("INSERT INTO agent_skill_managed_state(tenant_id,client_id,agent_id,skill_key,skill_revision,active_installation_id,active_policy_revision,desired_enabled,admission_enabled) VALUES(?,?,?,'rec-skill',1,?,1,TRUE,FALSE)",tenant,client,agent,install);
-        db.update("INSERT INTO agent_skill_installation_authorization(tenant_id,client_id,installation_id,change_id,entitlement_id,package_json,details_json,permissions_json,permissions_sha256,runtime_installation_id,runtime_host_id) VALUES(?,?,?,?,?,?,'{}','[]',?,?,?)",tenant,client,install,"change_"+agent,"ent_"+agent,pkg,HASH,rt,host);
+        db.update("INSERT INTO agent_skill_installation_authorization(tenant_id,client_id,installation_id,change_id,entitlement_id,package_json,details_json,permissions_json,permissions_sha256,runtime_installation_id,runtime_host_id) VALUES(?,?,?,?,?,?,'{}','[]',?,?,?)",tenant,client,install,"change_"+agent,"ent_"+agent,pkg,hash("cyf.skill.permissions.v1",List.of()),rt,host);
+    }
+    /** Synthetic completed free installation for the real catalog, trade, binding and evidence readers.
+     * This does not enable the install command channel or execute a purchase. */
+    public static void completed(JdbcTemplate db,String tenant,String client,String owner,String agent,String rt,String host,
+                                 PublishedCapabilityQuoteSpecs specs) {
+        String install="si_"+agent,change="change_"+agent,entitlement="ent_"+agent,order="order_"+agent,quote="quote_"+agent;
+        var pkg=instruction(agent);
+        pkg.put("quoteSpecBindings",specs.bindingsForVersion(tenant,client,"rec-version"));
+        var dto=map("skillChangeId",change,"agentId",agent,"skillKey","rec-skill","action","INSTALL","skillRevision","1",
+                "changeRevision","1","attempt",1,"source",null,"target",pkg,"status","SUCCEEDED","desiredEnabled",true,
+                "runtimeSynced",true,"reasonCode",null,"retryAllowed",false,"orderId",order,"fundingStatus","CAPTURED",
+                "price",map("amountMinor","0","currency","WEN"),"actorLabel","test","createdAt",1,"updatedAt",2);
+        var evidence=map("observedCommandId","command","phase","ACTIVATE","outcome","APPLIED","actual",pkg,
+                "appliedRevision","1","preparedSha256",null,"readiness","NOT_EXECUTABLE","reasonCode",null,"observedAt",2);
+        validate("SkillChange",dto);validate("InstallEvidence",evidence);
+        db.update("""
+                INSERT INTO economy_skill_purchase_quote(quote_id,actor_type,actor_id,idempotency_key,request_hash,product_version_id,target_agent_id,
+                  expected_agent_version,expected_price_wen,approved_permissions_manifest,approved_permissions_sha256,deployment_restriction,expires_at,tenant_id,client_id,create_time)
+                VALUES(?,'USER',?,?,UNHEX(?),'rec-version',?,1,0,'[]',UNHEX(?),'NONE',10,?,?,1)
+                """,quote,owner,quote,HASH,agent,HASH,tenant,client);
+        db.update("""
+                INSERT INTO economy_skill_order(order_id,quote_id,product_version_id,target_agent_id,buyer_type,buyer_id,seller_type,seller_id,
+                  price_wen,expected_agent_version,permission_grant_version,approved_permissions_manifest,approved_permissions_sha256,status,tenant_id,client_id,held_at,active_at,update_time)
+                VALUES(?,?,'rec-version',?,'USER',?,'SYSTEM','SKILL_STORE',0,1,1,'[]',UNHEX(?),'ACTIVE',?,?,1,2,2)
+                """,order,quote,agent,owner,HASH,tenant,client);
+        db.update("""
+                INSERT INTO agent_skill_installation(installation_id,order_id,product_version_id,target_agent_id,message_id,request_id,command_id,
+                  attempt,fencing_token,delivery_epoch,skill_key,skill_version,package_size,package_sha256,download_path,status,tenant_id,client_id,create_time,installed_at,update_time)
+                VALUES(?,?,'rec-version',?,'message','request','command',1,1,1,'rec-skill','1.0.0',1,UNHEX(?),'/fixture','SUCCEEDED',?,?,1,2,2)
+                """,install,order,agent,HASH,tenant,client);
+        db.update("""
+                INSERT INTO agent_skill_entitlement(entitlement_id,order_id,installation_id,product_version_id,target_agent_id,skill_key,skill_version,
+                  permission_grant_version,approved_permissions_manifest,approved_permissions_sha256,status,tenant_id,client_id,create_time,activated_at,update_time)
+                VALUES(?,?,?,'rec-version',?,'rec-skill','1.0.0',1,'[]',UNHEX(?),'ACTIVE',?,?,1,2,2)
+                """,entitlement,order,install,agent,HASH,tenant,client);
+        db.update("""
+                INSERT INTO agent_skill_delivery_binding(tenant_id,client_id,installation_id,canonical_agent_id,runtime_installation_id,runtime_host_id)
+                VALUES(?,?,?,?,?,?)
+                """,tenant,client,install,agent,rt,host);
+        db.update("""
+                INSERT INTO agent_skill_change(tenant_id,client_id,change_id,agent_id,skill_key,actor_id,owner_jiacn,version,dto_json,
+                  permissions_json,runtime_installation_id,runtime_host_id,entitlement_id,command_id,created_at,updated_at)
+                VALUES(?,?,?,?,'rec-skill',?,?,1,?,'[]',?,?,?,'command',1,2)
+                """,tenant,client,change,agent,owner,owner,json(dto),rt,host,entitlement);
+        db.update("""
+                INSERT INTO agent_skill_change_command(tenant_id,client_id,command_id,change_id,request_id,message_id,data_json,state,evidence_json)
+                VALUES(?,?,'command',?,'request','message','{}','RESULT',?)
+                """,tenant,client,change,json(evidence));
+        authorize(db,tenant,client,agent,rt,host,json(pkg));
     }
     public void installed(String agent) {
         String rt="rt_"+agent;
