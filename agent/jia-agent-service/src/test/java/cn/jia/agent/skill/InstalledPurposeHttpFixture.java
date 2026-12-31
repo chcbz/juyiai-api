@@ -48,7 +48,10 @@ public final class InstalledPurposeHttpFixture {
         var mapper=new SqlSessionTemplate(factory.getObject()).getMapper(SkillManagementMapper.class);
         skills=reader(mapper,tx,new cn.jia.core.security.FixedTenantAdmissionPolicy(tenant,client),auth,catalog);
         relationships=new SkillRelationshipAuthorizations(mapper,true);skills.setRelationshipAuthorizations(relationships);
-        db.update("INSERT INTO agent_skill_product(tenant_id,client_id,product_id,name,description,status,current_product_version_id,create_time,update_time) VALUES(?,?,'rec-product','合同审查','核对合同条款','PUBLISHED','rec-version',1,1)",tenant,client);
+        publish(db,tenant,client,"合同审查","核对合同条款");
+    }
+    public static void publish(JdbcTemplate db,String tenant,String client,String title,String description) {
+        db.update("INSERT INTO agent_skill_product(tenant_id,client_id,product_id,name,description,status,current_product_version_id,create_time,update_time) VALUES(?,?,'rec-product',?,?,'PUBLISHED','rec-version',1,1)",tenant,client,title,description);
         db.update("INSERT INTO agent_skill_product_version(tenant_id,client_id,product_version_id,product_id,version_sequence,skill_key,skill_version,price_wen,package_sha256,package_size,approved_permissions_manifest,approved_permissions_sha256,create_time) VALUES(?,?,'rec-version','rec-product',1,'rec-skill','1.0.0',0,UNHEX(?),1,'[]',UNHEX(?),1)",tenant,client,HASH,HASH);
     }
     public static SkillManagementService reader(SkillManagementMapper mapper,PlatformTransactionManager tx,
@@ -57,27 +60,36 @@ public final class InstalledPurposeHttpFixture {
         var beans=new org.springframework.beans.factory.support.DefaultListableBeanFactory();beans.registerSingleton("catalog",catalog);
         return new SkillManagementService(mapper,mock(SkillCatalogMapper.class),mock(SkillInstallationMapper.class),mock(SkillMarketplaceService.class),mock(SkillTradeService.class),mock(SkillAgentVersions.class),mock(AgentRuntimeDao.class),mock(AgentRuntimeV1InstallationDao.class),auth,mock(AgentIdentityService.class),beans.getBeanProvider(SkillPackages.class),beans.getBeanProvider(SkillInstallCommandWriter.class),beans.getBeanProvider(AgentManagedSessionLookup.class),beans.getBeanProvider(SkillCapabilityLookup.class),tx,mock(cn.jia.agent.hosting.HostingRentWorkAdmission.class),mock(PublishedCapabilityQuoteSpecs.class),partition);
     }
-    public void installed(String agent) {
-        String install="si_"+agent,rt="rt_"+agent;
+    public static void authorize(JdbcTemplate db,String tenant,String client,String agent,String rt,String host) {
+        String install="si_"+agent;
         String pkg="{\"skillInstallationId\":\""+install+"\",\"productVersionId\":\"rec-version\",\"skillVersion\":\"1.0.0\",\"packageSha256\":\""+HASH+"\",\"manifestSha256\":null,\"byteLength\":\"1\",\"kind\":\"INSTRUCTION\"}";
         db.update("INSERT INTO agent_skill_managed_state(tenant_id,client_id,agent_id,skill_key,skill_revision,active_installation_id,active_policy_revision,desired_enabled,admission_enabled) VALUES(?,?,?,'rec-skill',1,?,1,TRUE,FALSE)",tenant,client,agent,install);
-        db.update("INSERT INTO agent_skill_installation_authorization(tenant_id,client_id,installation_id,change_id,entitlement_id,package_json,details_json,permissions_json,permissions_sha256,runtime_installation_id,runtime_host_id) VALUES(?,?,?,?,?,?,'{}','[]',?,?,'host')",tenant,client,install,"change_"+agent,"ent_"+agent,pkg,HASH,rt);
+        db.update("INSERT INTO agent_skill_installation_authorization(tenant_id,client_id,installation_id,change_id,entitlement_id,package_json,details_json,permissions_json,permissions_sha256,runtime_installation_id,runtime_host_id) VALUES(?,?,?,?,?,?,'{}','[]',?,?,?)",tenant,client,install,"change_"+agent,"ent_"+agent,pkg,HASH,rt,host);
+    }
+    public void installed(String agent) {
+        String rt="rt_"+agent;
+        authorize(db,tenant,client,agent,rt,"host");
         assertEquals(1,db.update("UPDATE agent_runtime SET status='online',runtime_installation_id=?,runtime_host_id='host',runtime_instance_id='instance',runtime_session_generation=1 WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND agent_id=?",rt,tenant,client,owner,agent));
         db.update("INSERT INTO agent_runtime_v1_installation(installation_id,canonical_agent_id,manifest_version,manifest_sha256,enrollment_secret_hash,enrollment_expires_at,status,tenant_id,client_id) VALUES(?,?,'test',?,UNHEX(?),1,'ACTIVE',?,?)",rt,agent,HASH,HASH,tenant,client);
         assertEquals(1,db.update("UPDATE agent_runtime SET token_hash=? WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND agent_id=?","urs1:"+HASH+":1:1",tenant,client,owner,agent));
         registerSession(agent,1L);
     }
     public void registerSession(String agent,long generation){
-        String install="si_"+agent,rt="rt_"+agent;
+        String rt="rt_"+agent;
         var proof=new AgentRuntimeAuthenticationService.Proof(new AgentRuntimeAuthentication.Scope(tenant,client,owner,agent,"instance"),rt,"host",generation,HASH,1L,1L);
-        var receipt=auth.bind("fixture-session-"+generation+agent,proof,()->true);
-        var fence=new AgentManagedSessionLookup.SessionFence(rt,"host","instance",generation);
-        var fact=new SkillCapabilityLookup.RuntimeSkill("rec-skill","1.0.0",HASH,null,null,SkillCapabilityLookup.Readiness.NOT_EXECUTABLE,null,null,null,install,"rec-version","INSTRUCTION","1",true,1L);
         String socket="fixture-session-"+generation+agent;
+        register(catalog,auth,socket,auth.bind(socket,proof,()->true));
+    }
+    public static void register(cn.jia.chat.handler.SkillExecutionSessionRegistry catalog,AgentRuntimeAuthenticationService auth,
+                                String socket,AgentRuntimeAuthenticationService.Receipt receipt) {
+        String tenant=receipt.tenantId(),client=receipt.clientId(),owner=receipt.ownerJiacn(),agent=receipt.agentId();
+        String install="si_"+agent,instance=receipt.runtimeInstanceId();
+        var fence=new AgentManagedSessionLookup.SessionFence(receipt.installationId(),receipt.hostId(),instance,receipt.sessionGeneration());
+        var fact=new SkillCapabilityLookup.RuntimeSkill("rec-skill","1.0.0",HASH,null,null,SkillCapabilityLookup.Readiness.NOT_EXECUTABLE,null,null,null,install,"rec-version","INSTRUCTION","1",true,1L);
         catalog.registerObserved(socket,new SkillCapabilityLookup.Scope(tenant,client,owner,agent),fence,new SkillCapabilityLookup.Catalog("1",List.of(fact)),
-                ()->auth.isCurrentBinding(socket,tenant,client,owner,agent,"instance"),
+                ()->auth.isCurrentBinding(socket,tenant,client,owner,agent,instance),
                 observation->observation instanceof AgentRuntimeAuthenticationService.RecommendationChannel channel && channel.issued(receipt)
-                        && channel.matches(socket,tenant,client,owner,agent,"instance"));
+                        && channel.matches(socket,tenant,client,owner,agent,instance));
     }
     /** Synthetic settled rows exercise the read contract only; no money operations or historical pricing samples. */
     public void retained(String agent) throws Exception {
@@ -95,5 +107,6 @@ public final class InstalledPurposeHttpFixture {
         assertEquals(java.util.Set.of(right),relationships.readMany(tenant,client,List.of(right,other)).keySet());
         assertTrue(relationships.readMany(tenant,client,List.of(new SkillManagementMapper.InventoryKey(agent,owner+"-other"),other)).isEmpty());
     }
-    public void withdraw(){assertEquals(1,db.update("UPDATE agent_skill_product SET status='RETIRED',version=version+1 WHERE tenant_id=? AND client_id=? AND product_id='rec-product' AND status='PUBLISHED'",tenant,client));}
+    public void withdraw(){withdraw(db,tenant,client);}
+    public static void withdraw(JdbcTemplate db,String tenant,String client){assertEquals(1,db.update("UPDATE agent_skill_product SET status='RETIRED',version=version+1 WHERE tenant_id=? AND client_id=? AND product_id='rec-product' AND status='PUBLISHED'",tenant,client));}
 }

@@ -3252,7 +3252,9 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
                 boolean bad=res.statusCode()!=200||!"E0".equals(env.path("code").asText())||!id.equals(env.path("requestId").asText())||!requested.equals(data.path("taskId").asText())||!"0".equals(data.path("taskVersion").asText())||!data.path("candidateSetComplete").asBoolean()||!rows.isArray();
                 for(var row:rows)if(!seen.add(row.at("/agent/agentId").asText())||row.path("evidence").size()==0||row.has("recommendationLevel"))bad=true;
                 if(id.startsWith("rec-slow-fail-"))bad|=!"DEGRADED".equals(data.path("state").asText())||!"LEXICAL_ONLY".equals(data.path("retrievalMode").asText())||!data.path("degradedReasons").equals(mapper.valueToTree(List.of("QUERY_VECTOR_UNAVAILABLE")));
-                return new Observation(elapsed,!"HYBRID".equals(data.path("retrievalMode").asText()),bad||!seen.equals(expected));
+                boolean hybrid="HYBRID".equals(data.path("retrievalMode").asText());
+                if(hybrid)bad|=!"READY".equals(data.path("state").asText());
+                return new Observation(elapsed,!hybrid,bad||!seen.equals(expected));
             }}
             var probe=new Probe();
             if(Boolean.getBoolean("cyf.capabilityPitWindow")){

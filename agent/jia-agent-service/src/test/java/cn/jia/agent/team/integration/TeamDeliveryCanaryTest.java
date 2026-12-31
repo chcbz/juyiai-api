@@ -254,6 +254,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             var receipt=auth.bind("channel-"+x,proof,()->true);
             assertEquals(proof,auth.currentRegisteredProof(TENANT,CLIENT,id));
             registerDiscussion("channel-"+x,id,own,proof);
+            if(indexed && id.equals(SKILLED)) {
+                InstalledPurposeHttpFixture.publish(db,TENANT,CLIENT,"通知核对","核对活动通知和变更单");
+                InstalledPurposeHttpFixture.authorize(db,TENANT,CLIENT,id,inst,host);
+                InstalledPurposeHttpFixture.register(skillSessions,auth,"channel-"+x,receipt);
+            }
             sessions.add(Map.of("session",sess,"receipt",receipt));
         }
     }
@@ -555,9 +560,17 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             var writes=transactional(new PersonalWorkspaceWriteService(workspace,claims),PersonalWorkspaceWriteService.class);
             filesService=new PersonalWorkspaceServiceImpl(workspace,storage,writes);
             var skills=InstalledPurposeHttpFixture.reader(sql.getMapper(SkillManagementMapper.class),manager,
-                    partition,auth,new cn.jia.chat.handler.SkillExecutionSessionRegistry());
+                    partition,auth,skillSessions);
             var inputs=new RecommendationMaterials(taskLinks,filesService);
-            single=RecommendationHttpTestWiring.offline(tx,details,skills,inputs);
+            if(indexed) {
+                search=new RecommendationHttpTestWiring(details,skills,inputs,tx,text->{
+                    assertTrue(text.contains("事项: 读书会通知核对"));
+                    for(var src:sources())assertTrue(text.contains("原始文件名: "+src.filename()));
+                    assertFalse(text.contains("私有标记"));
+                });
+                search.indexSkill(TENANT,CLIENT,SKILLED,skills);
+                search.refresh();
+            } else single=RecommendationHttpTestWiring.offline(tx,details,skills,inputs);
             var quoteRows=sql.getMapper(EconomyTaskBillingMapper.class);
             var batches=transactional(new TaskQuoteBatchStore(quoteRows,new ObjectMapper()),TaskQuoteBatches.class);
             var billing=transactional(new TaskBillingServiceImpl(quoteRows,ledger,posting,new ObjectMapper(),
@@ -608,6 +621,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         }
     }
     private AgentTaskCreationOperationService creation;
+    private static final String SKILLED="agt_"+"b".repeat(32);
+    private boolean indexed;
+    private final cn.jia.chat.handler.SkillExecutionSessionRegistry skillSessions=new cn.jia.chat.handler.SkillExecutionSessionRegistry();
+    private RecommendationHttpTestWiring search;
     private RecommendationHttpTestWiring.ReadOnlyRecommendation single;
     private IndependentTaskQuoteController quotes;
     private static void ordinaryAdmission(org.springframework.core.env.ConfigurableEnvironment env,String taskId) {
@@ -704,7 +721,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             if (fresh) {
                 factory.registerSingleton("files",new cn.jia.agent.api.PersonalWorkspaceController(filesService));
                 factory.registerSingleton("creation",new cn.jia.agent.api.AgentTaskCreationOperationController(creation));
-                factory.registerSingleton("recommendations",single.controller());
+                factory.registerSingleton("recommendations",indexed?search.controller:single.controller());
                 factory.registerSingleton("quotes",quotes);
             }
             factory.registerSingleton("picker",new cn.jia.agent.api.AgentExternalServicePolicyController(external,new ObjectMapper(),admission));
@@ -863,6 +880,27 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertThrows(IllegalArgumentException.class,()->auth.currentRegisteredProof(TENANT,CLIENT,agent));
         assertFalse(ready.ready(new TaskDeliberationRuntimeLookup.Scope(TENANT,CLIENT,provider(agent),agent)));
     }
+    private void assertIndexedRecommendation() throws Exception {
+        String path="@"+taskPath()+"/recommend";
+        var version=Map.<String,Object>of("expectedTaskVersion","0");
+        var result=request(path,"",version,OWNER,PAYER,200);
+        assertEquals("READY",result.get("state"));
+        assertEquals("HYBRID",result.get("retrievalMode"));
+        assertEquals(true,result.get("candidateSetComplete"));
+        var rows=(List<Map<String,Object>>)result.get("recommendations");
+        assertEquals(2,rows.size());
+        var first=rows.getFirst();
+        assertEquals(SKILLED,((Map<?,?>)first.get("agent")).get("agentId"));
+        var evidence=(List<Map<String,Object>>)first.get("evidence");
+        assertEquals(1,evidence.size());
+        assertEquals("INSTALLED_SKILL",evidence.getFirst().get("kind"));
+        assertEquals("通知核对",evidence.getFirst().get("label"));
+        assertEquals("agt_"+"a".repeat(32),((Map<?,?>)rows.getLast().get("agent")).get("agentId"));
+        assertEquals(List.of(),rows.getLast().get("evidence"));
+        request(path,"",version,"other","user-other",404);
+        assertEquals(1,search.encodes.get());
+        assertUnsigned();
+    }
     private void assertOrdinaryRecommendation(List<?> candidates) throws Exception {
         String path="@"+taskPath()+"/recommend";
         var version=Map.<String,Object>of("expectedTaskVersion","0");
@@ -881,7 +919,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         }
         assertTrue(expected.isEmpty());
         request(path,"",version,"other","user-other",404);
-        single.verifyReads().run();
+        if(!indexed)single.verifyReads().run();
+        else assertEquals(candidates.isEmpty()?0:1,search.encodes.get());
     }
     private void assertIndependentQuotes(List<Map<String,Object>> candidates) throws Exception {
         String path="@"+taskPath()+"/quotes",key="new-order-quote-01";
@@ -938,8 +977,15 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals("online",entry.get("availability"));
         }
         if(fresh){
-            assertOrdinaryRecommendation(entries);
+            if(indexed)assertIndexedRecommendation();
+            else assertOrdinaryRecommendation(entries);
             assertIndependentQuotes(entries);
+            if(indexed) {
+                // Stale index entries cannot authorize a citation. Both providers remain selectable.
+                InstalledPurposeHttpFixture.withdraw(db,TENANT,CLIENT);
+                assertEquals(1L,search.documentCount());
+                assertOrdinaryRecommendation(entries);
+            }
         }
         request("@/agent/tasks/other","",null,OWNER,PAYER,403);
         // A seed task is not a marked plan yet. Neither legacy adapter may accept the canary request.
@@ -1338,7 +1384,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(paid?4:refunded?2:1,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
     }
     @AfterEach void stopHttp() throws Exception {
-        try { if(queue!=null) queue.close(); }
+        try {
+            if(queue!=null) queue.close();
+            if(search!=null) search.close();
+        }
         finally {
             stopServer();
             if(services!=null)services.close();
@@ -1615,6 +1664,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     @Test void ordinaryOrderSameProvider() throws Exception { fresh=true; exercise("owner-b","owner-b"); }
     @Test void ordinaryOrderExternalCancellation() throws Exception { fresh=true; cancelOnly=true; exercise(); }
     @Test void ordinaryOrderExternalRevision() throws Exception { fresh=true; revise=true; exercise(); }
+    @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
+    void indexedOrdinaryExternalTeam() throws Exception { indexed=true; fresh=true; notice=true; exercise(); }
     @Test void ordinaryOrderRecommendedExternalTeam() throws Exception { fresh=true; notice=true; exercise(); }
     @Test void resolveTentativeLocation()throws Exception{notice=true;exercise();}
     @Test void changedTimeMustPropagate()throws Exception{notice=true;time="16:10";exercise();}
