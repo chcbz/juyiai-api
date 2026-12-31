@@ -1736,20 +1736,23 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     @Test void manualCancellation()throws Exception{cancelOnly=true;exercise();}
     @Test void onlyStoryboard()throws Exception{revise=true;exercise();}
     @Test void onlyFinal()throws Exception{revise=true;wording=true;exercise();}
-    @Test void ordinaryOrderConfirmedScopeRepricesWithoutAssignment() throws Exception { confirmedScopeRepricing(false); }
+    @Test void ordinaryOrderConfirmedScopeRepricesWithoutAssignment() throws Exception { confirmedScopeRepricing(); }
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
-    void indexedOrdinaryConfirmedScope() throws Exception { indexed=true;confirmedScopeRepricing(false); }
+    void indexedOrdinaryConfirmedScope() throws Exception { indexed=true;confirmedScopeRepricing(); }
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
     void residentIndexedOrdinaryConfirmedScope() throws Exception {
-        resident=true;indexed=true;confirmedScopeRepricing(false);
+        resident=true;indexed=true;confirmedScopeRepricing();
     }
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
     void indexedOrdinaryPricedTeam() throws Exception {
-        indexed=true;confirmedScopeRepricing(true);
+        indexed=true;
+        var offers=pricedTeamOffers(new AgentTaskMetaDaoImpl());
+        finishPricedTeam(offers.team());
     }
-    private void confirmedScopeRepricing(boolean chooseTeam) throws Exception {
-        fresh=true;notice=true;setup("owner-b","owner-a");startHttp(chooseTeam);
-        var unsigned=chooseTeam ? manualConfirmation("before-edit-preview") : null;
+    private record ConfirmedPrice(Map<String,Object> command,Map<String,Object> saved,Map<String,Object> result) {
+        Map<?,?> single() { return (Map<?,?>)((List<?>)result.get("quotes")).getLast(); }
+    }
+    private ConfirmedPrice confirmAndPrice() throws Exception {
         var tx=new org.springframework.transaction.support.TransactionTemplate(transactions);
         if (resident) search.awaitScheduledIndex(false);
         if(indexed)assertIndexedRecommendation(false,"0");
@@ -1815,10 +1818,15 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 AND owner_jiacn=? AND task_id=? AND payer_user_id=? AND amount_wen=7
                 """,Integer.class,priced.get("quoteId"),TENANT,CLIENT,OWNER,scope.taskId(),PAYER));
         assertEquals(fixed,request(quote,"before-baseline",intent,OWNER,PAYER,200));
-        if (chooseTeam) {
-            chooseTeamAfterPricing(unsigned,saved,priced);
-            return;
-        }
+        return new ConfirmedPrice(command,saved,result);
+    }
+    private void confirmedScopeRepricing() throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
+        var price=confirmAndPrice();
+        var command=price.command();var result=price.result();
+        var ids=List.of("agt_"+"a".repeat(32),SKILLED);
+        var intent=Map.<String,Object>of("expectedTaskVersion","1","agentIds",ids);
+        String edit="@"+taskPath()+"/requirements/edit",quote="@"+taskPath()+"/quotes";
         // Keep both the old search document and the reported profile. Neither can substitute for live authorization.
         assertEquals(1,db.update("""
                 UPDATE agent_skill_managed_state SET desired_enabled=FALSE,skill_revision=skill_revision+1
@@ -1837,7 +1845,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         command.remove("scopeConfirmation");command.put("expectedTaskVersion","1");command.put("expectedRequirementRevision","2");
         var changed=request(edit,"revise-scope",command,OWNER,PAYER,200);
         assertEquals("2",changed.get("taskVersion"));assertNull(changed.get("confirmedScope"));
-        request(edit,key,null,OWNER,PAYER,409);
+        request(edit,"confirm-scope",null,OWNER,PAYER,409);
         request(quote,"old-intent",intent,OWNER,PAYER,409);
         assertEquals(result,request(quote,"after-baseline",intent,OWNER,PAYER,200));
         var revised=request(quote,"revised",Map.of("expectedTaskVersion","2","agentIds",ids),OWNER,PAYER,200);
@@ -1846,7 +1854,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge",Integer.class));
         assertUnsigned();
     }
-    private void chooseTeamAfterPricing(Map<String,Object> unsigned,Map<String,Object> saved,Map<?,?> singlePrice) throws Exception {
+    private record Offers(Map<?,?> single,Map<String,Object> team) {}
+    private Offers pricedTeamOffers(AgentTaskMetaDaoImpl meta) throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a",meta);startHttp();
+        var unsigned=manualConfirmation("before-edit-preview");
+        var price=confirmAndPrice();
+        var saved=price.saved();
         // Neither the original preview nor the new single-agent price commits team work.
         request("/confirmations","confirm-before-edit",unsigned,OWNER,PAYER,409);
         request("/previews","preview-outdated",recommendedPreview(),OWNER,PAYER,409);
@@ -1863,9 +1876,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(saved.get("taskVersion"),offer.get("taskVersion"));
         assertEquals(saved.get("requirementRevision"),offer.get("requirementRevision"));
         assertNotEquals(unsigned.get("planId"),offer.get("planId"));
-        assertNotEquals(singlePrice.get("quoteId"),offer.get("quoteId"));
+        assertNotEquals(price.single().get("quoteId"),offer.get("quoteId"));
         assertUnsigned();
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge",Integer.class));
+        return new Offers(price.single(),offer);
+    }
+    private void finishPricedTeam(Map<String,Object> offer) throws Exception {
         confirmOnce(offer);
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge",Integer.class));
         var reserve=db.queryForObject("""
@@ -1874,7 +1890,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                   AND quote_id=? AND amount_wen=160 AND state='HELD' AND terminal_transaction_id IS NULL
                 """,String.class,TENANT,CLIENT,OWNER,scope.taskId(),PAYER,offer.get("quoteId"));
         assertNotNull(reserve);
-        assertEquals(saved.get("requirementRevision"),request("/options","",null,OWNER,PAYER,200).get("requirementRevision"));
+        assertEquals(offer.get("requirementRevision"),request("/options","",null,OWNER,PAYER,200).get("requirementRevision"));
         finishSignedOrder();
         checkFunds("CAPTURED");
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge",Integer.class));
@@ -1899,12 +1915,34 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 Map.of("expectedTaskVersion","0","agentIds",List.of(SKILLED)),OWNER,PAYER,200);
         var row=(Map<?,?>)((List<?>)result.get("quotes")).getFirst();
         assertEquals("1",((Map<?,?>)row.get("amount")).get("amountMinor"));
+        competeForOrder(meta,new Offers(row,confirmation("competition-preview-01",recommendedPreview())),1,teamFirst,rollback);
+    }
+    @Test void ordinaryOrderPricedSingleCommitsBeforeTeam() throws Exception { competeAfterPricing(false,false); }
+    @Test void ordinaryOrderTeamCommitsBeforePricedSingle() throws Exception { competeAfterPricing(true,false); }
+    @Test void ordinaryOrderTeamRollsBackBeforePricedSingle() throws Exception { competeAfterPricing(true,true); }
+    @Test void ordinaryOrderPricedSingleRollsBackBeforeTeam() throws Exception { competeAfterPricing(false,true); }
+
+    private void competeAfterPricing(boolean teamFirst,boolean rollback) throws Exception {
+        var meta=spy(new AgentTaskMetaDaoImpl());
+        var offers=pricedTeamOffers(meta);
+        competeForOrder(meta,offers,7,teamFirst,rollback);
+        // A rolled-back single admission must not leave a measurable sample on a team order.
+        int samples=teamFirst!=rollback?0:1;
+        assertEquals(samples,db.queryForObject("SELECT COUNT(*) FROM economy_task_cost_sample",Integer.class));
+        assertEquals(samples,db.queryForObject("""
+                SELECT COUNT(*) FROM economy_task_cost_sample WHERE tenant_id=? AND client_id=? AND owner_jiacn=?
+                  AND task_id=? AND quote_id=? AND lifecycle_state='ACTIVE' AND sample_state='WAITING_EVIDENCE'
+                """,Integer.class,TENANT,CLIENT,OWNER,scope.taskId(),offers.single().get("quoteId")));
+    }
+    private void competeForOrder(AgentTaskMetaDaoImpl meta,Offers offers,int singleWen,boolean teamFirst,boolean rollback) throws Exception {
+        var offer=offers.team();var row=offers.single();
+        long version=Long.parseLong((String)offer.get("taskVersion"));
+        long revision=Long.parseLong((String)offer.get("requirementRevision"));
         var payment=new AgentTaskExecutionGrantService.Payment(PAYER,(String)row.get("quoteId"),(String)row.get("recommendationId"));
-        var offer=confirmation("competition-preview-01",recommendedPreview());
         assertUnsigned();
         // Run both admission services on the same root; no additional HTTP route is enabled.
         java.util.function.Supplier<String> singleSign=()->assignments.assignForDeliberation(scope.owner(),scope.taskId(),
-                "competition-single-01",SKILLED,0,1,payment).getGrantId();
+                "competition-single-01",SKILLED,version,revision,payment).getGrantId();
         java.util.function.Supplier<String> teamSign=()->(String)tasks.post(scope,PAYER,"CONFIRM",CONFIRM,null,offer).get("operationId");
         var first=teamFirst?teamSign:singleSign;
         var second=teamFirst?singleSign:teamSign;
@@ -1919,7 +1957,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             var receipt=new org.springframework.transaction.support.TransactionTemplate(transactions).execute(status->{
                 var id=first.get();
                 assertNotNull(id);
-                assertEquals(teamFirst?1840:1999,balance("test-wallet"));
+                assertEquals(teamFirst?1840:2000-singleWen,balance("test-wallet"));
                 pool.execute(contender);
                 // Do not commit until the competing transaction has reached the real SELECT FOR UPDATE.
                 assertDoesNotThrow(()->{assertTrue(waiting.await(10,TimeUnit.SECONDS));});
@@ -1939,13 +1977,13 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             }
         }
         boolean teamWon=teamFirst!=rollback;
-        assertEquals(teamWon?1840:1999,balance("test-wallet"));
+        assertEquals(teamWon?1840:2000-singleWen,balance("test-wallet"));
         for(String table:List.of("economy_task_charge","economy_transaction","economy_escrow","agent_task_execution_grant"))
             assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
         assertEquals(1,db.queryForObject("""
                 SELECT COUNT(*) FROM economy_task_charge WHERE tenant_id=? AND client_id=? AND owner_jiacn=?
                   AND task_id=? AND payer_user_id=? AND quote_id=? AND amount_wen=? AND state='HELD'
-                """,Integer.class,TENANT,CLIENT,OWNER,scope.taskId(),PAYER,teamWon?offer.get("quoteId"):payment.quoteId(),teamWon?160:1));
+                """,Integer.class,TENANT,CLIENT,OWNER,scope.taskId(),PAYER,teamWon?offer.get("quoteId"):payment.quoteId(),teamWon?160:singleWen));
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_task_execution_grant WHERE state='ACTIVE' AND executor_owner_jiacn='owner-b'",Integer.class));
         assertEquals(teamWon?2:1,db.queryForObject("SELECT COUNT(*) FROM agent_task_member",Integer.class));
         assertEquals(teamWon?1:0,db.queryForObject("SELECT COUNT(*) FROM agent_team_run",Integer.class));
