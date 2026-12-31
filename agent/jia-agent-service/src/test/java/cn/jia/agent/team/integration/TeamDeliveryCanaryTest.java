@@ -537,7 +537,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var partition=new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT,CLIENT);
         if (resident) {
             queue=new ResidentQueue(services,db,sql,manager,partition,recovery,rows,pump);
-            queue.start(httpDirectory);
+            if (!indexed) queue.start(httpDirectory);
         } else {
             var cron=mock(CronScheduleService.class);
             doAnswer(i->{definition=i.getArgument(0);return null;}).when(cron).register(any());
@@ -592,8 +592,15 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     assertFalse(text.contains("私有标记"));
                 });
                 publicSkills=skills;
-                search.repairSkill(TENANT,CLIENT,SKILLED,skills,true);
-                search.refresh();
+                if (resident) {
+                    env.setProperty("jia.agent.capability-index.enabled","true");
+                    env.setProperty("jia.agent.capability-index.repair-cron","*/2 * * * * *");
+                    queue.registerIndex=ctx->search.registerSkillRepair(ctx,skillSessions,skills);
+                    queue.start(httpDirectory);
+                } else {
+                    search.repairSkill(TENANT,CLIENT,SKILLED,skills,true);
+                    search.refresh();
+                }
             } else single=RecommendationHttpTestWiring.offline(tx,details,skills,inputs);
             var quoteRows=sql.getMapper(EconomyTaskBillingMapper.class);
             var batches=transactional(new TaskQuoteBatchStore(quoteRows,new ObjectMapper()),TaskQuoteBatches.class);
@@ -1708,9 +1715,14 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     @Test void ordinaryOrderConfirmedScopeRepricesWithoutAssignment() throws Exception { confirmedScopeRepricing(); }
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
     void indexedOrdinaryConfirmedScope() throws Exception { indexed=true;confirmedScopeRepricing(); }
+    @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
+    void residentIndexedOrdinaryConfirmedScope() throws Exception {
+        resident=true;indexed=true;confirmedScopeRepricing();
+    }
     private void confirmedScopeRepricing() throws Exception {
         fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
         var tx=new org.springframework.transaction.support.TransactionTemplate(transactions);
+        if (resident) search.awaitScheduledIndex(false);
         if(indexed)assertIndexedRecommendation(false,"0");
         else pricing.install(tx,provider(SKILLED),SKILLED);
         String path="@"+taskPath(),edit=path+"/requirements/edit",quote=path+"/quotes",key="confirm-scope";
@@ -1750,8 +1762,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(old,request(quote,"before-confirm",initial,OWNER,PAYER,200));
         var intent=Map.<String,Object>of("expectedTaskVersion","1","agentIds",ids);
         if(indexed) {
-            search.repairSkill(TENANT,CLIENT,SKILLED,publicSkills,false);
-            search.refresh();
+            if (resident) search.awaitScheduledIndex(true);
+            else {
+                search.repairSkill(TENANT,CLIENT,SKILLED,publicSkills,false);
+                search.refresh();
+            }
             assertIndexedRecommendation(true,"1");
         }
         var fixed=request(quote,"before-baseline",intent,OWNER,PAYER,200);

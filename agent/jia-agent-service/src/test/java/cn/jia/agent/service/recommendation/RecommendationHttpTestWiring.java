@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Test-only, caller owns the random cluster and the SQL task fixture. No configured URL or shared index. */
@@ -100,6 +101,39 @@ public final class RecommendationHttpTestWiring implements AutoCloseable {
     private TaskFeatureEncoder.Vector vector(){float[] v=new float[1024];v[0]=1;return new TaskFeatureEncoder.Vector(id,v);}
     public void index(String tenant,String clientId,String owner,String agent,List<String> abilities)throws Exception {
         var docs=CapabilityDocuments.declared(tenant,clientId,owner,agent,abilities,id);assertEquals(abilities.size(),docs.size());for(var citation:docs)writer.publishVector(citation.doc(),vector());
+    }
+    private volatile boolean enableSkillVectors;
+    private final AtomicInteger skillEncodes=new AtomicInteger();
+
+    /** The real node-local sweep discovers the session. No fixture upsert, forced refresh or handler invocation. */
+    public Runnable registerSkillRepair(AnnotationConfigApplicationContext context,SkillCatalogIndexHints hints,
+                                        SkillManagementService skills) {
+        var beans=context.getBeanFactory();
+        beans.registerSingleton("localCatalog",hints);
+        beans.registerSingleton("skills",skills);
+        beans.registerSingleton("writer",writer);
+        beans.registerSingleton("offlineSkillEncoder",new TaskFeatureEncoder() {
+            public Identity identity(){return id;}
+            public boolean disabled(){return !enableSkillVectors;}
+            public Vector encode(String text){
+                assertTrue(enableSkillVectors);
+                skillEncodes.incrementAndGet();
+                return vector();
+            }
+        });
+        context.register(SkillCapabilityRepair.class);
+        return () -> context.getBean(SkillCapabilityRepair.class).onApplicationEvent(null);
+    }
+    public void awaitScheduledIndex(boolean vectors) throws Exception {
+        enableSkillVectors=vectors;
+        long deadline=System.nanoTime()+Duration.ofSeconds(45).toNanos();
+        while (client.count(b->b.index(CapabilityIndexWriter.GENERATION).query(q->q.exists(
+                e->e.field(vectors ? "encoded" : "evidence_key")))).count()==0) {
+            assertTrue(System.nanoTime()<deadline,"No searchable scheduled skill (vectors="+vectors+")");
+            Thread.sleep(250);
+        }
+        assertEquals(1L,documentCount());
+        assertEquals(vectors?1:0,skillEncodes.get());
     }
     public void repairSkill(String tenant,String clientId,String agent,SkillManagementService skills,boolean textOnly)throws Exception {
         var docs=CapabilityDocuments.purposes(tenant,clientId,agent,skills.indexableSkillPurposes(tenant,clientId,agent),id);
