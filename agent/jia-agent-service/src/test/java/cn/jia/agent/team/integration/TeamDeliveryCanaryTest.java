@@ -320,12 +320,17 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         if (fresh) {
             new ResourceDatabasePopulator(new FileSystemResource(DDL.resolve("agent-task-creation-operation-v1.sql")),
                     new FileSystemResource(DDL.resolve("agent-task-provider-cost-consent-v1.sql")),
+                    new FileSystemResource(DDL.resolve("agent-task-requirement-edit-operation-v1.sql")),
+                    new FileSystemResource(DDL.resolve("agent-runtime-pricing-profiles-v1.sql")),
                     new FileSystemResource(DDL.resolve("economy-v0-skill-marketplace.sql")),
+                    new FileSystemResource(DDL.resolve("economy-v0-skill-application.sql")),
+                    new FileSystemResource(DDL.resolve("agent-capability-quote-spec-v1.sql")),
                     new FileSystemResource(DDL.resolve("economy-skill-management-sm-c1.sql")),
                     new org.springframework.core.io.ClassPathResource("db/economy-task-quote-batch-v1.sql"),
                     new FileSystemResource("../../task/jia-task-mapper/src/test/resources/db/schema.sql"),
                     new org.springframework.core.io.ClassPathResource("db/task-scheduled-work-v1.sql"),
                     new org.springframework.core.io.ClassPathResource("db/task-cron-schedule-v1.sql")).execute(source);
+            OrdinaryScopePricing.schema(source);
         } else db.update("insert into agent_task_meta(task_id,owner_jiacn,tenant_id,client_id,task_version) values('task','buyer',?,?,7)",TENANT,CLIENT);
         var config = new MybatisConfiguration(); config.setMapUnderscoreToCamelCase(true);
         for (Class<?> mapper : List.of(AgentTaskArtifactMapper.class, AgentTaskMetaMapper.class, AgentTaskMemberMapper.class,
@@ -340,6 +345,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         if (fresh) {
             config.addMapper(AgentTaskCreationOperationMapper.class);
             config.addMapper(SkillManagementMapper.class);
+            config.addMapper(cn.jia.agent.mapper.skill.CapabilityQuoteSpecMapper.class);
+            config.addMapper(cn.jia.economy.mapper.GroupBaselineMapper.class);
+            config.addMapper(cn.jia.economy.mapper.CostRouteBindingMapper.class);
+            config.addMapper(cn.jia.economy.mapper.ScopedGroupPolicyMapper.class);
             config.addMapper(cn.jia.task.mapper.TaskPlanMapper.class);
             config.addMapper(cn.jia.task.mapper.TaskItemMapper.class);
         }
@@ -576,7 +585,19 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             var batches=transactional(new TaskQuoteBatchStore(quoteRows,new ObjectMapper()),TaskQuoteBatches.class);
             var billing=transactional(new TaskBillingServiceImpl(quoteRows,ledger,posting,new ObjectMapper(),
                     mock(cn.jia.economy.pricing.TaskPricingService.class)),TaskBillingService.class);
-            quotes=QuoteHttpTestWiring.controller(tx,batches,requirements,catalogue,external,inputs,billing);
+            pricing=new OrdinaryScopePricing(db,sql,TENANT,CLIENT);
+            beans.registerSingleton("catalogue",catalogue);
+            ReflectionTestUtils.invokeMethod(requirements,"scopeDependencies",beans.getBeanProvider(AgentTaskExecutionGrantService.class),meta);
+            ReflectionTestUtils.invokeMethod(requirements,"confirmationActor",new AuthenticatedRequirementConfirmationActor());
+            ReflectionTestUtils.invokeMethod(requirements,"capabilitySpecifications",pricing.specs);
+            var edit=new AgentTaskRequirementEditServiceImpl(tx,requirements,taskLinks,meta,
+                    beans.getBeanProvider(cn.jia.task.service.TaskService.class),db);
+            edit.scopeOptions(pricing.specs);
+            edits=new cn.jia.agent.api.AgentTaskRequirementEditController(edit);
+            var baseline=transactional(new cn.jia.economy.service.impl.GroupBudgetQuotesService(
+                    sql.getMapper(cn.jia.economy.mapper.GroupBaselineMapper.class)),cn.jia.economy.task.GroupBudgetQuotes.class);
+            quotes=QuoteHttpTestWiring.scoped(tx,batches,requirements,catalogue,external,inputs,billing,
+                    pricing.profiles,pricing.specs,pricing.routes,pricing.policies,baseline);
             createOrdinaryTask(env);
         }
         assertEquals(3,policy.newOrder(scope).maxMembers());
@@ -629,6 +650,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private RecommendationHttpTestWiring search;
     private RecommendationHttpTestWiring.ReadOnlyRecommendation single;
     private IndependentTaskQuoteController quotes;
+    private cn.jia.agent.api.AgentTaskRequirementEditController edits;
+    private OrdinaryScopePricing pricing;
     private static void ordinaryAdmission(org.springframework.core.env.ConfigurableEnvironment env,String taskId) {
         env.getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("ordinary",
                 Map.of("cyf.grey.ordinary-tasks.enabled","true","cyf.grey.ordinary-tasks.quotes-enabled","true",
@@ -725,6 +748,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 factory.registerSingleton("creation",new cn.jia.agent.api.AgentTaskCreationOperationController(creation));
                 factory.registerSingleton("recommendations",indexed?search.controller:single.controller());
                 factory.registerSingleton("quotes",quotes);
+                factory.registerSingleton("edits",edits);
             }
             factory.registerSingleton("picker",new cn.jia.agent.api.AgentExternalServicePolicyController(external,new ObjectMapper(),admission));
             factory.registerSingleton("events",new cn.jia.agent.api.AgentTaskEventStreamController(mock(AgentTaskEventAccessService.class),
@@ -820,12 +844,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var b=HttpRequest.newBuilder(URI.create(origin+(path.startsWith("@")?path.substring(1):taskPath()+"/team"+path)))
             .timeout(java.time.Duration.ofSeconds(35))
             .header("X-Request-Id",rid).header("Authorization","Bearer "+httpToken(actor,user));
-        boolean policyRequest=path.contains("/external-service-policy") || path.contains("/team-supply");
-        if (!policyRequest && !path.equals("@"+taskPath()) && !path.contains("/assignee-candidates")
+        boolean put=path.contains("/external-service-policy") || path.contains("/team-supply") || path.contains("/requirements/edit");
+        if (!put && !path.equals("@"+taskPath()) && !path.contains("/assignee-candidates")
                 && !path.startsWith(CREATE) && !path.endsWith("/recommend") && !path.endsWith("/quotes")) b.header("Team-Protocol","team-2");
         if(!key.isBlank())b.header("Idempotency-Key",key);
         if (path.equals("/operations/request")) b.header("Team-Operation","PREVIEW");
-        if(data!=null)b.header("Content-Type","application/json").method(policyRequest?"PUT":"POST",HttpRequest.BodyPublishers.ofString(new ObjectMapper().writeValueAsString(Map.of("protocolVersion",1,"requestId",rid,"data",data))));
+        if(data!=null)b.header("Content-Type","application/json").method(put?"PUT":"POST",HttpRequest.BodyPublishers.ofString(new ObjectMapper().writeValueAsString(Map.of("protocolVersion",1,"requestId",rid,"data",data))));
         try(var client=HttpClient.newHttpClient()) {
             var response=client.send(b.build(),HttpResponse.BodyHandlers.ofString());
             var tree=new ObjectMapper().readTree(response.body());
@@ -1665,6 +1689,75 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     @Test void manualCancellation()throws Exception{cancelOnly=true;exercise();}
     @Test void onlyStoryboard()throws Exception{revise=true;exercise();}
     @Test void onlyFinal()throws Exception{revise=true;wording=true;exercise();}
+    @Test void ordinaryOrderConfirmedScopeRepricesWithoutAssignment() throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
+        var tx=new org.springframework.transaction.support.TransactionTemplate(transactions);
+        pricing.install(tx,provider(SKILLED),SKILLED);
+        String path="@"+taskPath(),edit=path+"/requirements/edit",quote=path+"/quotes",key="confirm-scope";
+        var ids=List.of("agt_"+"a".repeat(32),SKILLED);
+        var initial=Map.<String,Object>of("expectedTaskVersion","0","agentIds",ids);
+        var old=request(quote,"before-confirm",initial,OWNER,PAYER,200);
+        request(edit,"",null,"other","user-other",404);
+        var current=request(edit+"?includeScopeOptions=true","",null,OWNER,PAYER,200);
+        assertEquals("0",current.get("taskVersion"));assertEquals("1",current.get("requirementRevision"));
+        var option=(Map<?,?>)((List<?>)current.get("scopeOptions")).getFirst();
+        assertEquals("notice.check",option.get("capabilityId"));
+        var attached=(List<?>)current.get("attachments");assertEquals(2,attached.size());
+        var refs=sources().stream().map(m->m.fileId()+"@1").sorted().toList();
+        var item=Map.of("itemId","w0","capabilityId",option.get("capabilityId"),"capabilityVersion",option.get("capabilityVersion"),
+                "parameters",Map.of(),"deliverables",Map.of(),"inputRefs",refs,"dependsOn",List.of());
+        var confirmation=Map.of("schemaVersion","CONFIRMED_SCOPE_V1","workItems",List.of(item),"acceptanceText","列出通知变更");
+        var command=new HashMap<String,Object>(Map.of("title",current.get("title"),"description","","expectedTaskVersion","0",
+                "expectedRequirementRevision","1","attachments",attached,"scopeConfirmation",confirmation));
+        request(edit,key,command,"other","user-other",404);
+        request(edit,"",command,OWNER,PAYER,400);
+        // Detach one material, then reference it in the same save. The failed confirmation must undo the detach.
+        command.put("attachments",List.of(attached.getFirst()));
+        request(edit,key,command,OWNER,PAYER,400);
+        assertEquals(attached,request(edit,"",null,OWNER,PAYER,200).get("attachments"));
+        request(edit,key,null,OWNER,PAYER,404);
+        command.put("attachments",attached);
+        var saved=request(edit,key,command,OWNER,PAYER,200);
+        assertEquals("1",saved.get("taskVersion"));assertEquals("2",saved.get("requirementRevision"));
+        assertEquals("",saved.get("description"));assertEquals(confirmation,saved.get("confirmedScope"));
+        assertEquals(saved,request(edit,key,null,OWNER,PAYER,200));
+        assertEquals(saved,request(edit,key,command,OWNER,PAYER,200));
+        request(edit,"stale-edit",command,OWNER,PAYER,409);
+        command.put("title","改标题");request(edit,key,command,OWNER,PAYER,409);
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_task_requirement_edit_operation",Integer.class));
+        request(path+"/recommend","",Map.of("expectedTaskVersion","0"),OWNER,PAYER,409);
+        request(quote,"stale-quote",initial,OWNER,PAYER,409);
+        assertEquals(old,request(quote,"before-confirm",initial,OWNER,PAYER,200));
+        var intent=Map.<String,Object>of("expectedTaskVersion","1","agentIds",ids);
+        var fixed=request(quote,"before-baseline",intent,OWNER,PAYER,200);
+        var fixedRow=(Map<?,?>)((List<?>)fixed.get("quotes")).getLast();
+        assertEquals("FIXED_FALLBACK",((Map<?,?>)fixedRow.get("estimateSummary")).get("method"));
+        pricing.publishBaseline(tx);
+        var result=request(quote,"after-baseline",intent,OWNER,PAYER,200);
+        var rows=(List<?>)result.get("quotes");assertEquals(2,rows.size());
+        var unavailable=(Map<?,?>)rows.getFirst();var priced=(Map<?,?>)rows.getLast();
+        assertEquals("UNAVAILABLE",unavailable.get("state"));assertEquals("CAPABILITY_MISMATCH",unavailable.get("unavailableReason"));
+        assertNull(unavailable.get("quoteId"));assertNull(unavailable.get("amount"));
+        assertEquals(SKILLED,priced.get("agentId"));assertEquals("7",((Map<?,?>)priced.get("amount")).get("amountMinor"));
+        var summary=(Map<?,?>)priced.get("estimateSummary");assertEquals("GROUP_MEAN",summary.get("method"));
+        assertEquals(3,summary.get("sampleCount"));assertEquals("PUBLISHED",summary.get("qualityStatus"));
+        assertEquals(1,db.queryForObject("""
+                SELECT COUNT(*) FROM economy_task_quote WHERE quote_id=? AND tenant_id=? AND client_id=?
+                AND owner_jiacn=? AND task_id=? AND payer_user_id=? AND amount_wen=7
+                """,Integer.class,priced.get("quoteId"),TENANT,CLIENT,OWNER,scope.taskId(),PAYER));
+        assertEquals(fixed,request(quote,"before-baseline",intent,OWNER,PAYER,200));
+        command.remove("scopeConfirmation");command.put("expectedTaskVersion","1");command.put("expectedRequirementRevision","2");
+        var changed=request(edit,"revise-scope",command,OWNER,PAYER,200);
+        assertEquals("2",changed.get("taskVersion"));assertNull(changed.get("confirmedScope"));
+        request(edit,key,null,OWNER,PAYER,409);
+        request(quote,"old-intent",intent,OWNER,PAYER,409);
+        assertEquals(result,request(quote,"after-baseline",intent,OWNER,PAYER,200));
+        var revised=request(quote,"revised",Map.of("expectedTaskVersion","2","agentIds",ids),OWNER,PAYER,200);
+        var reset=(Map<?,?>)((List<?>)revised.get("quotes")).getLast();
+        assertEquals("FIXED_FALLBACK",((Map<?,?>)reset.get("estimateSummary")).get("method"));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge",Integer.class));
+        assertUnsigned();
+    }
     @Test void ordinaryOrderOwnedTeam() throws Exception { fresh=true; exercise(OWNER,OWNER); }
     @Test void ordinaryOrderOwnedLead() throws Exception { fresh=true; exercise(OWNER,"owner-a"); }
     @Test void ordinaryOrderOwnedWorker() throws Exception { fresh=true; exercise("owner-b",OWNER); }

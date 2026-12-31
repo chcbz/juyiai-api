@@ -46,6 +46,7 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
     private static final Pattern ORDINARY_DETAIL = Pattern.compile("/agent/tasks/" + ORDINARY_ID.pattern());
     private static final Pattern ORDINARY_RECOMMEND = Pattern.compile(ORDINARY_DETAIL.pattern() + "/recommend");
     private static final Pattern ORDINARY_QUOTES = Pattern.compile(ORDINARY_DETAIL.pattern() + "/quotes");
+    private static final Pattern ORDINARY_EDIT = Pattern.compile(ORDINARY_DETAIL.pattern() + "/requirements/edit");
     private static final Pattern ORDINARY_FILES = Pattern.compile(ORDINARY_DETAIL.pattern() + "/file-links");
     private static final Pattern DRAFT = Pattern.compile("/agent/hall/drafts/hdr_[0-9a-f]{32}(/submit|/discard)?");
     private static final String OPAQUE_AGENT = "agt_[0-9a-f]{32}";
@@ -220,6 +221,11 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
         if (get && ORDINARY_FILES.matcher(path).matches()) {
             String query = http.getQueryString();
             return query == null || query.matches("cursor=[A-Za-z0-9_-]+");
+        }
+        if (ordinaryQuotes && ORDINARY_EDIT.matcher(path).matches()) {
+            if (http.getQueryString() == null) return get || "PUT".equals(http.getMethod());
+            return get && http.getHeader("Idempotency-Key") == null
+                    && "includeScopeOptions=true".equals(http.getQueryString());
         }
         // The draft controller accepts only the optional opaque cursor for list reads.
         if (get && "/agent/hall/drafts".equals(path)) return true;

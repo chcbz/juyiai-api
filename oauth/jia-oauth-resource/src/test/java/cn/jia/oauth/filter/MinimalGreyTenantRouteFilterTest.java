@@ -141,6 +141,34 @@ class MinimalGreyTenantRouteFilterTest {
         }
     }
 
+    @Test void scopeEditSharesQuoteAdmissionButDoesNotExpandTeamOrLinkRoutes() throws Exception {
+        var ctx=EsContextHolder.getContext();ctx.setTenantId("71901");ctx.setClientId("local");ctx.setJiacn("buyer");
+        var jwt=Jwt.withTokenValue("test").header("alg","none").subject("user")
+                .claim("tenant_id","71901").claim("client_id","local").claim("jiacn","buyer").build();
+        SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(jwt,java.util.List.of()));
+        String path="/agent/tasks/82/requirements/edit", options="includeScopeOptions=true";
+        for(boolean ordinary:new boolean[]{false,true})for(boolean quotes:new boolean[]{false,true}) {
+            var filter=new MinimalGreyTenantRouteFilter(true,"71901","local",java.util.Set.of("82"),java.util.Set.of(),false,ordinary,quotes);
+            for(String method:java.util.List.of("GET","PUT")) {
+                assertEquals(ordinary && quotes,through(filter,method,path,null));
+                assertFalse(through(filter,method,path,"team-2"));
+                assertFalse(through(filter,method,path.replace("82","082"),null));
+                assertFalse(through(filter,method,path.replace("82","0"),null));
+                for(String query:java.util.List.of(options,options+"&"+options,options+"&owner=other","includeScopeOptions=false")) {
+                    var req=new MockHttpServletRequest(method,path);req.setQueryString(query);
+                    var called=new AtomicBoolean();
+                    filter.doFilter(req,new MockHttpServletResponse(),(r,s)->called.set(true));
+                    assertEquals(ordinary && quotes && "GET".equals(method) && options.equals(query),called.get());
+                    req.addHeader("Idempotency-Key","receipt");
+                    filter.doFilter(req,new MockHttpServletResponse(),(r,s)->fail());
+                }
+                ctx.setJiacn("other");assertFalse(through(filter,method,path,null));ctx.setJiacn("buyer");
+            }
+            assertFalse(through(filter,"POST",path,null));
+            assertFalse(through(filter,"PUT","/agent/tasks/82/file-links",null));
+        }
+    }
+
     @Test void teamCanaryIsOptInAndRequiresExactScopeProtocolAndLane() throws Exception {
         var context=EsContextHolder.getContext(); context.setTenantId("1");context.setClientId("grey-client");
         var jwt=Jwt.withTokenValue("test").header("alg","none").subject("user")
