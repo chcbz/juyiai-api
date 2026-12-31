@@ -1,6 +1,8 @@
 package cn.jia.agent.security;
 
+import cn.jia.agent.requirement.ConfirmedScope;
 import cn.jia.agent.service.NativePricingProfiles;
+import cn.jia.agent.service.TaskAssigneeAuthorityService.Target;
 import cn.jia.agent.service.SkillCapabilityLookup;
 import cn.jia.agent.skill.SkillManagementService;
 import cn.jia.agent.skill.quote.CostProfileReport;
@@ -113,13 +115,33 @@ public class RegisteredPricingProfiles implements NativePricingProfiles {
         }
         return Map.copyOf(result);
     }
+    /** The assignment target is already locked. A single item needs an enabled installation,
+     * not a pricing report. Multiple items require one live declaration of the whole graph. */
+    public boolean coversAtAssignment(Target target,ConfirmedScope scope) {
+        var subject=new Subject(target.agentId(),target.ownerJiacn(),target.bindingId());
+        var items=scope.workItems();
+        var row=readSubjectRows(target.tenantId(),target.clientId(),List.of(subject),true,items.size()>1).get(target.agentId());
+        if(row==null)return false;
+        var executor=new SkillCapabilityLookup.Scope(target.tenantId(),target.clientId(),row.provider(),row.agent());
+        var capabilities=skills.lockAssignmentCapabilities(executor,row.installation(),row.host());
+        if(items.size()==1) {
+            var item=items.getFirst();
+            return capabilities.stream().anyMatch(c->c.capabilityId().equals(item.capabilityId()) && c.capabilityVersion().equals(item.capabilityVersion()));
+        }
+        return checkedReport(row).profiles().stream().anyMatch(profile->profile.matches(items)
+                && profile.scopePattern().stream().allMatch(slot->capabilities.stream().anyMatch(c->c.matches(slot))));
+    }
+    private static CostProfileReport checkedReport(Observed row) {
+        CostProfileReport report;
+        try{report=CostProfileReportJson.read(row.canonical());}
+        catch(IllegalArgumentException corrupt){throw new IllegalStateException("Invalid stored pricing configuration",corrupt);}
+        if(row.seq()!=report.sequence() || !row.sha().equals(report.sha256()))throw new IllegalStateException("Invalid stored pricing configuration");
+        return report;
+    }
     private Map<String,Observed> readSubjects(String tenant,String client,List<Subject> authorized,boolean lock){
         var result=new HashMap<String,Observed>();
         for(var row:readSubjectRows(tenant,client,authorized,lock,true).values()) {
-            CostProfileReport report;
-            try{report=CostProfileReportJson.read(row.canonical());}
-            catch(IllegalArgumentException corrupt){throw new IllegalStateException("Invalid stored pricing configuration",corrupt);}
-            if(row.seq()!=report.sequence() || !row.sha().equals(report.sha256()))throw new IllegalStateException("Invalid stored pricing configuration");
+            var report=checkedReport(row);
             if(!installed(tenant,client,row.provider(),row.agent(),row.installation(),row.host(),report,lock))continue;
             result.put(row.agent(),row);
         }

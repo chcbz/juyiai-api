@@ -68,6 +68,8 @@ public final class AgentTaskExecutionGrantServiceImpl implements AgentTaskExecut
     private final ObjectMapper json;
     private final cn.jia.economy.task.TaskBillingService billing;
     private final cn.jia.agent.service.recommendation.ScopedBenchmarkEnrollment benchmarks;
+    @Autowired
+    private cn.jia.agent.security.RegisteredPricingProfiles pricingProfiles;
     private final cn.jia.agent.service.AgentHostingWorkAdmission hostingWorkAdmission;
     private ControlledImageGrantAuthority controlledAuthority;
     private cn.jia.agent.service.TaskAssigneeAuthorityService assigneeAuthority;
@@ -337,12 +339,20 @@ public final class AgentTaskExecutionGrantServiceImpl implements AgentTaskExecut
                                     if(path==AdmissionPath.SPONSORED){
                                         benchmarks.sponsor(taskBilling,target.get(),requirement,catalogue,actionId,requestHash);
                                     }else{
-                                    var enrollment=benchmarks.prepare(taskBilling,target.get(),requirement,catalogue);
-                                    var binding=new cn.jia.economy.task.TaskBillingService.Binding(requirement.revision(),
-                                            requirement.sha256(),catalogue.digest(),canonicalAgent,valid.recommendationId());
-                                    if(enrollment==null)billing.reserve(taskBilling,valid.quoteId(),binding,payerUserId);
-                                    else billing.reserve(taskBilling,valid.quoteId(),binding,payerUserId,enrollment);
+                                        var enrollment=benchmarks.prepare(taskBilling,target.get(),requirement,catalogue);
+                                        var binding=new cn.jia.economy.task.TaskBillingService.Binding(requirement.revision(),
+                                                requirement.sha256(),catalogue.digest(),canonicalAgent,valid.recommendationId());
+                                        if(enrollment==null) {
+                                            // Benchmark admission already checks its exact measured plan. Ordinary
+                                            // signed prices still require current coverage, without repricing.
+                                            if(requirement.confirmedScope()!=null && !pricingProfiles.coversAtAssignment(target.get(),requirement.confirmedScope()))
+                                                throw new AgentTaskExecutionGrantException(Reason.TASK_QUOTE_UNAVAILABLE,
+                                                        "The assigned agent no longer covers the confirmed scope");
+                                            billing.reserve(taskBilling,valid.quoteId(),binding,payerUserId);
+                                        } else billing.reserve(taskBilling,valid.quoteId(),binding,payerUserId,enrollment);
                                     }
+                                } catch (cn.jia.agent.security.PreparedRuntimeEpochFence.Busy busy) {
+                                    throw conflict("Runtime registration changed during assignment");
                                 } catch (cn.jia.economy.task.TaskBenchmarkAdmission.NotAdmitted failure) {
                                     throw invalidState("Approved benchmark no longer matches this assignment");
                                 } catch (cn.jia.economy.task.TaskBillingException failure) {

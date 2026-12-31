@@ -40,6 +40,7 @@ final class OrdinaryScopePricing {
     private final CostRouteReference reference=new CostRouteReference("MODEL_RESPONSE","INFERENCE","provider","model","TOKENS_V1");
     private final CostPricingRoute.TokenRoute route=new CostPricingRoute.TokenRoute("channel","model","tier","TOKENS_V1");
     private CostProfile profile;
+    private SessionFence fence;
 
     static void schema(DataSource source) {
         new ResourceDatabasePopulator(new ClassPathResource("db/economy-group-budget-v1.sql"),
@@ -63,7 +64,7 @@ final class OrdinaryScopePricing {
         InstalledPurposeHttpFixture.publish(db,tenant,client,"通知核对","对照两份通知");
         assertEquals(1,declarations.insertSpec(tenant,client,spec.capabilityId(),"1",spec.specSha(),CapabilityQuoteSpecJson.write(spec)));
         assertEquals(1,declarations.insertBinding(tenant,client,"rec-version",spec.capabilityId(),"1",spec.specSha()));
-        var fence=db.queryForObject("""
+        fence=db.queryForObject("""
                 SELECT runtime_installation_id,runtime_host_id,runtime_instance_id,runtime_session_generation
                 FROM agent_runtime WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND agent_id=?
                 """,(r,i)->new SessionFence(r.getString(1),r.getString(2),r.getString(3),r.getLong(4)),tenant,client,provider,agent);
@@ -74,6 +75,37 @@ final class OrdinaryScopePricing {
         tx.executeWithoutResult(status->{
             profiles.observe(tenant,client,provider,agent,fence,new CostProfileReport(1,List.of(measurement)).wire());
             routes.publish(scope,reference,0,route);
+        });
+    }
+    private static ConfirmedScope twoItems(List<String> dependencies) {
+        var items=List.of(new ConfirmedScope.WorkItem("first","notice.check","1",Map.of(),Map.of(),List.of(),List.of()),
+                new ConfirmedScope.WorkItem("next","notice.check","1",Map.of(),Map.of(),List.of(),dependencies));
+        var payload=new ConfirmedScope.Payload(ConfirmedScope.VERSION,items,"both");
+        return new ConfirmedScope(2,payload.requirementDigest("test","",H),payload.digest(H),H,ConfirmedScope.VERSION,1,items,"both");
+    }
+    // Independent coverage probes on the same installed skill, not edits to the buyer's single-item order.
+    void verifyCompositeThenWithdrawPricing(TransactionTemplate tx,String provider,String agent,long binding) {
+        String tenant=scope.tenantId(),client=scope.clientId();
+        var target=new cn.jia.agent.service.TaskAssigneeAuthorityService.Target(tenant,client,provider,agent,binding,1L);
+        var pair=twoItems(List.of("first"));
+        tx.executeWithoutResult(status->assertFalse(profiles.coversAtAssignment(target,pair)));
+        var slots=List.of(new MeasuredCostProfile.Slot(0,spec.capabilityId(),"1",spec.specSha(),List.of(),"rec-skill","1.0.0",H,"si_"+agent),
+                new MeasuredCostProfile.Slot(1,spec.capabilityId(),"1",spec.specSha(),List.of(0),"rec-skill","1.0.0",H,"si_"+agent));
+        var combined=new MeasuredCostProfile("pair",1,0,slots,"native-1","ctx",H,H,"capture-1",List.of(reference));
+        tx.executeWithoutResult(status->profiles.observe(tenant,client,provider,agent,fence,new CostProfileReport(2,List.of(combined)).wire()));
+        tx.executeWithoutResult(status->{
+            assertTrue(profiles.coversAtAssignment(target,pair));
+            assertFalse(profiles.coversAtAssignment(target,twoItems(List.of())));
+            assertFalse(profiles.coversAtAssignment(new cn.jia.agent.service.TaskAssigneeAuthorityService.Target(
+                    tenant,client,provider,agent,binding+1,1L),pair));
+        });
+        tx.executeWithoutResult(status->{
+            profiles.observe(tenant,client,provider,agent,fence,null);
+            assertEquals(1,declarations.withdraw(tenant,client,spec.capabilityId(),"1",spec.specSha()));
+        });
+        tx.executeWithoutResult(status->{
+            assertFalse(profiles.coversAtAssignment(target,pair));
+            assertTrue(specs.lockBindingsForVersions(tenant,client,List.of("rec-version")).get("rec-version").isEmpty());
         });
     }
     void publishBaseline(TransactionTemplate tx) {

@@ -25,14 +25,18 @@ public final class PublishedCapabilityQuoteSpecs {
     /** One bounded read per 128 distinct approved versions, including explicit empty results.
      * Registration/quote callers still own identity fencing and commit-time status revalidation. */
     public Map<String,List<Map<String,String>>> bindingsForVersions(String tenant,String client,Collection<String> requested) {
-        return bindingsForVersions(tenant,client,requested,false);
+        return bindingsForVersions(tenant,client,requested,BindingRead.OBSERVE);
     }
     /** Quote finish retains adopted version/specification rows in the caller's original transaction. */
     public Map<String,List<Map<String,String>>> lockBindingsForVersions(String tenant,String client,Collection<String> requested) {
-        require(TransactionSynchronizationManager.isActualTransactionActive(),503,"CAPABILITY_QUOTE_SPEC_TRANSACTION_REQUIRED");
-        return bindingsForVersions(tenant,client,requested,true);
+        return bindingsForVersions(tenant,client,requested,BindingRead.ISSUE);
     }
-    private Map<String,List<Map<String,String>>> bindingsForVersions(String tenant,String client,Collection<String> requested,boolean locking) {
+    // Withdrawing cost semantics stops new prices, not the use of immutable package
+    // declarations to check coverage of an already issued price. Approval is still required.
+    enum BindingRead { OBSERVE, ISSUE, CONFIRM }
+    Map<String,List<Map<String,String>>> bindingsForVersions(String tenant,String client,Collection<String> requested,BindingRead mode) {
+        boolean locking=mode!=BindingRead.OBSERVE;
+        if(locking)require(TransactionSynchronizationManager.isActualTransactionActive(),503,"CAPABILITY_QUOTE_SPEC_TRANSACTION_REQUIRED");
         require(tenant!=null&&!tenant.isBlank()&&client!=null&&!client.isBlank(),400,"BAD_REQUEST");
         var versions=requested.stream().distinct().sorted(CanonicalValueEncoding::compareUtf8).toList();
         var result=new HashMap<String,List<Map<String,String>>>();
@@ -53,7 +57,7 @@ public final class PublishedCapabilityQuoteSpecs {
                             &&Set.of("ACTIVE","WITHDRAWN").contains(row.status()),503,"CAPABILITY_QUOTE_SPEC_CORRUPT");
                     decoded.put(stored,spec);
                 }
-                if("ACTIVE".equals(row.status()))result.get(row.productVersionId()).add(Map.of(
+                if(mode==BindingRead.CONFIRM || "ACTIVE".equals(row.status()))result.get(row.productVersionId()).add(Map.of(
                         "capabilityId",row.capabilityId(),"capabilityVersion",row.version(),"specSha",row.specSha()));
             }
         }

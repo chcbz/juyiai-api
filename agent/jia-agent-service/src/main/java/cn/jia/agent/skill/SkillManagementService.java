@@ -1,5 +1,6 @@
 package cn.jia.agent.skill;
 
+import cn.jia.agent.skill.PublishedCapabilityQuoteSpecs.BindingRead;
 import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import cn.jia.economy.common.SkillOperationFees;
 import cn.jia.agent.dao.*;
@@ -1333,7 +1334,7 @@ public final class SkillManagementService {
      * execution plan; only the existing executor's full-scope declaration can prove a combination. */
     public record QuoteCapability(String capabilityId,String capabilityVersion,String specSha,
             String skillKey,String skillVersion,String packageSha,String installId) {
-        private boolean matches(Slot slot) {
+        public boolean matches(Slot slot) {
             return capabilityId.equals(slot.capabilityId()) && capabilityVersion.equals(slot.capabilityVersion())
                     && specSha.equals(slot.specSha()) && skillKey.equals(slot.skillKey())
                     && skillVersion.equals(slot.skillVersion()) && packageSha.equals(slot.packageSha())
@@ -1344,17 +1345,22 @@ public final class SkillManagementService {
     /** Independent of Runtime cost-report presence, model routes and prices. Caller still owns the
      * candidate/relationship/Runtime identity fence; this does not grant permission to execute. */
     public Set<QuoteCapability> quoteCapabilities(SkillCapabilityLookup.Scope scope,String runtimeInstallationId,String runtimeHostId) {
-        return quoteCapabilities(scope,runtimeInstallationId,runtimeHostId,null,false);
+        return quoteCapabilities(scope,runtimeInstallationId,runtimeHostId,null,BindingRead.OBSERVE);
     }
     public Set<QuoteCapability> lockQuoteCapabilities(SkillCapabilityLookup.Scope scope,String runtimeInstallationId,String runtimeHostId) {
         require(TransactionSynchronizationManager.isActualTransactionActive(),503,"SKILL_STATE_UNAVAILABLE");
-        return quoteCapabilities(scope,runtimeInstallationId,runtimeHostId,null,true);
+        return quoteCapabilities(scope,runtimeInstallationId,runtimeHostId,null,BindingRead.ISSUE);
+    }
+    /** Only for checking the current executor of an existing quote, never for new offers. */
+    public Set<QuoteCapability> lockAssignmentCapabilities(SkillCapabilityLookup.Scope scope,String runtimeInstallationId,String runtimeHostId) {
+        require(TransactionSynchronizationManager.isActualTransactionActive(),503,"SKILL_STATE_UNAVAILABLE");
+        return quoteCapabilities(scope,runtimeInstallationId,runtimeHostId,null,BindingRead.CONFIRM);
     }
     private Set<Slot> costProfileBindings(SkillCapabilityLookup.Scope scope,String runtimeInstallationId,
             String runtimeHostId,Collection<Slot> requested,boolean locking) {
         var slots=Set.copyOf(requested);if(slots.isEmpty())return Set.of();
         var installations=new HashSet<String>();for(var slot:slots)installations.add(slot.installId());
-        var capabilities=quoteCapabilities(scope,runtimeInstallationId,runtimeHostId,installations,locking);
+        var capabilities=quoteCapabilities(scope,runtimeInstallationId,runtimeHostId,installations,locking?BindingRead.ISSUE:BindingRead.OBSERVE);
         var byInstallation=new HashMap<String,List<QuoteCapability>>();
         for(var capability:capabilities)byInstallation.computeIfAbsent(capability.installId(),id->new ArrayList<>()).add(capability);
         var accepted=new HashSet<Slot>();
@@ -1364,7 +1370,8 @@ public final class SkillManagementService {
     /** The same authority projection serves both ordinary capability checks and cost-report validation.
      * Restricting installations is an optimization, never an alternate authorization path. */
     private Set<QuoteCapability> quoteCapabilities(SkillCapabilityLookup.Scope scope,String runtimeInstallationId,
-            String runtimeHostId,Set<String> requestedInstallations,boolean locking) {
+            String runtimeHostId,Set<String> requestedInstallations,BindingRead mode) {
+        boolean locking=mode!=BindingRead.OBSERVE;
         var relationship=relationship(scope);
         var authorizations=db.authorizationsForAgent(scope.tenantId(),scope.clientId(),scope.agentId()).stream()
                 .filter(auth->requestedInstallations==null || requestedInstallations.contains(auth.getInstallationId()))
@@ -1391,11 +1398,10 @@ public final class SkillManagementService {
             eligible.add(new Eligible(auth.getInstallationId(),installed,(List<?>)delivered));
         }
         var versions=eligible.stream().map(e->text(e.installed().target(),"productVersionId")).toList();
-        var active=locking?quoteSpecifications.lockBindingsForVersions(scope.tenantId(),scope.clientId(),versions)
-                :quoteSpecifications.bindingsForVersions(scope.tenantId(),scope.clientId(),versions);
+        var bindings=quoteSpecifications.bindingsForVersions(scope.tenantId(),scope.clientId(),versions,mode);
         var accepted=new HashSet<QuoteCapability>();
         for(var row:eligible){var target=row.installed().target();
-            for(var binding:active.get(text(target,"productVersionId"))) {
+            for(var binding:bindings.get(text(target,"productVersionId"))) {
                 // New declarations must not be retroactively attached to an old installed package.
                 if(!row.delivered().contains(binding))continue;
                 accepted.add(new QuoteCapability(binding.get("capabilityId"),binding.get("capabilityVersion"),binding.get("specSha"),

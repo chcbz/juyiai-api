@@ -590,6 +590,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     sql.getMapper(SkillCatalogMapper.class),sql.getMapper(SkillInstallationMapper.class),trade,specs);
             skills.setRelationshipAuthorizations(new SkillRelationshipAuthorizations(management,true));
             pricing=new OrdinaryScopePricing(db,sql,TENANT,CLIENT,specs,skills);
+            ReflectionTestUtils.setField(catalogue,"pricingProfiles",pricing.profiles);
             var inputs=new RecommendationMaterials(taskLinks,filesService);
             if(indexed) {
                 pricing.install(new org.springframework.transaction.support.TransactionTemplate(manager),provider(SKILLED),SKILLED);
@@ -1825,6 +1826,29 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(fixed,request(quote,"before-baseline",intent,OWNER,PAYER,200));
         return new ConfirmedPrice(command,saved,result);
     }
+    private void disablePricedSkill() {
+        assertEquals(1,db.update("""
+                UPDATE agent_skill_managed_state SET desired_enabled=FALSE,skill_revision=skill_revision+1
+                WHERE tenant_id=? AND client_id=? AND agent_id=? AND active_installation_id=? AND desired_enabled=TRUE
+                """,TENANT,CLIENT,SKILLED,"si_"+SKILLED));
+    }
+    @Test void ordinaryOrderSignedPriceSurvivesCostWithdrawalAndCommittedGrantReplaysAfterDisable() throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
+        var row=confirmAndPrice().single();
+        var payment=new AgentTaskExecutionGrantService.Payment(PAYER,(String)row.get("quoteId"),(String)row.get("recommendationId"));
+        pricing.verifyCompositeThenWithdrawPricing(new org.springframework.transaction.support.TransactionTemplate(transactions),
+                provider(SKILLED),SKILLED,binding(SKILLED));
+        assertUnsigned();
+        java.util.function.Supplier<String> sign=()->assignments.assignForDeliberation(scope.owner(),scope.taskId(),
+                "signed-original-01",SKILLED,1,2,payment).getGrantId();
+        var grant=sign.get(); assertNotNull(grant); assertEquals(1993,balance("test-wallet"));
+        disablePricedSkill();
+        assertEquals(grant,sign.get()); assertEquals(1993,balance("test-wallet"));
+        for(String table:List.of("economy_task_charge","economy_transaction","economy_escrow","agent_task_execution_grant","agent_task_bounty_bootstrap_outbox"))
+            assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge WHERE quote_id=? AND amount_wen=7 AND state='HELD'",
+                Integer.class,payment.quoteId()));
+    }
     private void confirmedScopeRepricing() throws Exception {
         fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
         var price=confirmAndPrice();
@@ -1833,10 +1857,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var intent=Map.<String,Object>of("expectedTaskVersion","1","agentIds",ids);
         String edit="@"+taskPath()+"/requirements/edit",quote="@"+taskPath()+"/quotes";
         // Keep both the old search document and the reported profile. Neither can substitute for live authorization.
-        assertEquals(1,db.update("""
-                UPDATE agent_skill_managed_state SET desired_enabled=FALSE,skill_revision=skill_revision+1
-                WHERE tenant_id=? AND client_id=? AND agent_id=? AND active_installation_id=? AND desired_enabled=TRUE
-                """,TENANT,CLIENT,SKILLED,"si_"+SKILLED));
+        disablePricedSkill();
         if(indexed) {
             assertEquals(1L,search.documentCount());
             assertOrdinaryRecommendation(ids.stream().map(id->Map.of("agentId",id)).toList(),"1");
