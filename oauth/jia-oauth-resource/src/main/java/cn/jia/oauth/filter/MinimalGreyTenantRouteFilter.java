@@ -41,9 +41,11 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
     private final Set<String> policyAgents;
     private final boolean teamSupply;
     private final boolean ordinaryTasks;
+    private final boolean ordinaryQuotes;
     private static final Pattern ORDINARY_ID = Pattern.compile("[1-9][0-9]{0,18}");
     private static final Pattern ORDINARY_DETAIL = Pattern.compile("/agent/tasks/" + ORDINARY_ID.pattern());
     private static final Pattern ORDINARY_RECOMMEND = Pattern.compile(ORDINARY_DETAIL.pattern() + "/recommend");
+    private static final Pattern ORDINARY_QUOTES = Pattern.compile(ORDINARY_DETAIL.pattern() + "/quotes");
     private static final Pattern ORDINARY_FILES = Pattern.compile(ORDINARY_DETAIL.pattern() + "/file-links");
     private static final Pattern DRAFT = Pattern.compile("/agent/hall/drafts/hdr_[0-9a-f]{32}(/submit|/discard)?");
     private static final String OPAQUE_AGENT = "agt_[0-9a-f]{32}";
@@ -76,7 +78,14 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
     public MinimalGreyTenantRouteFilter(boolean enabled, String fixedTenantId, String greyClient,
                                         Set<String> teamCanaries, Set<String> policyAgents,
                                         boolean teamSupply, boolean ordinaryTasks) {
+        this(enabled, fixedTenantId, greyClient, teamCanaries, policyAgents, teamSupply, ordinaryTasks, false);
+    }
+
+    public MinimalGreyTenantRouteFilter(boolean enabled, String fixedTenantId, String greyClient,
+                                        Set<String> teamCanaries, Set<String> policyAgents,
+                                        boolean teamSupply, boolean ordinaryTasks, boolean ordinaryQuotes) {
         this.ordinaryTasks = ordinaryTasks;
+        this.ordinaryQuotes = ordinaryQuotes;
         this.teamSupply=teamSupply;
         this.policyAgents=Set.copyOf(policyAgents);
         if (this.policyAgents.stream().anyMatch(id -> !id.matches(OPAQUE_AGENT))) throw new IllegalArgumentException("Invalid policy canary");
@@ -206,7 +215,7 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
                 && p.getValue().length == 1 && !p.getValue()[0].isBlank());
     }
 
-    private static boolean ordinaryRoute(HttpServletRequest http, String path) {
+    private boolean ordinaryRoute(HttpServletRequest http, String path) {
         boolean get = "GET".equals(http.getMethod()), post = "POST".equals(http.getMethod());
         if (get && ORDINARY_FILES.matcher(path).matches()) {
             String query = http.getQueryString();
@@ -216,6 +225,7 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
         if (get && "/agent/hall/drafts".equals(path)) return true;
         if (http.getQueryString() != null) return false;
         if (post && ORDINARY_RECOMMEND.matcher(path).matches()) return true;
+        if (post && ordinaryQuotes && ORDINARY_QUOTES.matcher(path).matches()) return true;
         if (post && Set.of("/agent/tasks/creation-operations/v2", "/agent/tasks/search",
                 "/agent/tasks/status-counts", "/agent/hall/drafts").contains(path)) return true;
         if (get && ("/agent/tasks/creation-operations/v2/request".equals(path)

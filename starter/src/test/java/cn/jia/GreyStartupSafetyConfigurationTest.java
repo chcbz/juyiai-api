@@ -40,6 +40,22 @@ class GreyStartupSafetyConfigurationTest {
         }
     }
 
+    @Test void ordinaryQuotesRequireExactPreviewScopeWithoutIssuance() throws IOException {
+        var values=new HashMap<String,Object>();
+        values.put("cyf.grey.ordinary-tasks.enabled","true");
+        start(values,"grey");
+        values.put("cyf.grey.ordinary-tasks.quotes-enabled","true");
+        assertThrows(IllegalStateException.class,()->start(values,"grey"));
+        values.put("economy.preview.enabled","true");
+        values.put("economy.preview.allowed-scopes[0].tenant-id","grey-test");
+        values.put("economy.preview.allowed-scopes[0].client-id","other");
+        assertThrows(IllegalStateException.class,()->start(values,"grey"));
+        values.put("economy.preview.allowed-scopes[0].client-id","test-client");
+        start(values,"grey");
+        values.put("economy.preview.test-issuance-enabled","true");
+        assertThrows(IllegalStateException.class,()->start(values,"grey"));
+    }
+
     @Test void rejectsExternalEmbeddingOrSharedSearchBeforeStartingWorkers() {
         for (var override : Map.of("spring.ai.model.embedding", "openai",
                 "spring.elasticsearch.uris", "http://127.0.0.1:9200",

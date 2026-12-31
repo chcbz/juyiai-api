@@ -1,6 +1,8 @@
 package cn.jia;
 
 import cn.jia.core.security.TenantClaimPolicy;
+import cn.jia.economy.config.EconomyPreviewGate;
+import cn.jia.economy.config.EconomyPreviewProperties;
 import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
@@ -26,6 +28,12 @@ class GreyStartupSafetyConfiguration {
                 throw new IllegalStateException("Grey requires one non-production tenant, client and profile");
             }
             Binder settings = Binder.get(env);
+            if ("true".equals(env.getProperty("cyf.grey.ordinary-tasks.quotes-enabled"))) {
+                var preview = new EconomyPreviewGate(settings.bind("economy.preview", EconomyPreviewProperties.class).get());
+                if (!preview.allows(tenant, client) || preview.testIssuanceEnabled()) {
+                    throw new IllegalStateException("Grey quotes require the admitted preview scope without currency issuance");
+                }
+            }
             if (!"none".equals(env.getProperty("spring.ai.model.embedding"))
                     || !List.of("http://127.0.0.1:19200").equals(settings.bind("spring.elasticsearch.uris",
                             Bindable.listOf(String.class)).orElse(List.of()))) {

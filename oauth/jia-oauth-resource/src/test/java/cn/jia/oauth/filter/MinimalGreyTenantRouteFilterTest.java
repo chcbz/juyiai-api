@@ -122,6 +122,25 @@ class MinimalGreyTenantRouteFilterTest {
         assertFalse(through(filter, "POST", fresh + "/recommend", null));
     }
 
+    @Test void quoteIssuanceRequiresBothSwitchesAndNeverOpensAssignmentOrPayment() throws Exception {
+        var ctx=EsContextHolder.getContext();ctx.setTenantId("71901");ctx.setClientId("local");ctx.setJiacn("buyer");
+        var jwt=Jwt.withTokenValue("test").header("alg","none").subject("user")
+                .claim("tenant_id","71901").claim("client_id","local").claim("jiacn","buyer").build();
+        SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(jwt,java.util.List.of()));
+        String path="/agent/tasks/82/quotes";
+        for(boolean ordinary:new boolean[]{false,true})for(boolean quotes:new boolean[]{false,true}) {
+            var filter=new MinimalGreyTenantRouteFilter(true,"71901","local",java.util.Set.of(),java.util.Set.of(),false,ordinary,quotes);
+            assertEquals(ordinary && quotes,through(filter,"POST",path,null));
+            assertFalse(through(filter,"GET",path,null));
+            assertFalse(through(filter,"POST",path,"team-2"));
+            for(String route:java.util.List.of("/agent/tasks/082/quotes","/agent/tasks/82/assign","/agent/tasks/82/quotes/confirm","/economy/pay"))
+                assertFalse(through(filter,"POST",route,null));
+            var post=new MockHttpServletRequest("POST",path);post.setQueryString("owner=other");
+            filter.doFilter(post,new MockHttpServletResponse(),(r,s)->fail());
+            ctx.setJiacn("other");assertFalse(through(filter,"POST",path,null));ctx.setJiacn("buyer");
+        }
+    }
+
     @Test void teamCanaryIsOptInAndRequiresExactScopeProtocolAndLane() throws Exception {
         var context=EsContextHolder.getContext(); context.setTenantId("1");context.setClientId("grey-client");
         var jwt=Jwt.withTokenValue("test").header("alg","none").subject("user")
