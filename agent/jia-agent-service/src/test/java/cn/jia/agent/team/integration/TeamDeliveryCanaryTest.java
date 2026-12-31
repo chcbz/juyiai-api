@@ -450,6 +450,13 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         chat=services.getBean(TeamChatService.class);
 
         new EconomySchemaInitializer(db).afterPropertiesSet();
+        if (fresh) {
+            // Quote issuance writes base rows; actual single admission reads the resolved view.
+            new ResourceDatabasePopulator(
+                    new org.springframework.core.io.ClassPathResource("db/economy-task-quote-preparation-v1.sql"),
+                    new org.springframework.core.io.ClassPathResource("db/economy-task-quote-features-v2.sql"),
+                    new org.springframework.core.io.ClassPathResource("db/economy-usage-capture.sql")).execute(source);
+        }
         new ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource("db/economy-team-v2.sql")).execute(source);
         var gate=new EconomyPreviewGate(org.springframework.boot.context.properties.bind.Binder.get(env)
                 .bind("economy.preview",EconomyPreviewProperties.class).get());
