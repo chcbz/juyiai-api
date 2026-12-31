@@ -895,6 +895,13 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertFalse(body.contains(lead) || body.contains(OWNER) || body.contains(PAYER));
         }
     }
+    private Map<String,Object> recommendedPreview() {
+        var recommended=new HashMap<>(preview());
+        recommended.put("mode","RECOMMENDED");
+        recommended.put("preferences",List.of());
+        recommended.put("replacementPolicy",Map.of("enabled",false,"alternates",List.of(),"lockedSlots",List.of(),"maxChanges",0,"expiresAtMs","0"));
+        return recommended;
+    }
     private Map<String,Object> manualConfirmation(String key) throws Exception {
         return confirmation(key,preview());
     }
@@ -1123,11 +1130,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             }
             var body=manualConfirmation(PREVIEW);
             if (fresh) {
-                var recommended=new HashMap<>(preview());
-                recommended.put("mode","RECOMMENDED");
-                recommended.put("preferences",List.of());
-                recommended.put("replacementPolicy",Map.of("enabled",false,"alternates",List.of(),"lockedSlots",List.of(),"maxChanges",0,"expiresAtMs","0"));
-                var selected=confirmation("recommend-preview-001",recommended);
+                var selected=confirmation("recommend-preview-001",recommendedPreview());
                 assertEquals(body.get("assignments"),selected.get("assignments"));
                 assertUnsigned();
                 body=selected;
@@ -1149,11 +1152,18 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 body=manualConfirmation("preview-reopened-001");
             }
             if (resident) queue.fenceHandoff();
-            var signed=request("/confirmations",CONFIRM,body,OWNER,PAYER,200);
-            assertEquals(signed,request("/confirmations",CONFIRM,body,OWNER,PAYER,200));
-            assertEquals(2,db.queryForObject("select count(*) from agent_task_member where member_status='accepted'",Integer.class));
-            assertEquals(3,db.queryForObject("select count(*) from agent_task_work_item where work_type='team_plan_1'",Integer.class));
+            confirmOnce(body);
         }
+        finishSignedOrder();
+    }
+    private void confirmOnce(Map<String,Object> body) throws Exception {
+        var signed=request("/confirmations",CONFIRM,body,OWNER,PAYER,200);
+        assertEquals(signed,request("/confirmations",CONFIRM,body,OWNER,PAYER,200));
+        assertEquals(2,db.queryForObject("select count(*) from agent_task_member where member_status='accepted'",Integer.class));
+        assertEquals(3,db.queryForObject("select count(*) from agent_task_work_item where work_type='team_plan_1'",Integer.class));
+    }
+    private void finishSignedOrder() throws Exception {
+        String a="agt_"+"a".repeat(32),b="agt_"+"b".repeat(32),c="agt_"+"c".repeat(32),d="agt_"+"d".repeat(32);
         assertEquals(1,db.queryForObject("select count(*) from agent_task_execution_grant where state='ACTIVE'",Integer.class));
         if (resident) {
             if (!trio) {
@@ -1712,15 +1722,20 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     @Test void manualCancellation()throws Exception{cancelOnly=true;exercise();}
     @Test void onlyStoryboard()throws Exception{revise=true;exercise();}
     @Test void onlyFinal()throws Exception{revise=true;wording=true;exercise();}
-    @Test void ordinaryOrderConfirmedScopeRepricesWithoutAssignment() throws Exception { confirmedScopeRepricing(); }
+    @Test void ordinaryOrderConfirmedScopeRepricesWithoutAssignment() throws Exception { confirmedScopeRepricing(false); }
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
-    void indexedOrdinaryConfirmedScope() throws Exception { indexed=true;confirmedScopeRepricing(); }
+    void indexedOrdinaryConfirmedScope() throws Exception { indexed=true;confirmedScopeRepricing(false); }
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
     void residentIndexedOrdinaryConfirmedScope() throws Exception {
-        resident=true;indexed=true;confirmedScopeRepricing();
+        resident=true;indexed=true;confirmedScopeRepricing(false);
     }
-    private void confirmedScopeRepricing() throws Exception {
-        fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
+    @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
+    void indexedOrdinaryPricedTeam() throws Exception {
+        indexed=true;confirmedScopeRepricing(true);
+    }
+    private void confirmedScopeRepricing(boolean chooseTeam) throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a");startHttp(chooseTeam);
+        var unsigned=chooseTeam ? manualConfirmation("before-edit-preview") : null;
         var tx=new org.springframework.transaction.support.TransactionTemplate(transactions);
         if (resident) search.awaitScheduledIndex(false);
         if(indexed)assertIndexedRecommendation(false,"0");
@@ -1786,6 +1801,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 AND owner_jiacn=? AND task_id=? AND payer_user_id=? AND amount_wen=7
                 """,Integer.class,priced.get("quoteId"),TENANT,CLIENT,OWNER,scope.taskId(),PAYER));
         assertEquals(fixed,request(quote,"before-baseline",intent,OWNER,PAYER,200));
+        if (chooseTeam) {
+            chooseTeamAfterPricing(unsigned,saved,priced);
+            return;
+        }
         // Keep both the old search document and the reported profile. Neither can substitute for live authorization.
         assertEquals(1,db.update("""
                 UPDATE agent_skill_managed_state SET desired_enabled=FALSE,skill_revision=skill_revision+1
@@ -1812,6 +1831,31 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals("FIXED_FALLBACK",((Map<?,?>)reset.get("estimateSummary")).get("method"));
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge",Integer.class));
         assertUnsigned();
+    }
+    private void chooseTeamAfterPricing(Map<String,Object> unsigned,Map<String,Object> saved,Map<?,?> singlePrice) throws Exception {
+        // Neither the original preview nor the new single-agent price commits team work.
+        request("/confirmations","confirm-before-edit",unsigned,OWNER,PAYER,409);
+        request("/previews","preview-outdated",recommendedPreview(),OWNER,PAYER,409);
+        assertUnsigned();
+        var options=request("/options","",null,OWNER,PAYER,200);
+        assertEquals(false,options.get("activePlan"));
+        assertEquals(2,((List<?>)options.get("files")).size());
+        var draft=recommendedPreview();
+        for (String field:List.of("taskVersion","requirementRevision")) {
+            assertEquals(saved.get(field),options.get(field));
+            draft.put(field,options.get(field));
+        }
+        var offer=confirmation("recommend-after-scope",draft);
+        assertEquals(saved.get("taskVersion"),offer.get("taskVersion"));
+        assertEquals(saved.get("requirementRevision"),offer.get("requirementRevision"));
+        assertNotEquals(unsigned.get("planId"),offer.get("planId"));
+        assertNotEquals(singlePrice.get("quoteId"),offer.get("quoteId"));
+        assertUnsigned();
+        confirmOnce(offer);
+        assertEquals(saved.get("requirementRevision"),request("/options","",null,OWNER,PAYER,200).get("requirementRevision"));
+        finishSignedOrder();
+        checkFunds("CAPTURED");
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge",Integer.class));
     }
     @Test void ordinaryOrderOwnedTeam() throws Exception { fresh=true; exercise(OWNER,OWNER); }
     @Test void ordinaryOrderOwnedLead() throws Exception { fresh=true; exercise(OWNER,"owner-a"); }
