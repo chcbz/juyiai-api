@@ -64,7 +64,7 @@ final class SkillCapabilityRepair implements ScheduledJobHandler,ApplicationList
             return;
         }
         scope.requireAdmitted(tenant,key.clientId());if(!key.businessKey().startsWith("agent:"))throw new IllegalArgumentException("Unknown skill repair key");
-        String agent=key.businessKey().substring(6);var rows=skills.citableSkillPurposes(tenant,key.clientId(),agent);
+        String agent=key.businessKey().substring(6);var rows=skills.indexableSkillPurposes(tenant,key.clientId(),agent);
         if(!rows.isEmpty())writer.repair(CapabilityDocuments.purposes(tenant,key.clientId(),agent,rows,encoder.identity()),encoder);
     }
 }

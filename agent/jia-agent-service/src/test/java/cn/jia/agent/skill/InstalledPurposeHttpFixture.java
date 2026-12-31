@@ -1,7 +1,6 @@
 package cn.jia.agent.skill;
 
 import cn.jia.agent.dao.*;
-import cn.jia.agent.hosting.HostingRentHttp;
 import cn.jia.agent.mapper.skill.*;
 import cn.jia.agent.security.AgentRuntimeAuthentication;
 import cn.jia.agent.security.AgentRuntimeAuthenticationService;
@@ -47,12 +46,16 @@ public final class InstalledPurposeHttpFixture {
         var conf=new com.baomidou.mybatisplus.core.MybatisConfiguration();conf.setMapUnderscoreToCamelCase(true);conf.addMapper(SkillManagementMapper.class);conf.addInterceptor(new CompletedReads(sql->{if(sql.contains("q.inventory_snapshot_json") && sql.contains("JOIN economy_hosting_lease"))inventory.incrementAndGet();}));
         var factory=new com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean();factory.setDataSource(db.getDataSource());factory.setConfiguration(conf);
         var mapper=new SqlSessionTemplate(factory.getObject()).getMapper(SkillManagementMapper.class);
-        var marketplace=mock(SkillMarketplaceService.class);when(marketplace.available(any(HostingRentHttp.Actor.class))).thenReturn(true);when(marketplace.available(tenant,client)).thenReturn(true);
-        var beans=new org.springframework.beans.factory.support.DefaultListableBeanFactory();beans.registerSingleton("catalog",catalog);
-        skills=new SkillManagementService(mapper,mock(SkillCatalogMapper.class),mock(SkillInstallationMapper.class),marketplace,mock(SkillTradeService.class),mock(SkillAgentVersions.class),mock(AgentRuntimeDao.class),mock(AgentRuntimeV1InstallationDao.class),auth,mock(AgentIdentityService.class),beans.getBeanProvider(SkillPackages.class),beans.getBeanProvider(SkillInstallCommandWriter.class),beans.getBeanProvider(AgentManagedSessionLookup.class),beans.getBeanProvider(SkillCapabilityLookup.class),tx,mock(cn.jia.agent.hosting.HostingRentWorkAdmission.class),mock(PublishedCapabilityQuoteSpecs.class));
+        skills=reader(mapper,tx,new cn.jia.core.security.FixedTenantAdmissionPolicy(tenant,client),auth,catalog);
         relationships=new SkillRelationshipAuthorizations(mapper,true);skills.setRelationshipAuthorizations(relationships);
         db.update("INSERT INTO agent_skill_product(tenant_id,client_id,product_id,name,description,status,current_product_version_id,create_time,update_time) VALUES(?,?,'rec-product','合同审查','核对合同条款','PUBLISHED','rec-version',1,1)",tenant,client);
         db.update("INSERT INTO agent_skill_product_version(tenant_id,client_id,product_version_id,product_id,version_sequence,skill_key,skill_version,price_wen,package_sha256,package_size,approved_permissions_manifest,approved_permissions_sha256,create_time) VALUES(?,?,'rec-version','rec-product',1,'rec-skill','1.0.0',0,UNHEX(?),1,'[]',UNHEX(?),1)",tenant,client,HASH,HASH);
+    }
+    public static SkillManagementService reader(SkillManagementMapper mapper,PlatformTransactionManager tx,
+            cn.jia.core.security.FixedTenantAdmissionPolicy partition,AgentRuntimeAuthenticationService auth,
+            SkillCapabilityLookup catalog) {
+        var beans=new org.springframework.beans.factory.support.DefaultListableBeanFactory();beans.registerSingleton("catalog",catalog);
+        return new SkillManagementService(mapper,mock(SkillCatalogMapper.class),mock(SkillInstallationMapper.class),mock(SkillMarketplaceService.class),mock(SkillTradeService.class),mock(SkillAgentVersions.class),mock(AgentRuntimeDao.class),mock(AgentRuntimeV1InstallationDao.class),auth,mock(AgentIdentityService.class),beans.getBeanProvider(SkillPackages.class),beans.getBeanProvider(SkillInstallCommandWriter.class),beans.getBeanProvider(AgentManagedSessionLookup.class),beans.getBeanProvider(SkillCapabilityLookup.class),tx,mock(cn.jia.agent.hosting.HostingRentWorkAdmission.class),mock(PublishedCapabilityQuoteSpecs.class),partition);
     }
     public void installed(String agent) {
         String install="si_"+agent,rt="rt_"+agent;

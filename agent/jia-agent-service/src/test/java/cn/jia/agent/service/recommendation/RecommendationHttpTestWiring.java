@@ -62,15 +62,16 @@ public final class RecommendationHttpTestWiring implements AutoCloseable {
             controller=new AssigneeRecommendationController(new AssigneeRecommendationService(agents,skills,materials,new TaskQueryVectors(encoder,256,8,Duration.ofMinutes(10),reg),new CapabilitySearch(clients,reg),roots,reg));
         }catch(Exception|Error failure){try{client.close();}catch(Exception cleanup){failure.addSuppressed(cleanup);}throw failure;}
     }
-    /** Real task, provider policy and candidate reads before anyone has opted in. */
-    public static ReadOnlyRecommendation beforeSupply(AgentTaskRootObservation roots, AgentService agents) {
-        var skills = org.mockito.Mockito.mock(SkillManagementService.class);
-        var materials = org.mockito.Mockito.mock(RecommendationMaterials.class);
-        var vectors = org.mockito.Mockito.mock(TaskQueryVectors.class);
-        var search = org.mockito.Mockito.mock(CapabilitySearch.class);
+    /** Real candidate, skill and workspace reads. No documents, embedding transport or shared search. */
+    public static ReadOnlyRecommendation offline(AgentTaskRootObservation roots, AgentService agents,
+            SkillManagementService skills, RecommendationMaterials materials) {
+        var encoder = org.mockito.Mockito.mock(TaskFeatureEncoder.class);
+        org.mockito.Mockito.when(encoder.identity()).thenReturn(new TaskFeatureEncoder.Identity("offline","text-embedding-3-small",1024));
+        var vectors = new TaskQueryVectors(encoder, 16, 1, Duration.ofMinutes(1));
+        var search = new CapabilitySearch(new DefaultListableBeanFactory().getBeanProvider(ElasticsearchClient.class));
         var service = new AssigneeRecommendationService(agents, skills, materials, vectors, search, roots);
         return new ReadOnlyRecommendation(new AssigneeRecommendationController(service),
-                () -> org.mockito.Mockito.verifyNoInteractions(skills, materials, vectors, search));
+                () -> org.mockito.Mockito.verify(encoder,org.mockito.Mockito.never()).encode(org.mockito.Mockito.any()));
     }
     /** Real SQL ownership reader and HTTP endpoint; candidate data is an explicit empty fixture. */
     public record ReadOnlyRecommendation(AssigneeRecommendationController controller,Runnable verifyReads) {}
@@ -94,7 +95,7 @@ public final class RecommendationHttpTestWiring implements AutoCloseable {
         var docs=CapabilityDocuments.declared(tenant,clientId,owner,agent,abilities,id);assertEquals(abilities.size(),docs.size());for(var citation:docs)writer.publishVector(citation.doc(),vector());
     }
     public void indexSkill(String tenant,String clientId,String agent,SkillManagementService skills)throws Exception {
-        var docs=CapabilityDocuments.purposes(tenant,clientId,agent,skills.citableSkillPurposes(tenant,clientId,agent),id);
+        var docs=CapabilityDocuments.purposes(tenant,clientId,agent,skills.indexableSkillPurposes(tenant,clientId,agent),id);
         assertEquals(1,docs.size());writer.publishVector(docs.getFirst().doc(),vector());
     }
     public long documentCount()throws Exception{return client.count(b->b.index(CapabilityIndexWriter.GENERATION)).count();}

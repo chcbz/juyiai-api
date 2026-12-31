@@ -9,6 +9,9 @@ import cn.jia.agent.entity.*;
 import cn.jia.agent.mapper.*;
 import cn.jia.agent.security.*;
 import cn.jia.agent.service.recommendation.RecommendationHttpTestWiring;
+import cn.jia.agent.service.recommendation.RecommendationMaterials;
+import cn.jia.agent.mapper.skill.SkillManagementMapper;
+import cn.jia.agent.skill.InstalledPurposeHttpFixture;
 import cn.jia.agent.service.*;
 import cn.jia.agent.service.funding.PersistedFundedBountyLegacyGuard;
 import cn.jia.agent.service.impl.*;
@@ -307,6 +310,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         if (fresh) {
             new ResourceDatabasePopulator(new FileSystemResource(DDL.resolve("agent-task-creation-operation-v1.sql")),
                     new FileSystemResource(DDL.resolve("agent-task-provider-cost-consent-v1.sql")),
+                    new FileSystemResource(DDL.resolve("economy-v0-skill-marketplace.sql")),
+                    new FileSystemResource(DDL.resolve("economy-skill-management-sm-c1.sql")),
                     new FileSystemResource("../../task/jia-task-mapper/src/test/resources/db/schema.sql"),
                     new org.springframework.core.io.ClassPathResource("db/task-scheduled-work-v1.sql"),
                     new org.springframework.core.io.ClassPathResource("db/task-cron-schedule-v1.sql")).execute(source);
@@ -323,6 +328,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 HostingRentFinishingMapper.class, AgentPersonaBindingMapper.class,cn.jia.task.mapper.ScheduledWorkMapper.class,cn.jia.economy.mapper.TaskMembershipReceiptMapper.class)) config.addMapper(mapper);
         if (fresh) {
             config.addMapper(AgentTaskCreationOperationMapper.class);
+            config.addMapper(SkillManagementMapper.class);
             config.addMapper(cn.jia.task.mapper.TaskPlanMapper.class);
             config.addMapper(cn.jia.task.mapper.TaskItemMapper.class);
         }
@@ -534,14 +540,17 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             ReflectionTestUtils.setField(plansService,"baseDao",wire(new cn.jia.task.service.impl.TaskPlanDaoImpl(),sql.getMapper(cn.jia.task.mapper.TaskPlanMapper.class)));
             ReflectionTestUtils.setField(plansService,"taskItemDao",wire(new cn.jia.task.service.impl.TaskItemDaoImpl(),sql.getMapper(cn.jia.task.mapper.TaskItemMapper.class)));
             beans.registerSingleton("plans",transactional(plansService,cn.jia.task.service.TaskService.class));
+            var taskLinks=new PersonalWorkspaceTaskLinkServiceImpl(links);
             creation=transactional(new AgentTaskCreationOperationServiceImpl(
                     new AgentTaskCreationOperationDaoImpl(sql.getMapper(AgentTaskCreationOperationMapper.class)),
-                    details,requirements,new PersonalWorkspaceTaskLinkServiceImpl(links),links,workspace,
+                    details,requirements,taskLinks,links,workspace,
                     new ObjectMapper(),partition),AgentTaskCreationOperationService.class);
             var claims=transactional(new PersonalWorkspaceOperationClaimTx(workspace),PersonalWorkspaceOperationClaimTx.class);
             var writes=transactional(new PersonalWorkspaceWriteService(workspace,claims),PersonalWorkspaceWriteService.class);
             filesService=new PersonalWorkspaceServiceImpl(workspace,storage,writes);
-            beforeSupply=RecommendationHttpTestWiring.beforeSupply(tx,details);
+            var skills=InstalledPurposeHttpFixture.reader(sql.getMapper(SkillManagementMapper.class),manager,
+                    partition,auth,new cn.jia.chat.handler.SkillExecutionSessionRegistry());
+            single=RecommendationHttpTestWiring.offline(tx,details,skills,new RecommendationMaterials(taskLinks,filesService));
             createOrdinaryTask(env);
         }
         assertEquals(3,policy.newOrder(scope).maxMembers());
@@ -587,7 +596,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         }
     }
     private AgentTaskCreationOperationService creation;
-    private RecommendationHttpTestWiring.ReadOnlyRecommendation beforeSupply;
+    private RecommendationHttpTestWiring.ReadOnlyRecommendation single;
     private static void ordinaryAdmission(org.springframework.core.env.ConfigurableEnvironment env,String taskId) {
         env.getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("ordinary",
                 Map.of("cyf.grey.ordinary-tasks.enabled","true","cyf.team.grey-task-ids",taskId)));
@@ -630,15 +639,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         long owned=agents().stream().filter(x->OWNER.equals(provider("agt_"+x.repeat(32)))).count();
         assertEquals(owned,before.size());
         request(path+"/assignee-candidates?pageSize=50","",null,"other","user-other",404);
-        var version=Map.<String,Object>of("expectedTaskVersion","0");
-        if (owned==0) {
-            var recommendation=request(path+"/recommend","",version,OWNER,PAYER,200);
-            assertEquals("NO_CANDIDATES",recommendation.get("state"));
-            assertEquals(List.of(),recommendation.get("recommendations"));
-        }
-        request(path+"/recommend","",version,"other","user-other",404);
+        assertOrdinaryRecommendation(before);
         request(path+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,409);
-        beforeSupply.verifyReads().run();
         request("/options","",null,OWNER,PAYER,403);
         request("/previews",PREVIEW,preview(),OWNER,PAYER,403);
         assertUnsigned();
@@ -682,7 +684,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             if (fresh) {
                 factory.registerSingleton("files",new cn.jia.agent.api.PersonalWorkspaceController(filesService));
                 factory.registerSingleton("creation",new cn.jia.agent.api.AgentTaskCreationOperationController(creation));
-                factory.registerSingleton("recommendations",beforeSupply.controller());
+                factory.registerSingleton("recommendations",single.controller());
             }
             factory.registerSingleton("picker",new cn.jia.agent.api.AgentExternalServicePolicyController(external,new ObjectMapper(),admission));
             factory.registerSingleton("events",new cn.jia.agent.api.AgentTaskEventStreamController(mock(AgentTaskEventAccessService.class),
@@ -840,6 +842,26 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertThrows(IllegalArgumentException.class,()->auth.currentRegisteredProof(TENANT,CLIENT,agent));
         assertFalse(ready.ready(new TaskDeliberationRuntimeLookup.Scope(TENANT,CLIENT,provider(agent),agent)));
     }
+    private void assertOrdinaryRecommendation(List<?> candidates) throws Exception {
+        String path="@"+taskPath()+"/recommend";
+        var version=Map.<String,Object>of("expectedTaskVersion","0");
+        var response=request(path,"",version,OWNER,PAYER,200);
+        assertEquals(candidates.isEmpty()?"NO_CANDIDATES":"NO_MATCH",response.get("state"));
+        assertEquals("NOT_NEEDED",response.get("retrievalMode"));
+        assertEquals(true,response.get("candidateSetComplete"));
+        var rows=(List<?>)response.get("recommendations");
+        assertEquals(candidates.size(),rows.size());
+        var expected=new HashSet<>();
+        for(var entry:candidates)expected.add(((Map<?,?>)entry).get("agentId"));
+        for(var entry:rows){
+            var row=(Map<?,?>)entry;
+            assertEquals(List.of(),row.get("evidence"));
+            assertTrue(expected.remove(((Map<?,?>)row.get("agent")).get("agentId")));
+        }
+        assertTrue(expected.isEmpty());
+        request(path,"",version,"other","user-other",404);
+        single.verifyReads().run();
+    }
     void exercise()throws Exception { exercise("owner-b","owner-a"); }
     private void exercise(String leadOwner,String workerOwner)throws Exception {
         setup(leadOwner,workerOwner);startHttp();
@@ -858,6 +880,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals(OWNER.equals(provider(agent)),entry.get("isMine"));
             assertEquals("online",entry.get("availability"));
         }
+        if(fresh)assertOrdinaryRecommendation(entries);
         request("@/agent/tasks/other","",null,OWNER,PAYER,403);
         // A seed task is not a marked plan yet. Neither legacy adapter may accept the canary request.
         request("@"+taskPath()+"/delivery-review-context","",null,OWNER,PAYER,404);

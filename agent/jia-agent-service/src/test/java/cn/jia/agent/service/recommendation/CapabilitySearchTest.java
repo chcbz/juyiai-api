@@ -105,7 +105,7 @@ class CapabilitySearchTest {
         assertThrows(IllegalArgumentException.class,()->repair.executeScheduled(new cn.jia.task.scheduling.ScheduledInvocation("0",new cn.jia.task.scheduling.ScheduleKey("client",repair.getName(),"agent:a","node-b"),2)));
         org.mockito.Mockito.verifyNoInteractions(skills,writer,encoder);
         var skill=new RecommendationSkill("install","skill","1","识图","文字",true,"NOT_EXECUTABLE","INSTRUCTION","key","fact");
-        org.mockito.Mockito.when(encoder.identity()).thenReturn(ID);org.mockito.Mockito.when(skills.citableSkillPurposes("0","client","a")).thenReturn(List.of(skill),List.of());
+        org.mockito.Mockito.when(encoder.identity()).thenReturn(ID);org.mockito.Mockito.when(skills.indexableSkillPurposes("0","client","a")).thenReturn(List.of(skill),List.of());
         var work=new cn.jia.task.scheduling.ScheduledInvocation("0",key,1);repair.executeScheduled(work);repair.executeScheduled(work);
         var expected=CapabilityDocuments.observe(OWNER,agent("a",List.of()),List.of(skill),ID);
         org.mockito.Mockito.verify(writer).repair(expected,encoder);org.mockito.Mockito.verifyNoMoreInteractions(writer);

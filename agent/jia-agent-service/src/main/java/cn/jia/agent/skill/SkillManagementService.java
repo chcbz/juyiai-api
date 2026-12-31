@@ -1,5 +1,6 @@
 package cn.jia.agent.skill;
 
+import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import cn.jia.economy.common.SkillOperationFees;
 import cn.jia.agent.dao.*;
 import cn.jia.agent.entity.*;
@@ -45,15 +46,18 @@ public final class SkillManagementService {
     private final TransactionTemplate tx;
     private final HostingRentWorkAdmission hosting;
     private final PublishedCapabilityQuoteSpecs quoteSpecifications;
+    private final FixedTenantAdmissionPolicy partition;
     public SkillManagementService(SkillManagementMapper db,SkillCatalogMapper market,
             SkillInstallationMapper app,SkillMarketplaceService marketplace,SkillTradeService trade,SkillAgentVersions versions,
             AgentRuntimeDao runtimes,AgentRuntimeV1InstallationDao installations,AgentRuntimeAuthenticationService authentication,AgentIdentityService identities,
             ObjectProvider<SkillPackages> packages,ObjectProvider<SkillInstallCommandWriter> writer,
             ObjectProvider<AgentManagedSessionLookup> sessions,ObjectProvider<SkillCapabilityLookup> capabilities,
-            PlatformTransactionManager manager, HostingRentWorkAdmission hosting, PublishedCapabilityQuoteSpecs quoteSpecifications) {
+            PlatformTransactionManager manager, HostingRentWorkAdmission hosting, PublishedCapabilityQuoteSpecs quoteSpecifications,
+            FixedTenantAdmissionPolicy partition) {
         this.db=db;this.market=market;this.app=app;this.marketplace=marketplace;this.trade=trade;this.versions=versions;this.runtimes=runtimes;
         this.installations=installations;this.authentication=authentication;this.identities=identities;this.packages=packages;this.writer=writer;
         this.sessions=sessions;this.capabilities=capabilities;this.tx=new TransactionTemplate(manager);this.hosting=hosting;
+        this.partition=Objects.requireNonNull(partition);
         this.quoteSpecifications=Objects.requireNonNull(quoteSpecifications);
     }
     public record CapabilityChanged(String tenant,String client,String agent) {}
@@ -735,13 +739,19 @@ public final class SkillManagementService {
     }
     public Map<String,List<RecommendationSkill>> recommendationSkills(HostingRentHttp.Actor a,List<AgentTaskAssigneeCandidateDTO> agents) {
         if(agents.isEmpty())return Map.of();
-        enabled(a);
+        // Discovery has admitted these candidates. Reading their evidence does not install skills.
+        partition.requireAdmitted(a.tenantId(),a.clientId());
         return recommendationFacts(a.tenantId(),a.clientId(),agents.stream().map(c->new RecommendationTarget(c.target().agentId(),c.skillProviderOwnerJiacn(),c.target().isMine(),null)).toList());
     }
     private record RecommendationTarget(String agent,String owner,boolean mine,AgentRuntimeAuthenticationService.Proof proof) {}
-    /** Index only positively confirmed, publicly citable installed purposes. A locator never supplies an owner. */
+    /** Keep the marketplace gate for native task preparation and quick-tool publication. */
     public List<RecommendationSkill> citableSkillPurposes(String tenant,String client,String agent){
         if(!marketplace.available(tenant,client))return List.of();
+        return indexableSkillPurposes(tenant,client,agent);
+    }
+    /** Recommendation index only: derive the provider from the current authenticated binding. */
+    public List<RecommendationSkill> indexableSkillPurposes(String tenant,String client,String agent){
+        partition.requireAdmitted(tenant,client);
         final AgentRuntimeAuthenticationService.Proof proof;
         try{proof=authentication.currentRegisteredProof(tenant,client,agent);}catch(IllegalArgumentException absent){return List.of();}
         var target=new RecommendationTarget(agent,proof.scope().ownerJiacn(),false,proof);

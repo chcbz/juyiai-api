@@ -45,18 +45,21 @@ class SkillManagementRecommendationTest {
         final Map<String,SkillInstallationAuthorizationEntity> authorizations=new HashMap<>();
         SkillManagementMapper.RecommendationProduct product=new SkillManagementMapper.RecommendationProduct("spv_vision","product",null,null,"识图","读取图片文字");
         final Map<String,AgentRuntimeAuthenticationService.Proof> proofs=new HashMap<>();
-        Fixture() {
-            when(auth.currentRegisteredProofs(eq("0"),eq("client"),anySet())).thenAnswer(c->{var result=new HashMap<>(proofs);result.keySet().retainAll(c.<Set<String>>getArgument(2));return result;});
-            when(db.recommendationProducts(eq("0"),eq("client"),anyList())).thenAnswer(call->call.<List<String>>getArgument(2).contains(product.installedVersionId())?List.of(product):List.of());
-            when(db.activeRecommendationStates(eq("0"),eq("client"),anyList())).thenAnswer(call ->
+        final String tenant;
+        Fixture() { this(ACTOR.tenantId()); }
+        Fixture(String tenant) {
+            this.tenant=tenant;
+            when(auth.currentRegisteredProofs(eq(tenant),eq("client"),anySet())).thenAnswer(c->{var result=new HashMap<>(proofs);result.keySet().retainAll(c.<Set<String>>getArgument(2));return result;});
+            when(db.recommendationProducts(eq(tenant),eq("client"),anyList())).thenAnswer(call->call.<List<String>>getArgument(2).contains(product.installedVersionId())?List.of(product):List.of());
+            when(db.activeRecommendationStates(eq(tenant),eq("client"),anyList())).thenAnswer(call ->
                     call.<List<String>>getArgument(2).stream().map(states::get).filter(Objects::nonNull).toList());
-            when(db.activeRecommendationAuthorizations(eq("0"),eq("client"),anyList())).thenAnswer(call ->
+            when(db.activeRecommendationAuthorizations(eq(tenant),eq("client"),anyList())).thenAnswer(call ->
                     call.<List<String>>getArgument(2).stream().map(authorizations::get).filter(Objects::nonNull).toList());
             var tx=mock(PlatformTransactionManager.class);when(tx.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
-            when(marketplace.available(ACTOR)).thenReturn(true);
             service=new SkillManagementService(db,market,mock(SkillInstallationMapper.class),marketplace,trade,versions,
                     mock(AgentRuntimeDao.class),mock(AgentRuntimeV1InstallationDao.class),auth,mock(AgentIdentityService.class),
-                    provider(packages),provider(writer),provider(sessions),provider(catalog),tx,mock(cn.jia.agent.hosting.HostingRentWorkAdmission.class),mock(PublishedCapabilityQuoteSpecs.class));
+                    provider(packages),provider(writer),provider(sessions),provider(catalog),tx,mock(cn.jia.agent.hosting.HostingRentWorkAdmission.class),mock(PublishedCapabilityQuoteSpecs.class),
+                    new cn.jia.core.security.FixedTenantAdmissionPolicy(tenant,"client"));
         }
         void installed(String agent) {
             var state=new SkillManagedStateEntity().setActiveInstallationId("si_"+agent).setSkillKey("vision")
@@ -66,9 +69,9 @@ class SkillManagementRecommendationTest {
                     .setRuntimeInstallationId("rt_"+agent).setRuntimeHostId("host")
                     .setPackageJson("{\"skillInstallationId\":\"si_"+agent+"\",\"productVersionId\":\"spv_vision\",\"skillVersion\":\"1.0.0\",\"packageSha256\":\""+HASH+"\",\"manifestSha256\":null,\"byteLength\":\"1\",\"kind\":\"INSTRUCTION\"}");
             authorizations.put(agent,authorization);
-            var proof=new AgentRuntimeAuthenticationService.Proof(new AgentRuntimeAuthentication.Scope("0","client","owner",agent,"instance"),"rt_"+agent,"host",1L,HASH,1L,1L);
-            proofs.put(agent,proof);when(auth.currentRegisteredProof("0","client",agent)).thenReturn(proof);
-            when(catalog.lookup(eq(new SkillCapabilityLookup.Scope("0","client","owner",agent)),any()))
+            var proof=new AgentRuntimeAuthenticationService.Proof(new AgentRuntimeAuthentication.Scope(tenant,"client","owner",agent,"instance"),"rt_"+agent,"host",1L,HASH,1L,1L);
+            proofs.put(agent,proof);when(auth.currentRegisteredProof(tenant,"client",agent)).thenReturn(proof);
+            when(catalog.lookup(eq(new SkillCapabilityLookup.Scope(tenant,"client","owner",agent)),any()))
                     .thenReturn(view(agent,1L,SkillCapabilityLookup.Readiness.NOT_EXECUTABLE));
         }
         SkillCapabilityLookup.View view(String agent,long at,SkillCapabilityLookup.Readiness state) {
@@ -76,6 +79,32 @@ class SkillManagementRecommendationTest {
                     "si_"+agent,"spv_vision","INSTRUCTION","1",true,at);
             return new SkillCapabilityLookup.View(SkillCapabilityLookup.State.AVAILABLE,"session",new AgentManagedSessionLookup.SessionFence("rt_"+agent,"host","instance",1L),new SkillCapabilityLookup.Catalog("1",List.of(fact)));
         }
+    }
+    @Test void admittedReadAndIndexDoNotRequireInstallTransportOrEnableWrites() {
+        var f=new Fixture("grey");f.installed("a");
+        var actor=new HostingRentHttp.Actor("user","grey","client","owner");
+        var online=f.service.recommendationSkills(actor,candidates("a")).get("a");
+        assertTrue(online.getFirst().available());
+        assertEquals(online,f.service.indexableSkillPurposes("grey","client","a"));
+        verifyNoInteractions(f.marketplace,f.trade,f.writer,f.packages,f.versions);
+        assertTrue(f.service.citableSkillPurposes("grey","client","a").isEmpty());
+        assertEquals(503,assertThrows(SkillMarketplaceException.class,()->f.service.skills(actor,"a",false)).status());
+        f.authorizations.clear();
+        assertTrue(f.service.indexableSkillPurposes("grey","client","a").isEmpty());
+        assertTrue(f.service.recommendationSkills(actor,candidates("a")).get("a").isEmpty());
+    }
+    @Test void partitionMismatchStopsBeforeAnyCandidateOrCatalogRead() {
+        var f=new Fixture("grey");
+        for(var actor:List.of(ACTOR,new HostingRentHttp.Actor("user","grey","other","owner"))) {
+            assertThrows(IllegalArgumentException.class,()->f.service.recommendationSkills(actor,candidates("a")));
+            assertThrows(IllegalArgumentException.class,()->f.service.indexableSkillPurposes(actor.tenantId(),actor.clientId(),"a"));
+        }
+        verifyNoInteractions(f.db,f.auth,f.catalog,f.marketplace);
+    }
+    @Test void storageOutageIsNotAnEmptyInstallationList() {
+        var f=new Fixture();
+        when(f.db.activeRecommendationStates("0","client",List.of("a"))).thenThrow(new IllegalStateException("storage"));
+        assertThrows(IllegalStateException.class,()->f.service.recommendationSkills(ACTOR,candidates("a")));
     }
     @Test void emptySkillsAvoidCatalogProductsAndVersionLookupsAfterCandidateAuthority() {
         var f=new Fixture();
