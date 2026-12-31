@@ -139,12 +139,35 @@ public class TeamStore {
         change(sql,next,s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),d.ref(),d.version(),d.at());
     }
     public record Capability(String revision,String routeDigest,boolean recruiter,int quality,int queue) {}
+    private static final String CAP_FIELDS="capability_revision,route_digest,can_recruit,quality_score,queue_depth";
+    private static final String CAP_ACTIVE=" AND isolated=1 AND enabled=1 AND expires_at>?";
+    private static final RowMapper<Capability> CAPABILITY=(r,i)->new Capability(
+            r.getString(1),r.getString(2),r.getBoolean(3),r.getInt(4),r.getInt(5));
     public Capability capability(Executor e,String template,String slot,long now,boolean lock) {
-        return one("SELECT capability_revision,route_digest,can_recruit,quality_score,queue_depth FROM agent_team_capability "
-                        +"WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND agent_id=? AND binding_id=? AND template_id=? AND slot=? "
-                        +"AND isolated=1 AND enabled=1 AND expires_at>?"+(lock?" FOR SHARE":""),
-                (r,i)->new Capability(r.getString(1),r.getString(2),r.getBoolean(3),r.getInt(4),r.getInt(5)),
+        return one("SELECT "+CAP_FIELDS+" FROM agent_team_capability "
+                        +"WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND agent_id=? AND binding_id=? AND template_id=? AND slot=?"
+                        +CAP_ACTIVE+(lock?" FOR SHARE":""),CAPABILITY,
                 e.tenantId(),e.clientId(),e.ownerJiacn(),e.agentId(),e.bindingId(),template,slot,now);
+    }
+    /** Read-only discovery. Match whole identities, not independent sets of owners, agents and bindings. */
+    public Map<Executor,Map<String,Capability>> discoverCapabilities(List<Executor> online,String template,List<String> slots,long now) {
+        record Row(Executor executor,String slot,Capability capability) {}
+        var result=new HashMap<Executor,Map<String,Capability>>();
+        if (online.isEmpty() || slots.isEmpty()) return result;
+        String select="SELECT "+CAP_FIELDS+",tenant_id,client_id,owner_jiacn,agent_id,binding_id,slot FROM agent_team_capability "
+                +"WHERE template_id=? AND slot IN ("+String.join(",",Collections.nCopies(slots.size(),"?"))+")"+CAP_ACTIVE
+                +" AND (tenant_id,client_id,owner_jiacn,agent_id,binding_id) IN (";
+        for (int start=0;start<online.size();start+=128) {
+            var batch=online.subList(start,Math.min(start+128,online.size()));
+            var params=new ArrayList<Object>();
+            params.add(template); params.addAll(slots); params.add(now);
+            for (var e:batch) Collections.addAll(params,e.tenantId(),e.clientId(),e.ownerJiacn(),e.agentId(),e.bindingId());
+            var rows=db.query(select+String.join(",",Collections.nCopies(batch.size(),"(?,?,?,?,?)"))+")",
+                    (r,i)->new Row(new Executor(r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getLong(10)),
+                            r.getString(11),CAPABILITY.mapRow(r,i)),params.toArray());
+            for (var row:rows) result.computeIfAbsent(row.executor(),ignored->new HashMap<>()).put(row.slot(),row.capability());
+        }
+        return result;
     }
     public void intent(TeamScope s,Run r,String kind,String ref,long now) {
         change("INSERT INTO agent_team_intent ("+KEYS+"plan_id,generation,event_version,kind,ref_id,next_wake_at) VALUES (?,?,?,?,?,?,?,?,?,?)",

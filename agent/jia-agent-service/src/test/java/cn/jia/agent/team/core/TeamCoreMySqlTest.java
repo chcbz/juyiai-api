@@ -31,6 +31,8 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
     private static final TeamScope S=new TeamScope("0","client","buyer","task");
     private static final String PREVIEW="preview-request-001", CONFIRM="confirm-request-001";
     private JdbcTemplate db;
+    private final List<String> capabilityReads=Collections.synchronizedList(new ArrayList<>());
+    private final AgentRuntimeDao profiles=mock(AgentRuntimeDao.class);
     private TeamTasks tasks;
     private TeamOperations operations;
     private TeamMandates mandates;
@@ -55,7 +57,12 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         String schema="team_"+UUID.randomUUID().toString().replace("-","");
         admin.execute("CREATE DATABASE "+schema+" CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin");
         var source=source(schema);
-        db=new JdbcTemplate(source);
+        db=new JdbcTemplate(source) {
+            @Override public <T> List<T> query(String sql,org.springframework.jdbc.core.RowMapper<T> mapper,Object... args) {
+                if (sql.contains("FROM agent_team_capability ")) capabilityReads.add(sql);
+                return super.query(sql,mapper,args);
+            }
+        };
         var initializer=new TeamPlanSchemaInitializer(db);
         initializer.afterPropertiesSet(); initializer.afterPropertiesSet();
         store=new TeamStore(db);
@@ -104,7 +111,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         });
         policy=mock(TeamPolicy.class);
         when(policy.provider(TeamCandidates.Route.class)).thenReturn((scope,template,target)->!unavailableSlots.contains(target.slot()));
-        var candidates=new TeamCandidates(external,guards,identities,mock(AgentHostingWorkAdmission.class),ready,mock(AgentRuntimeDao.class),store,policy);
+        var candidates=new TeamCandidates(external,guards,identities,mock(AgentHostingWorkAdmission.class),ready,profiles,store,policy);
         when(policy.newOrder(S)).thenAnswer(call->new TeamPolicy.Rules("r1","fee1",memberLimit.get(),2,50,2,600,List.of(2,3),List.of("campaign:1","campaign-trio:1"),true));
         var chat=mock(TeamPorts.Chat.class);
         when(chat.bind(eq(S),anyString(),eq(1L),anyString(),any())).thenAnswer(call->{
@@ -235,6 +242,56 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         confirmBody();
         verify(external,never()).candidates(any(),anyString(),any(),anyInt());
         assertEquals(0,count("HELD")); assertEquals(0,count("work"));
+    }
+    @Test void discoveryBatchesOnlineCandidatesButSigningLocksFreshCapabilities() {
+        var page=new ArrayList<AgentTaskTargetSummaryDTO>();
+        for (int i=0;i<128;i++) page.add(new AgentTaskTargetSummaryDTO("0"+i,"Name",null,false,"ready"));
+        for (String id:List.of("a","b")) page.add(new AgentTaskTargetSummaryDTO(id,id,null,false,"ready"));
+        when(external.candidates(S.owner(),"task",null,50)).thenReturn(new AgentExternalServicePolicyService.Candidates(page.subList(0,50),"049"));
+        when(external.candidates(S.owner(),"task","049",50)).thenReturn(new AgentExternalServicePolicyService.Candidates(page.subList(50,100),"099"));
+        when(external.candidates(S.owner(),"task","099",30)).thenReturn(new AgentExternalServicePolicyService.Candidates(page.subList(100,130),null));
+        when(policy.newOrder(S)).thenReturn(new TeamPolicy.Rules("r1","fee1",2,2,130,2,600,List.of(2),List.of("campaign:1"),true));
+        var request=new HashMap<>(preview()); request.remove("preferences"); request.put("mode","RECOMMENDED");
+        offlineAgents.addAll(List.of("a","b"));
+        var empty=tasks.post(S,PAYER,"PREVIEW","empty-discovery-01","",request);
+        assertEquals(List.of("NOT_ELIGIBLE"),empty.get("reasons"));
+        assertEquals(1,capabilityReads.size()); verifyNoInteractions(profiles);
+        offlineAgents.clear(); capabilityReads.clear();
+        var result=tasks.post(S,PAYER,"PREVIEW",PREVIEW,"",request);
+        assertEquals(preview().get("preferences"),result.get("assignments")); assertEquals("160",result.get("totalWen"));
+        assertEquals(2,capabilityReads.size()); assertTrue(capabilityReads.stream().noneMatch(sql->sql.contains("FOR SHARE")));
+        verify(profiles).findByAgentId("a"); verify(profiles).findByAgentId("b"); verifyNoMoreInteractions(profiles);
+        capabilityReads.clear();
+        db.update("UPDATE agent_team_capability SET enabled=0 WHERE agent_id='a' AND template_id='campaign:1'");
+        var command=new HashMap<>(result);
+        command.keySet().retainAll(Set.of("taskVersion","requirementRevision","planId","planDigest","quoteId","assignments"));
+        assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",command)).code());
+        assertFalse(capabilityReads.isEmpty()); assertTrue(capabilityReads.stream().allMatch(sql->sql.endsWith("FOR SHARE")));
+        assertEquals(0,count("HELD")); assertEquals(0,count("work"));
+    }
+    @Test void discoveryBatchesMatchExactIdentitySlotAndValidity() {
+        var a=new TeamState.Executor("0","client","owner-a","a",1);
+        var b=new TeamState.Executor("0","client","owner-b","b",2);
+        var actors=List.of(a,b); var slots=List.of("copy","story");
+        // All values in the mixed tuple occur in the request, but never as this identity.
+        for (var e:List.of(new TeamState.Executor("0","client","owner-b","a",2),
+                new TeamState.Executor("1","client","owner-a","a",1),new TeamState.Executor("0","Client","owner-b","b",2),
+                new TeamState.Executor("0","client","owner-a","a",2))) {
+            db.update("INSERT INTO agent_team_capability VALUES (?,?,?,?,?,'campaign:1','copy','v1',?,1,1,1,99,0,?)",
+                    e.tenantId(),e.clientId(),e.ownerJiacn(),e.agentId(),e.bindingId(),HASH,Long.MAX_VALUE);
+        }
+        db.update("INSERT INTO agent_team_capability VALUES ('0','client','owner-a','a',1,'campaign:1','faq','v1',?,1,1,1,99,0,?)",HASH,Long.MAX_VALUE);
+        long now=System.currentTimeMillis();
+        var expected=Map.of(a,Map.of("story",store.capability(a,"campaign:1","story",now,false)),
+                b,Map.of("copy",store.capability(b,"campaign:1","copy",now,false)));
+        assertEquals(expected,store.discoverCapabilities(actors,"campaign:1",slots,now));
+        db.update("UPDATE agent_team_capability SET expires_at=? WHERE agent_id='a'",now);
+        db.update("UPDATE agent_team_capability SET isolated=0 WHERE agent_id='b'");
+        assertTrue(store.discoverCapabilities(actors,"campaign:1",slots,now).isEmpty());
+        db.update("UPDATE agent_team_capability SET isolated=1,enabled=0 WHERE agent_id='b'");
+        assertTrue(store.discoverCapabilities(actors,"campaign:1",slots,now).isEmpty());
+        capabilityReads.clear();
+        assertTrue(store.discoverCapabilities(List.of(),"campaign:1",slots,now).isEmpty()); assertTrue(capabilityReads.isEmpty());
     }
     @Test void shortlistFiltersOfflineAndUnpricedBeforeRankingAndKeepsOutOfBandPreference() {
         var page=new ArrayList<AgentTaskTargetSummaryDTO>();

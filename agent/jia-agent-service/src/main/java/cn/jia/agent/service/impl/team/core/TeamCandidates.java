@@ -135,32 +135,44 @@ public class TeamCandidates {
             var locked=new HashMap<String,TaskAssigneeAuthorityService.Target>();
             if (lock) for (String id:ids) locked.put(id,authority.lockForAssignment(s.tenantId(),s.clientId(),s.ownerJiacn(),id));
             var exact=policy.quoteTargets(s.owner(),s.taskId(),List.copyOf(ids),lock);
-            var seen=new HashSet<String>();
+            var executors=new LinkedHashMap<String,Executor>();
             var requested=new HashSet<TaskDeliberationRuntimeLookup.Scope>();
             for (var q:exact) {
-                if (!ids.contains(q.agent()) || !seen.add(q.agent()) || !TeamPlan.id(q.provider()) || q.binding()<=0
+                if (!ids.contains(q.agent()) || executors.containsKey(q.agent()) || !TeamPlan.id(q.provider()) || q.binding()<=0
                         || (s.ownerJiacn().equals(q.provider()) ? q.externalPolicyRevision()!=0 : q.externalPolicyRevision()<=0)) throw stale();
-                if (discover>0) requested.add(new TaskDeliberationRuntimeLookup.Scope(s.tenantId(),s.clientId(),q.provider(),q.agent()));
+                var e=new Executor(s.tenantId(),s.clientId(),q.provider(),q.agent(),q.binding());
+                executors.put(q.agent(),e);
+                if (discover>0) requested.add(scope(e));
             }
             // Observe the live session set once per recommendation. Signing still rechecks under lock.
             var ready=discover>0?runtime.readyScopes(requested):Set.of();
+            var slots=template.slots();
+            boolean batch=discover>0 && !lock;
+            Map<Executor,Map<String,TeamStore.Capability>> capabilities=Map.of();
+            if (batch) {
+                var online=executors.values().stream().filter(e->ready.contains(scope(e))).toList();
+                capabilities=store.discoverCapabilities(online,template.id(),slots,System.currentTimeMillis());
+            }
             var result=new TreeMap<Pick,Ranked>();
             for (var q:exact) {
-                var e=new Executor(s.tenantId(),s.clientId(),q.provider(),q.agent(),q.binding());
+                var e=executors.get(q.agent());
                 if (lock) {
                     var target=locked.get(q.agent());
                     Long revision=target.externalPolicyRevision();
                     if (!e.equals(new Executor(target.tenantId(),target.clientId(),target.ownerJiacn(),target.agentId(),target.bindingId()))
                             || (revision==null ? 0L : revision)!=q.externalPolicyRevision()) throw stale();
                 }
-                if (checkRuntime && !(discover>0?ready.contains(scope(e)):runtime.ready(scope(e)))) continue;
+                var offered=capabilities.get(e);
+                if (batch) {
+                    if (offered==null) continue;
+                } else if (checkRuntime && !(discover>0?ready.contains(scope(e)):runtime.ready(scope(e)))) continue;
                 var profile=agents.findByAgentId(e.agentId());
                 String name=e.agentId();
                 if (profile!=null && e.tenantId().equals(profile.getTenantId()) && e.clientId().equals(profile.getClientId())
                         && e.ownerJiacn().equals(profile.getOwnerJiacn()) && Objects.equals(profile.getBindingId(),e.bindingId())
                         && e.agentId().equals(profile.getAgentId()) && TeamPlan.id(profile.getName())) name=profile.getName();
-                for (String slot:template.slots()) {
-                    var cap=store.capability(e,template.id(),slot,System.currentTimeMillis(),lock);
+                for (String slot:slots) {
+                    var cap=batch?offered.get(slot):store.capability(e,template.id(),slot,System.currentTimeMillis(),lock);
                     if (cap==null || !TeamPlan.id(cap.revision()) || !cap.routeDigest().matches("[0-9a-f]{64}")
                             || cap.quality()<0 || cap.queue()<0) continue;
                     var target=new Target(slot,e,q.externalPolicyRevision(),cap.revision(),cap.routeDigest(),name,cap.recruiter());
