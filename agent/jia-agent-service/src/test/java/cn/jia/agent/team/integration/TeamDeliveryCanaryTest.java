@@ -1851,11 +1851,26 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertNotEquals(unsigned.get("planId"),offer.get("planId"));
         assertNotEquals(singlePrice.get("quoteId"),offer.get("quoteId"));
         assertUnsigned();
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge",Integer.class));
         confirmOnce(offer);
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge",Integer.class));
+        var reserve=db.queryForObject("""
+                SELECT reserve_transaction_id FROM economy_task_charge
+                WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND task_id=? AND payer_user_id=?
+                  AND quote_id=? AND amount_wen=160 AND state='HELD' AND terminal_transaction_id IS NULL
+                """,String.class,TENANT,CLIENT,OWNER,scope.taskId(),PAYER,offer.get("quoteId"));
+        assertNotNull(reserve);
         assertEquals(saved.get("requirementRevision"),request("/options","",null,OWNER,PAYER,200).get("requirementRevision"));
         finishSignedOrder();
         checkFunds("CAPTURED");
-        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge",Integer.class));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge",Integer.class));
+        assertEquals(1,db.queryForObject("""
+                SELECT COUNT(*) FROM economy_task_charge c JOIN economy_team_terminal t
+                  ON t.tenant_id=c.tenant_id AND t.client_id=c.client_id AND t.reserve_id=c.reserve_transaction_id
+                WHERE c.tenant_id=? AND c.client_id=? AND c.owner_jiacn=? AND c.task_id=? AND c.payer_user_id=?
+                  AND c.quote_id=? AND c.reserve_transaction_id=? AND c.amount_wen=160
+                  AND c.state='CAPTURED' AND c.terminal_transaction_id IS NOT NULL AND t.outcome='CAPTURED'
+                """,Integer.class,TENANT,CLIENT,OWNER,scope.taskId(),PAYER,offer.get("quoteId"),reserve));
     }
     @Test void ordinaryOrderOwnedTeam() throws Exception { fresh=true; exercise(OWNER,OWNER); }
     @Test void ordinaryOrderOwnedLead() throws Exception { fresh=true; exercise(OWNER,"owner-a"); }
