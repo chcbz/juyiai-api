@@ -403,6 +403,7 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         publishExecutable("1.0.0",1);
         var first=packageChange("INSTALL",null,"0","spv_pdf_1");finishInstall(first);first=current(first);
         String sourceInstallation=text(object(first.get("target")),"skillInstallationId");
+        var previous=assertExternalPurpose(sourceInstallation,"1.0.0");
         var out=new java.io.ByteArrayOutputStream();
         try(var zip=new java.util.zip.ZipOutputStream(out)) {
             zip.putNextEntry(new java.util.zip.ZipEntry("SKILL.md"));
@@ -454,6 +455,16 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
                 runtime.getRuntimeInstallationId(),runtime.getRuntimeHostId()).isEmpty());
         assertCostProfileInstallationFacts(slot);
         var registeredCosts=assertRegisteredCostProfile(slot);
+        // Persistent installation and pricing rows do not imply a live provider channel.
+        assertTrue(externalSkills(ACTOR.ownerJiacn()).isEmpty());
+        assertTrue(indexablePurposes().isEmpty());
+        authentication.bind("session-1",proof(),()->true);
+        var current=assertExternalPurpose(slot.installId(),slot.skillVersion());
+        assertNotEquals(previous.evidenceKey(),current.evidenceKey());
+        assertNotEquals(previous.factDigest(),current.factDigest());
+        assertEquals("INSTRUCTION",current.kind());
+        assertEquals("NOT_EXECUTABLE",current.runtimeState());
+        assertTrue(externalSkills("different-owner").isEmpty());
         publisher.withdrawQuoteSpec(publicationScope,publicationGrant,new SkillPackagePublicationService.WithdrawQuoteSpec("document.export","1"));
         assertTrue(new PublishedCapabilityQuoteSpecs(sql.getMapper(CapabilityQuoteSpecMapper.class)).bindingsForVersion("0",ACTOR.clientId(),"spv_pdf_2").isEmpty());
         assertTrue(costBindings(scope(),List.of(slot)).isEmpty(),"withdrawn semantics cannot authorize new cost metadata");
@@ -461,6 +472,11 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         assertTrue(service.quoteCapabilities(scope(),runtime.getRuntimeInstallationId(),runtime.getRuntimeHostId()).isEmpty());
         assertTrue(service.descriptors(scope()).stream().anyMatch(d->auth.getInstallationId().equals(d.installationId())),
                 "cost withdrawal is not execution revocation");
+        assertEquals(current,assertExternalPurpose(slot.installId(),slot.skillVersion()),
+                "withdrawing a quote spec must not erase the installed purpose");
+        authentication.disconnect("session-1");
+        assertTrue(externalSkills(ACTOR.ownerJiacn()).isEmpty());
+        assertTrue(indexablePurposes().isEmpty());
         assertEquals(expectedBindings,read(db.findAuthorization(ACTOR.tenantId(),ACTOR.clientId(),auth.getInstallationId()).getPackageJson().getBytes(java.nio.charset.StandardCharsets.UTF_8),"PackageRef").get("quoteSpecBindings"));
     }
     /** Real published version -> installed binding -> authenticated report -> SQL read, no Runtime probe. */
@@ -601,6 +617,25 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
     private Set<Slot> costBindings(SkillCapabilityLookup.Scope scope,Collection<Slot> slots) {
         return service.costProfileBindings(scope,runtime.getRuntimeInstallationId(),runtime.getRuntimeHostId(),slots);
     }
+    private List<SkillManagementService.RecommendationSkill> externalSkills(String providerOwner) {
+        var requester=new HostingRentHttp.Actor("requester",ACTOR.tenantId(),ACTOR.clientId(),"order-owner");
+        var target=new AgentTaskTargetSummaryDTO(AGENT,AGENT,null,false,"online");
+        var candidate=new AgentTaskAssigneeCandidateDTO(target,List.of(),providerOwner);
+        return service.recommendationSkills(requester,List.of(candidate)).get(AGENT);
+    }
+    private List<SkillManagementService.RecommendationSkill> indexablePurposes() {
+        return service.indexableSkillPurposes(ACTOR.tenantId(),ACTOR.clientId(),AGENT);
+    }
+    private SkillManagementService.RecommendationSkill assertExternalPurpose(String installation,String version) {
+        var skills=externalSkills(ACTOR.ownerJiacn());
+        assertEquals(1,skills.size());
+        var purpose=skills.getFirst();
+        assertTrue(purpose.available());
+        assertEquals(installation,purpose.installationId());
+        assertEquals(version,purpose.skillVersion());
+        assertEquals(skills,indexablePurposes(),"online evidence and the repair job must agree");
+        return purpose;
+    }
     private void assertCostProfileInstallationFacts(Slot slot) {
         clearInvocations(packages,sessions,capabilities);
         assertEquals(Set.of(slot),costBindings(scope(),List.of(slot,slot)));
@@ -637,12 +672,15 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         var citable=service.citableSkillPurposes("0",ACTOR.clientId(),AGENT);assertEquals(1,citable.size());assertEquals("pdf-export",citable.getFirst().skillKey());
         String id=text(target,"skillInstallationId");var rows=service.descriptors(scope());assertEquals(1,rows.size());
         var descriptor=rows.getFirst();assertTrue(descriptor.verifiedNative());assertNull(descriptor.manifestJson());assertNull(descriptor.manifestSha256());
+        assertExternalPurpose(id,text(target,"skillVersion"));
         var binding=service.admitNative(scope(),"pdf-export",id,()->service.executionBinding("0",ACTOR.clientId(),"exec-native","a".repeat(64),1,AGENT,id));
         assertNull(binding.get("manifestSha256"));assertNotNull(binding.get("approvedPermissionsSha256"));
         assertThrows(SkillMarketplaceException.class,()->SkillManagementCodec.validate("TaskSkillBinding",binding));
         assertDoesNotThrow(()->SkillManagementCodec.validateExecutionBinding(binding));
         policyChange("DISABLE",first);
         assertTrue(service.citableSkillPurposes("0",ACTOR.clientId(),AGENT).isEmpty());
+        assertTrue(externalSkills(ACTOR.ownerJiacn()).isEmpty(),"do not wait for a refreshed catalog");
+        assertTrue(indexablePurposes().isEmpty());
         assertThrows(SkillMarketplaceException.class,()->service.admitNative(scope(),"pdf-export",id,()->"never"));
     }
     @Test void nativeAdmissionRejectsSelfConsistentPermissionsNotMatchingEntitlement() throws Exception {
