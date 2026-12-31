@@ -64,6 +64,7 @@ class AgentTaskCreationOperationRealTransactionTest {
     private AgentTaskCreationOperationService service;
     private AtomicBoolean failSecondReference;
     private AtomicBoolean failCompletion;
+    private boolean readOnlyProjection;
     private AtomicInteger taskCalls;
     private AtomicInteger linkCalls;
 
@@ -97,6 +98,8 @@ class AgentTaskCreationOperationRealTransactionTest {
             return task(taskId, request.getTitle(), request.getDescription());
         });
         when(agentTarget.getTask(any(AgentService.TaskOwnerScope.class), anyString())).thenAnswer(invocation -> {
+            assertTrue(TransactionSynchronizationManager.isActualTransactionActive());
+            readOnlyProjection = TransactionSynchronizationManager.isCurrentTransactionReadOnly();
             String taskId = invocation.getArgument(1);
             return jdbc.queryForObject("SELECT task_id,title,description FROM fixture_task "
                             + "WHERE task_id=?", (rs, row) ->
@@ -237,7 +240,9 @@ class AgentTaskCreationOperationRealTransactionTest {
         assertEquals(List.of("INPUT", "INPUT"), jdbc.queryForList("SELECT role FROM fixture_link ORDER BY file_id", String.class));
         int calls = linkCalls.get();
         assertEquals(first.receipt(), service.getByIdempotencyKey(SCOPE, "v2-success", 2));
+        assertTrue(readOnlyProjection, "V2 receipt projection must join a read-only transaction");
         assertTrue(service.create(SCOPE, "v2-success", generic).replay());
+        org.junit.jupiter.api.Assertions.assertFalse(readOnlyProjection, "POST replay must stay in the creation transaction");
         assertEquals(calls, linkCalls.get());
         assertCounts(1, 1, 1, 2, 2, 1);
     }

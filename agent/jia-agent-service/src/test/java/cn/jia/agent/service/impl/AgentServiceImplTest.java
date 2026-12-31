@@ -3177,6 +3177,26 @@ class AgentServiceImplTest extends BaseMockTest {
     }
 
     @Test
+    void receiptRejectsChangedRootInsteadOfMixingStatusAndVersion() {
+        var meta = new AgentTaskMetaEntity();
+        meta.setTaskId("changing"); meta.setTenantId("0"); meta.setClientId("fixture-client_id-1");
+        meta.setOwnerJiacn("jiacn"); meta.setRewardStatus(AgentConstants.TASK_STATUS_OPEN);
+        meta.setTaskVersion(7L);
+        when(agentTaskMetaDao.findByTaskIdInOwnerScope("0", "fixture-client_id-1", "jiacn", "changing"))
+                .thenReturn(meta);
+        var snapshots = mock(AgentTaskRequirementSnapshotService.class);
+        agentService.setRequirementSnapshots(snapshots);
+        var scope = new cn.jia.agent.service.AgentService.TaskOwnerScope("0", "fixture-client_id-1", "jiacn");
+        when(snapshots.readCurrent(any(), eq("changing"))).thenReturn(
+                new AgentTaskRequirementSnapshotService.CurrentSnapshot("changing",8,2,"Edited","Updated", "a".repeat(64),"RECONFIRM"));
+        var error = assertThrows(cn.jia.agent.exception.AgentTaskCollaborationException.class,
+                () -> agentService.getTask(scope,"changing"));
+        assertEquals(cn.jia.agent.exception.AgentTaskCollaborationException.Reason.VERSION_CONFLICT,error.getReason());
+        meta.setTaskVersion(8L);
+        assertEquals("Updated",agentService.getTask(scope,"changing").getDescription());
+    }
+
+    @Test
     void explicitTaskReceiptProjectionUsesOwnerScopeWithoutThreadContext() {
         var meta = new AgentTaskMetaEntity();
         meta.setTaskId("explicit-task");

@@ -2905,6 +2905,11 @@ public class AgentServiceImpl implements AgentService, cn.jia.agent.service.reco
             var current=requirementSnapshots.readCurrent(new AgentTaskExecutionGrantService.Scope(
                     meta.getTenantId(),meta.getClientId(),meta.getOwnerJiacn()),meta.getTaskId());
             if (current!=null) {
+                // Never attach a newer version to status and assignees projected before the root lock.
+                if (!Objects.equals(meta.getTaskVersion(), current.taskVersion())) {
+                    throw new AgentTaskCollaborationException(AgentTaskCollaborationException.Reason.VERSION_CONFLICT,
+                            "Task changed during detail observation");
+                }
                 dto.setTitle(current.title()); dto.setDescription(current.description());
                 dto.setTaskVersion(Long.toString(current.taskVersion()));
             }
