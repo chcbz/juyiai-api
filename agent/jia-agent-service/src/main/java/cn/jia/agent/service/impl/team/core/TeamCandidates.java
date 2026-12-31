@@ -211,28 +211,47 @@ public class TeamCandidates {
         return search(pool,slots,allowed,List.of(),budget);
     }
     public static List<Match> search(Pool pool,List<String> slots,Collection<Pick> allowed,List<Pick> alternates,int budget) {
-        var choices=new HashMap<String,List<Ranked>>();
+        return search(pool,slots,allowed,alternates,budget,false);
+    }
+    /** Direct previews have no price ceiling. Keep the entire best quality band for pricing.
+     * Mandates and replacements need lower bands too, so use the exhaustive search above. */
+    public static List<Match> bestRecommendations(Pool shortlist,List<String> slots,List<Pick> preferences,List<Pick> alternates,int budget) {
+        return search(shortlist,slots,preferences,alternates,budget,true);
+    }
+    private static List<Match> search(Pool pool,List<String> slots,Collection<Pick> allowed,List<Pick> alternates,int budget,boolean bestOnly) {
+        var choices=new ArrayList<List<Ranked>>();
         for (String slot:slots) {
             var pin=allowed.stream().filter(p->p.slot().equals(slot)).toList();
-            choices.put(slot,pool.rows().entrySet().stream().filter(e->slot.equals(e.getKey().slot())
+            choices.add(pool.rows().entrySet().stream().filter(e->slot.equals(e.getKey().slot())
                     && (pin.isEmpty() || pin.contains(e.getKey())) && !alternates.contains(e.getKey()))
                     .map(Map.Entry::getValue).sorted(RANK).toList());
         }
+        // Ignoring binding collisions can only overestimate the remaining attainable quality.
+        long[] upper=bestOnly?new long[slots.size()+1]:null;
+        if (bestOnly) for (int i=choices.size()-1;i>=0;i--) {
+            var rows=choices.get(i);
+            upper[i]=upper[i+1]+(rows.isEmpty()?0:rows.getFirst().quality());
+        }
         var matches=new ArrayList<Match>();
-        explore(choices,slots,new ArrayList<>(),new int[]{budget},matches);
+        explore(choices,new ArrayList<>(),new int[]{budget},matches,0,upper);
         if (matches.isEmpty() && pool.truncated()) throw new TeamFailure("TEAM_LIMIT");
         return matches.stream().sorted(Comparator.comparingLong(Match::quality).reversed().thenComparingLong(Match::queue)).toList();
     }
-    private static void explore(Map<String,List<Ranked>> choices,List<String> slots,List<Ranked> path,int[] budget,List<Match> result) {
-        if (path.size()==slots.size()) {
-            result.add(new Match(path.stream().map(Ranked::target).toList(),path.stream().mapToLong(Ranked::quality).sum(),path.stream().mapToLong(Ranked::queue).sum()));
+    private static void explore(List<List<Ranked>> choices,List<Ranked> path,int[] budget,List<Match> result,long quality,long[] upper) {
+        int depth=path.size();
+        if (depth==choices.size()) {
+            if (upper!=null && !result.isEmpty() && quality>result.getFirst().quality()) result.clear();
+            result.add(new Match(path.stream().map(Ranked::target).toList(),quality,path.stream().mapToLong(Ranked::queue).sum()));
             return;
         }
-        for (var r:choices.get(slots.get(path.size()))) {
+        for (var r:choices.get(depth)) {
             if (--budget[0]<0) throw new TeamFailure("TEAM_LIMIT");
+            long next=quality+r.quality();
+            // RANK is quality-descending. A tie may still win on price, so never prune equality.
+            if (upper!=null && !result.isEmpty() && next+upper[depth+1]<result.getFirst().quality()) break;
             var e=r.target().executor();
             if (path.stream().anyMatch(p->p.target().executor().agentId().equals(e.agentId()) || p.target().executor().bindingId()==e.bindingId())) continue;
-            path.add(r); explore(choices,slots,path,budget,result); path.removeLast();
+            path.add(r); explore(choices,path,budget,result,next,upper); path.removeLast();
         }
     }
 }

@@ -86,6 +86,45 @@ class TeamContractsTest {
                 matches.stream().map(m->m.targets().getLast().executor().agentId()).toList());
         assertEquals(24,pool.rows().size());
     }
+    @Test void bestBandMatchesExhaustiveOrderingWithTiesPinsAndSharedBindings() {
+        var random=new Random(1927);
+        for (int trial=0;trial<180;trial++) {
+            var slots=List.of("first","second","third","fourth").subList(0,2+trial%3);
+            var rows=new TreeMap<Pick,Ranked>();
+            for (String slot:slots) for (int i=0;i<6;i++) {
+                if (i>0 && random.nextBoolean()) continue;
+                String id="agent-"+i;
+                var candidate=target(slot,"owner-"+i,id,i==5?1:i+1);
+                rows.put(new Pick(slot,id),new Ranked(candidate,random.nextInt(4),random.nextInt(3)));
+            }
+            List<Pick> pins=trial%4==0?List.of(new Pick("first","agent-0")):List.of();
+            List<Pick> spares=trial%5==1?List.of(new Pick("second","agent-0")):List.of();
+            var pool=new Pool(rows,false).recommended(slots,pins,spares);
+            var all=search(pool,slots,pins,spares,2000);
+            var expected=all.stream().takeWhile(m->m.quality()==all.getFirst().quality()).toList();
+            assertEquals(expected,bestRecommendations(pool,slots,pins,spares,2000),"trial "+trial);
+        }
+    }
+    @Test void anEarlyCompleteTeamCannotHideABetterTeamOrAnUnsearchedTie() {
+        var slots=List.of("copy","story");
+        var rows=new TreeMap<Pick,Ranked>();
+        for (int i=0;i<8;i++) for (String slot:slots) {
+            String id="agent-"+i;
+            int quality=i==0?Integer.MAX_VALUE:slot.equals("copy")?100-i:10-i;
+            rows.put(new Pick(slot,id),new Ranked(target(slot,"owner",id,i+1),quality,0));
+        }
+        var pool=new Pool(rows,false);
+        assertEquals("TEAM_LIMIT",assertThrows(TeamFailure.class,()->search(pool,slots,List.of(),50)).code());
+        var best=bestRecommendations(pool,slots,List.of(),List.of(),50);
+        assertEquals(1,best.size());
+        assertEquals((long)Integer.MAX_VALUE+99,best.getFirst().quality());
+        assertEquals(List.of(new Pick("copy","agent-1"),new Pick("story","agent-0")),picks(best.getFirst().targets()));
+        rows.replaceAll((pick,row)->new Ranked(row.target(),0,0));
+        assertEquals("TEAM_LIMIT",assertThrows(TeamFailure.class,()->bestRecommendations(pool,slots,List.of(),List.of(),50)).code());
+        var ties=bestRecommendations(pool,slots,List.of(),List.of(),72);
+        assertEquals(56,ties.size());
+        assertEquals(search(pool,slots,List.of(),72),ties);
+    }
     @Test void canonicalFormIgnoresSetOrderNotSemanticChanges() {
         String prefix="{\"taskVersion\":\"0\",\"requirementRevision\":\"1\",\"planId\":\"p\",\"planDigest\":\""+HASH+"\",\"quoteId\":\"q\",\"assignments\":[";
         String a="{\"slot\":\"copy\",\"agentId\":\"a\"}", b="{\"slot\":\"story\",\"agentId\":\"b\"}";

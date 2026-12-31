@@ -257,6 +257,38 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         assertEquals(preview().get("preferences"),pinned.get("assignments"));
         assertEquals(0,count("HELD")); assertEquals(0,count("work"));
     }
+    @Test void denseRecommendationPricesBothBestTeamsAndNeverQuotesAPartialTie() {
+        var page=new ArrayList<AgentTaskTargetSummaryDTO>();
+        for (int i=0;i<8;i++) {
+            String id="story-"+i;
+            page.add(new AgentTaskTargetSummaryDTO(id,id,null,false,"ready"));
+            for (String slot:List.of("copy","story"))
+                db.update("INSERT INTO agent_team_capability VALUES ('0','client',?,?,?,'campaign:1',?,'v1',?,1,1,1,?,0,?)",
+                        "owner-"+id,id,binding(id),slot,HASH,30-i,Long.MAX_VALUE);
+        }
+        when(external.candidates(S.owner(),"task",null,50)).thenReturn(new AgentExternalServicePolicyService.Candidates(page,null));
+        // The second equally qualified combination is cheaper; a first-hit shortcut would overquote.
+        doAnswer(call->{
+            List<TeamBilling.Member> members=call.getArgument(4);
+            long gross=members.getFirst().agentId().equals("story-1")?91:101;
+            long fee=gross/20;
+            return new TeamBilling.Quote("quote",call.getArgument(3),"fee1",500,call.getArgument(5),List.of(
+                    new TeamBilling.Line(members.getFirst(),"o1",gross,fee,gross-fee),
+                    new TeamBilling.Line(members.getLast(),"o2",59,2,57)),gross+59,fee+2,HASH);
+        }).when(money).quote(eq(S.billing()),eq(PAYER),eq("campaign:1"),anyString(),anyList(),anyLong());
+        var request=new HashMap<>(preview()); request.remove("preferences"); request.put("mode","RECOMMENDED");
+        var result=tasks.post(S,PAYER,"PREVIEW","dense-preview-0001","",request);
+        assertEquals("150",result.get("totalWen"));
+        assertEquals(List.of(Map.of("slot","copy","agentId","story-1"),Map.of("slot","story","agentId","story-0")),result.get("assignments"));
+        assertEquals(8,((List<?>)result.get("candidates")).size());
+        verify(money,times(2)).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        clearInvocations(money);
+        db.update("UPDATE agent_team_capability SET quality_score=30 WHERE tenant_id='0' AND client_id='client' AND template_id='campaign:1'");
+        var tied=tasks.post(S,PAYER,"PREVIEW","dense-preview-0002","",request);
+        assertEquals(List.of("TEAM_LIMIT"),tied.get("reasons"));
+        verify(money,never()).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        assertEquals(0,count("HELD")); assertEquals(0,count("work"));
+    }
     @Test void faqCannotBeDroppedOrUpsoldWhenLiveCapacityChanges() {
         var options=tasks.options(S,PAYER);
         assertEquals(false,options.get("activePlan")); assertEquals("fee1",options.get("feeRevision"));
