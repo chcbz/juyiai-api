@@ -1847,6 +1847,16 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals("CAPABILITY_MISMATCH",disabled.get("unavailableReason"));
         assertNull(disabled.get("amount"));assertNull(disabled.get("quoteId"));
         assertEquals(result,request(quote,"after-baseline",intent,OWNER,PAYER,200));
+        // A historical receipt is not admission. Neither the stale index nor the reported
+        // cost profile may keep a disabled installation eligible for the first reservation.
+        var row=price.single();
+        var payment=new AgentTaskExecutionGrantService.Payment(PAYER,(String)row.get("quoteId"),(String)row.get("recommendationId"));
+        var denied=assertThrows(AgentTaskExecutionGrantException.class,()->assignments.assignForDeliberation(
+                scope.owner(),scope.taskId(),"disabled-single-01",SKILLED,1,2,payment));
+        assertEquals(AgentTaskExecutionGrantException.Reason.TASK_QUOTE_UNAVAILABLE,denied.reason());
+        assertUnsigned();
+        for (String table:List.of("economy_task_charge","economy_task_cost_sample","agent_task_bounty_bootstrap_outbox"))
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
         command.remove("scopeConfirmation");command.put("expectedTaskVersion","1");command.put("expectedRequirementRevision","2");
         var changed=request(edit,"revise-scope",command,OWNER,PAYER,200);
         assertEquals("2",changed.get("taskVersion"));assertNull(changed.get("confirmedScope"));
