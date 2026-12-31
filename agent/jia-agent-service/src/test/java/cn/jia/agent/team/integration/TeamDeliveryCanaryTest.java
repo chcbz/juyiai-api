@@ -111,6 +111,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private static final String PREVIEW="preview-request-001", CONFIRM="confirm-request-001";
     private JdbcTemplate db;
     private TeamTasks tasks;
+    private AgentTaskExecutionGrantService assignments;
     private TeamOperations operations;
     private TeamMandates mandates;
     private TeamStore store;
@@ -296,6 +297,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     long balance(String id){return db.queryForObject("SELECT balance_wen FROM economy_account WHERE account_id=?",Long.class,id);}
 
     private void setup(String lead,String worker) throws Exception {
+        setup(lead,worker,new AgentTaskMetaDaoImpl());
+    }
+    private void setup(String lead,String worker,AgentTaskMetaDaoImpl meta) throws Exception {
         this.lead=lead; this.worker=worker;
         String dbName="team_"+UUID.randomUUID().toString().replace("-","");
         admin.execute("CREATE DATABASE "+dbName+" CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin");
@@ -375,7 +379,6 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         config.addMapper(cn.jia.chat.mapper.ChatConversationMapper.class);
         config.addMapper(cn.jia.chat.mapper.AgentTaskThreadMapper.class);
         var sql = new SqlSessionTemplate(factory.getObject());
-        var meta = new AgentTaskMetaDaoImpl();
         ReflectionTestUtils.setField(meta, "baseMapper", sql.getMapper(AgentTaskMetaMapper.class));
         var members = new AgentTaskMemberDaoImpl(sql.getMapper(AgentTaskMemberMapper.class));
         var work = new AgentTaskWorkItemDaoImpl(sql.getMapper(AgentTaskWorkItemMapper.class));
@@ -506,10 +509,17 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     ""","rel-"+id,OWNER,scope.taskId(),id,TENANT,CLIENT);
         }
         var legacy=new AgentLegacyTaskCompatibilityService(meta,members,work,identities,tx,actualEvents);
+        ReflectionTestUtils.setField(legacy,"teams",store);
+        var quoteRows=sql.getMapper(EconomyTaskBillingMapper.class);
+        var billing=transactional(new TaskBillingServiceImpl(quoteRows,ledger,posting,new ObjectMapper(),
+                mock(cn.jia.economy.pricing.TaskPricingService.class)),TaskBillingService.class);
         var catalogue=new AgentTaskExecutionGrantServiceImpl(grants,
                 new AgentTaskBountyBootstrapOutboxDaoImpl(sql.getMapper(AgentTaskBountyBootstrapOutboxMapper.class)),
-                links,workspace,legacy,identities,tx,new ObjectMapper(),requirements,mock(TaskBillingService.class),meta,hosting,
+                links,workspace,legacy,identities,tx,new ObjectMapper(),requirements,billing,meta,hosting,
                 mock(cn.jia.agent.service.recommendation.ScopedBenchmarkEnrollment.class));
+        catalogue.setAssigneeAuthority(guards);
+        catalogue.setDeliberationRuntime(ready);
+        assignments=catalogue;
         var materials=new TeamMaterials(catalogue,requirements,workspace,links);
         var funding=new PersistedFundedBountyLegacyGuard(sql.getMapper(AgentTaskFundingMapper.class),source);
         var plans=new TeamPlans(policy,store);
@@ -602,10 +612,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     search.refresh();
                 }
             } else single=RecommendationHttpTestWiring.offline(tx,details,skills,inputs);
-            var quoteRows=sql.getMapper(EconomyTaskBillingMapper.class);
             var batches=transactional(new TaskQuoteBatchStore(quoteRows,new ObjectMapper()),TaskQuoteBatches.class);
-            var billing=transactional(new TaskBillingServiceImpl(quoteRows,ledger,posting,new ObjectMapper(),
-                    mock(cn.jia.economy.pricing.TaskPricingService.class)),TaskBillingService.class);
             beans.registerSingleton("catalogue",catalogue);
             ReflectionTestUtils.invokeMethod(requirements,"scopeDependencies",beans.getBeanProvider(AgentTaskExecutionGrantService.class),meta);
             ReflectionTestUtils.invokeMethod(requirements,"confirmationActor",new AuthenticatedRequirementConfirmationActor(partition));
@@ -1871,6 +1878,72 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                   AND c.quote_id=? AND c.reserve_transaction_id=? AND c.amount_wen=160
                   AND c.state='CAPTURED' AND c.terminal_transaction_id IS NOT NULL AND t.outcome='CAPTURED'
                 """,Integer.class,TENANT,CLIENT,OWNER,scope.taskId(),PAYER,offer.get("quoteId"),reserve));
+    }
+    @Test void ordinaryOrderSingleCommitsBeforeTeam() throws Exception { competeForOrder(false,false); }
+    @Test void ordinaryOrderTeamCommitsBeforeSingle() throws Exception { competeForOrder(true,false); }
+    @Test void ordinaryOrderTeamRollsBackBeforeSingle() throws Exception { competeForOrder(true,true); }
+    @Test void ordinaryOrderSingleRollsBackBeforeTeam() throws Exception { competeForOrder(false,true); }
+
+    private void competeForOrder(boolean teamFirst,boolean rollback) throws Exception {
+        fresh=true;
+        var meta=spy(new AgentTaskMetaDaoImpl());
+        setup("owner-b","owner-a",meta);startHttp();
+        var result=request("@"+taskPath()+"/quotes","competition-quote-01",
+                Map.of("expectedTaskVersion","0","agentIds",List.of(SKILLED)),OWNER,PAYER,200);
+        var row=(Map<?,?>)((List<?>)result.get("quotes")).getFirst();
+        assertEquals("1",((Map<?,?>)row.get("amount")).get("amountMinor"));
+        var payment=new AgentTaskExecutionGrantService.Payment(PAYER,(String)row.get("quoteId"),(String)row.get("recommendationId"));
+        var offer=confirmation("competition-preview-01",recommendedPreview());
+        assertUnsigned();
+        // Run both admission services on the same root; no additional HTTP route is enabled.
+        java.util.function.Supplier<String> singleSign=()->assignments.assignForDeliberation(scope.owner(),scope.taskId(),
+                "competition-single-01",SKILLED,0,1,payment).getGrantId();
+        java.util.function.Supplier<String> teamSign=()->(String)tasks.post(scope,PAYER,"CONFIRM",CONFIRM,null,offer).get("operationId");
+        var first=teamFirst?teamSign:singleSign;
+        var second=teamFirst?singleSign:teamSign;
+        var waiting=new CountDownLatch(1);
+        var leader=Thread.currentThread();
+        doAnswer(call->{
+            if(Thread.currentThread()!=leader) waiting.countDown();
+            return call.callRealMethod();
+        }).when(meta).findByTaskIdForUpdateInOwnerScope(TENANT,CLIENT,OWNER,scope.taskId());
+        try(var pool=Executors.newSingleThreadExecutor()) {
+            var contender=new FutureTask<>(second::get);
+            var receipt=new org.springframework.transaction.support.TransactionTemplate(transactions).execute(status->{
+                var id=first.get();
+                assertNotNull(id);
+                assertEquals(teamFirst?1840:1999,balance("test-wallet"));
+                pool.execute(contender);
+                // Do not commit until the competing transaction has reached the real SELECT FOR UPDATE.
+                assertDoesNotThrow(()->{assertTrue(waiting.await(10,TimeUnit.SECONDS));});
+                assertFalse(contender.isDone());
+                if(rollback) status.setRollbackOnly();
+                return id;
+            });
+            if(rollback) {
+                var committed=contender.get(15,TimeUnit.SECONDS);
+                assertNotNull(committed);assertEquals(committed,second.get());
+            } else {
+                var failure=assertThrows(ExecutionException.class,()->contender.get(15,TimeUnit.SECONDS)).getCause();
+                if(teamFirst) assertEquals(AgentTaskExecutionGrantException.Reason.BAD_REQUEST,
+                        assertInstanceOf(AgentTaskExecutionGrantException.class,failure).reason());
+                else assertEquals("PLAN_STALE",assertInstanceOf(TeamFailure.class,failure).code());
+                assertEquals(receipt,first.get());
+            }
+        }
+        boolean teamWon=teamFirst!=rollback;
+        assertEquals(teamWon?1840:1999,balance("test-wallet"));
+        for(String table:List.of("economy_task_charge","economy_transaction","economy_escrow","agent_task_execution_grant"))
+            assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+        assertEquals(1,db.queryForObject("""
+                SELECT COUNT(*) FROM economy_task_charge WHERE tenant_id=? AND client_id=? AND owner_jiacn=?
+                  AND task_id=? AND payer_user_id=? AND quote_id=? AND amount_wen=? AND state='HELD'
+                """,Integer.class,TENANT,CLIENT,OWNER,scope.taskId(),PAYER,teamWon?offer.get("quoteId"):payment.quoteId(),teamWon?160:1));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_task_execution_grant WHERE state='ACTIVE' AND executor_owner_jiacn='owner-b'",Integer.class));
+        assertEquals(teamWon?2:1,db.queryForObject("SELECT COUNT(*) FROM agent_task_member",Integer.class));
+        assertEquals(teamWon?1:0,db.queryForObject("SELECT COUNT(*) FROM agent_team_run",Integer.class));
+        assertEquals(teamWon?1:0,db.queryForObject("SELECT COUNT(*) FROM economy_team_allocation",Integer.class));
+        assertEquals(teamWon?0:1,db.queryForObject("SELECT COUNT(*) FROM agent_task_bounty_bootstrap_outbox",Integer.class));
     }
     @Test void ordinaryOrderOwnedTeam() throws Exception { fresh=true; exercise(OWNER,OWNER); }
     @Test void ordinaryOrderOwnedLead() throws Exception { fresh=true; exercise(OWNER,"owner-a"); }
