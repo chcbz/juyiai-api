@@ -261,6 +261,25 @@ class TaskQueryVectorsTest {
         assertEquals(List.of("cyf.task.feature.cache{operation=recommendation, path=miss}","cyf.task.feature.encode{operation=recommendation, outcome=ok}",
                 "cyf.task.feature.cache{operation=quote, path=hit}","cyf.task.feature.cache{operation=quote, path=miss}","cyf.task.feature.encode{operation=quote, outcome=invalid}"),events);
     }
+    @Test void slowProducerIsSharedAcrossOperationsAndOnlyMeasuredOnce() throws Exception {
+        var entered = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        var vectors = cache(() -> {
+            calls.incrementAndGet();
+            entered.countDown();
+            try { Thread.sleep(850); }
+            catch (InterruptedException e) { throw new AssertionError(e); }
+            return VALUE;
+        });
+        var text = input("private producer fixture");
+        var first = vectors.encode(OWNER, text).toFuture();
+        assertTrue(entered.await(5, TimeUnit.SECONDS));
+        var other = vectors.encodeQuote(OWNER, text).toFuture();
+        assertSame(VALUE, first.get(5, TimeUnit.SECONDS));
+        assertSame(VALUE, other.get(5, TimeUnit.SECONDS));
+        assertSame(VALUE, vectors.encode(OWNER, text).block());
+        assertEquals(1, calls.get());
+    }
     @Test void failedEncodingIsNotACompletedEntry() {
         var calls = new AtomicInteger(); var c = cache(() -> {
             if (calls.getAndIncrement() == 0) throw new TaskFeatureEncoder.Unavailable(); return VALUE;
@@ -280,8 +299,106 @@ class TaskQueryVectorsTest {
         try {
             assertTrue(entered.await(5, TimeUnit.SECONDS));
             var other = c.encode(OWNER, input("x")).toFuture(); first.cancel(true);
+            var waiting = c.encode(OWNER, input("waiting")).toFuture();
+            assertFalse(waiting.isDone());
             assertThrows(TaskFeatureEncoder.Unavailable.class, () -> c.encode(OWNER, input("different")).block());
+            assertTrue(waiting.cancel(true));
             release.countDown(); assertSame(VALUE, other.get(5, TimeUnit.SECONDS)); assertEquals(1, calls.get());
+        } finally { release.countDown(); }
+    }
+    private static void await(CountDownLatch gate) {
+        try { assertTrue(gate.await(5, TimeUnit.SECONDS)); }
+        catch (InterruptedException e) { throw new AssertionError(e); }
+    }
+    @Test void queuedQuoteSharesOneProducerAndOnlyLastCancellationFreesItsPlace() throws Exception {
+        var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        var c = cache(() -> {
+            if (calls.incrementAndGet() == 1) { entered.countDown(); await(release); }
+            return VALUE;
+        });
+        var active = c.encode(OWNER, input("active")).toFuture();
+        try {
+            await(entered);
+            var abandoned = c.encodeQuote(OWNER, input("abandoned")).toFuture();
+            assertTrue(abandoned.cancel(true));
+            var first = c.encode(OWNER, input("shared")).toFuture();
+            var quote = c.encodeQuote(OWNER, input("shared")).toFuture();
+            assertTrue(first.cancel(true));
+            assertFalse(quote.isDone());
+            for (var other : List.of(new Actor("u", "1", "client", "owner"),
+                    new Actor("u", "0", "other", "owner"), new Actor("v", "0", "client", "other"))) {
+                assertThrows(TaskFeatureEncoder.Unavailable.class, () -> c.encode(other, input("shared")).block());
+            }
+            var late = c.encode(OWNER, input("shared")).toFuture();
+            assertEquals(1, calls.get());
+            release.countDown();
+            assertSame(VALUE, active.get(5, TimeUnit.SECONDS));
+            assertSame(VALUE, quote.get(5, TimeUnit.SECONDS));
+            assertSame(VALUE, late.get(5, TimeUnit.SECONDS));
+            assertSame(VALUE, c.encodeQuote(OWNER, input("shared")).block());
+            assertEquals(2, calls.get());
+        } finally { release.countDown(); }
+    }
+    @Test void failedEncoderReleasesInOrderAndNeverCachesTheFailure() throws Exception {
+        var entered = new CountDownLatch(2); var release = new CountDownLatch(1);
+        var hold = new CountDownLatch(1); var head = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        var encoder = new TaskFeatureEncoder() {
+            public Identity identity() { return ID; }
+            public Vector encode(String text) {
+                calls.incrementAndGet();
+                if (text.contains("hold")) { entered.countDown(); await(hold); }
+                if (text.contains("fail")) { entered.countDown(); await(release); throw new Unavailable(); }
+                if (text.contains("head")) { head.countDown(); await(hold); }
+                return VALUE;
+            }
+        };
+        var c = new TaskQueryVectors(encoder, 4, 2, Duration.ofMinutes(1));
+        var held = c.encode(OWNER, input("hold")).toFuture();
+        var failed = c.encode(OWNER, input("fail")).toFuture();
+        try {
+            await(entered);
+            var first = c.encodeQuote(OWNER, input("head")).toFuture();
+            var second = c.encode(OWNER, input("tail")).toFuture();
+            assertThrows(TaskFeatureEncoder.Unavailable.class, () -> c.encodeQuote(OWNER, input("excess")).block());
+            release.countDown();
+            assertInstanceOf(TaskFeatureEncoder.Unavailable.class,
+                    assertThrows(java.util.concurrent.ExecutionException.class, () -> failed.get(5, TimeUnit.SECONDS)).getCause());
+            await(head);
+            assertFalse(second.isDone()); assertEquals(3, calls.get());
+            hold.countDown();
+            for (var x : List.of(held, first, second)) assertSame(VALUE, x.get(5, TimeUnit.SECONDS));
+            assertEquals(4, calls.get());
+            assertThrows(TaskFeatureEncoder.Unavailable.class, () -> c.encode(OWNER, input("fail")).block());
+            assertEquals(5, calls.get());
+        } finally { release.countDown(); hold.countDown(); }
+    }
+    @Test void queuedInputCannotCallAReplacementModelUnderThePreviousKey() throws Exception {
+        var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
+        var model = new java.util.concurrent.atomic.AtomicReference<>(ID);
+        var calls = new AtomicInteger();
+        var encoder = new TaskFeatureEncoder() {
+            public Identity identity() { return model.get(); }
+            public Vector encode(String text) {
+                var atStart = identity(); calls.incrementAndGet(); entered.countDown(); await(release);
+                return new Vector(atStart, new float[]{1});
+            }
+        };
+        var c = new TaskQueryVectors(encoder, 1, 1, Duration.ofMinutes(1));
+        var active = c.encode(OWNER, input("active")).toFuture();
+        try {
+            await(entered);
+            var queued = c.encodeQuote(OWNER, input("queued")).toFuture();
+            assertFalse(queued.isDone());
+            model.set(new TaskFeatureEncoder.Identity("new", "fixture", 1));
+            release.countDown();
+            assertEquals(ID, active.get(5, TimeUnit.SECONDS).identity());
+            assertInstanceOf(TaskFeatureEncoder.Unavailable.class,
+                    assertThrows(java.util.concurrent.ExecutionException.class, () -> queued.get(5, TimeUnit.SECONDS)).getCause());
+            assertEquals(1, calls.get());
+            assertEquals(model.get(), c.encodeQuote(OWNER, input("queued")).block().identity());
+            assertEquals(2, calls.get());
         } finally { release.countDown(); }
     }
     @Test void textIsNormalizedAndTruncatedOnUnicodeBoundaries() {
