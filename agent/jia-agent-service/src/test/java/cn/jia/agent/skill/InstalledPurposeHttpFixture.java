@@ -102,7 +102,7 @@ public final class InstalledPurposeHttpFixture {
                 INSERT INTO economy_skill_purchase_quote(quote_id,actor_type,actor_id,idempotency_key,request_hash,product_version_id,target_agent_id,
                   expected_agent_version,expected_price_wen,approved_permissions_manifest,approved_permissions_sha256,deployment_restriction,expires_at,tenant_id,client_id,create_time)
                 VALUES(?,'USER',?,?,UNHEX(?),'rec-version',?,1,0,'[]',UNHEX(?),'NONE',10,?,?,1)
-                """,quote,owner,quote,HASH,agent,HASH,tenant,client);
+                """,quote,owner,java.util.UUID.randomUUID().toString(),HASH,agent,HASH,tenant,client);
         db.update("""
                 INSERT INTO economy_skill_order(order_id,quote_id,product_version_id,target_agent_id,buyer_type,buyer_id,seller_type,seller_id,
                   price_wen,expected_agent_version,permission_grant_version,approved_permissions_manifest,approved_permissions_sha256,status,tenant_id,client_id,held_at,active_at,update_time)
