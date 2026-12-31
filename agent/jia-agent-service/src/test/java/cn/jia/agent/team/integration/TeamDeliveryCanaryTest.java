@@ -403,17 +403,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         external=transactional(policies,AgentExternalServicePolicyService.class);
         for(String x:agents()) {
             String id="agt_"+x.repeat(32), owner=provider(id);
-            db.update("""
-                    INSERT INTO agent_persona_binding(id,jiacn,persona_code,agent_id,bound_at,status,tenant_id,client_id,create_time,update_time)
-                    VALUES (?,?,?,?,1,1,?,?,1,1)
-                    """,binding(id),owner,"persona-"+x,id,TENANT,CLIENT);
-            db.update("""
-                    INSERT INTO agent_identity_registry(canonical_agent_id,canonical_type,lifecycle_status,client_id,owner_jiacn,tenant_id,
-                     binding_id,provisioned_at,activated_at,audit_reason,create_time,update_time)
-                    VALUES (?,'OPAQUE','ACTIVE',?,?,?,?,1,1,'isolated-canary',1,1)
-                    """,id,CLIENT,owner,TENANT,binding(id));
-            db.update("INSERT INTO agent_runtime(id,agent_id,name,owner_jiacn,binding_id,status,tenant_id,client_id) VALUES (?,?,?,?,?,'offline',?,?)",
-                    binding(id),id,"Agent-"+x,owner,binding(id),TENANT,CLIENT);
+            addOfflineIdentity(id,owner,binding(id),x);
         }
         var hosting=new cn.jia.agent.hosting.HostingRentWorkAdmission(sql.getMapper(cn.jia.economy.mapper.EconomyHostingRentMapper.class),true);
         var env=greyEnvironment(true);
@@ -636,6 +626,19 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         }
         assertEquals(3,policy.newOrder(scope).maxMembers());
         assertTrue(close.ready(scope) && nativeService.ready(scope) && chat.ready(scope));
+    }
+    private void addOfflineIdentity(String id,String owner,long bindingId,String label) {
+        db.update("""
+                INSERT INTO agent_persona_binding(id,jiacn,persona_code,agent_id,bound_at,status,tenant_id,client_id,create_time,update_time)
+                VALUES (?,?,?,?,1,1,?,?,1,1)
+                """,bindingId,owner,"persona-"+label,id,TENANT,CLIENT);
+        db.update("""
+                INSERT INTO agent_identity_registry(canonical_agent_id,canonical_type,lifecycle_status,client_id,owner_jiacn,tenant_id,
+                 binding_id,provisioned_at,activated_at,audit_reason,create_time,update_time)
+                VALUES (?,'OPAQUE','ACTIVE',?,?,?,?,1,1,'isolated-canary',1,1)
+                """,id,CLIENT,owner,TENANT,bindingId);
+        db.update("INSERT INTO agent_runtime(id,agent_id,name,owner_jiacn,binding_id,status,tenant_id,client_id) VALUES (?,?,?,?,?,'offline',?,?)",
+                bindingId,id,"Agent-"+label,owner,bindingId,TENANT,CLIENT);
     }
     private static long binding(String id) { return id.equals("agt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?1:id.equals("agt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")?2:id.equals("agt_dddddddddddddddddddddddddddddddd")?4:3; }
     private Map<String,Object> preview() {
@@ -1907,6 +1910,43 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                   AND c.quote_id=? AND c.reserve_transaction_id=? AND c.amount_wen=160
                   AND c.state='CAPTURED' AND c.terminal_transaction_id IS NOT NULL AND t.outcome='CAPTURED'
                 """,Integer.class,TENANT,CLIENT,OWNER,scope.taskId(),PAYER,offer.get("quoteId"),reserve));
+    }
+    @Test void ordinaryOrderThirdPageExternalTeamSurvivesLookupAndSettlesOnce() throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a");startHttp();
+        // Eligible for the owner picker, not for execution. No simulated session, offer or team permission.
+        var offline=new ArrayList<String>();
+        for (int i=0;i<128;i++) {
+            String id="agt_%032x".formatted(i+1);
+            addOfflineIdentity(id,OWNER,100+i,"offline-"+i);
+            offline.add(id);
+        }
+        String picker="@"+taskPath()+"/assignee-candidates?pageSize=50";
+        var actual=new ArrayList<String>();
+        String cursor="";
+        for (int count:List.of(50,50,30)) {
+            var page=request(picker+(cursor.isEmpty()?"":"&afterAgentId="+cursor),"",null,OWNER,PAYER,200);
+            var items=(List<?>)page.get("items");
+            assertEquals(count,items.size());
+            for (var item:items) actual.add((String)((Map<?,?>)item).get("agentId"));
+            cursor=(String)page.get("nextAfterAgentId");
+            assertEquals(count==50?actual.getLast():null,cursor);
+        }
+        assertEquals(offline,actual.subList(0,128));
+        assertEquals(List.of("agt_"+"a".repeat(32),"agt_"+"b".repeat(32)),actual.subList(128,130));
+        var draft=recommendedPreview();
+        var limited=request("/previews","first-page-only-001",draft,OWNER,PAYER,200);
+        assertEquals(List.of("TEAM_LIMIT"),limited.get("reasons"));
+        assertUnsigned();
+        services.getEnvironment().getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource(
+                "three-page-fixture",Map.of("cyf.team.search-budget","130")));
+        var result=request("/previews",PREVIEW,draft,OWNER,PAYER,200);
+        var offer=confirmationFields(result);
+        assertEquals(preview().get("preferences"),offer.get("assignments"));
+        assertEquals(2,((List<?>)result.get("candidates")).size());
+        assertEquals(result,request("/operations/request",PREVIEW,null,OWNER,PAYER,200));
+        assertEquals(result,request("/previews",PREVIEW,draft,OWNER,PAYER,200));
+        assertUnsigned();
+        finishPricedTeam(offer);
     }
     @Test void ordinaryOrderExpiredPreviewRequiresFreshQuoteButKeepsSignedReceipt() throws Exception {
         fresh=true;notice=true;setup("owner-b","owner-a");startHttp();
