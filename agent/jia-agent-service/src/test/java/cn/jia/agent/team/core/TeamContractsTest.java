@@ -63,6 +63,29 @@ class TeamContractsTest {
         assertEquals("TEAM_LIMIT",assertThrows(TeamFailure.class,()->search(new Pool(rows,false),slots,List.of(),1)).code());
         assertEquals(1,search(new Pool(rows,false),slots,List.of(),2).size());
     }
+    @Test void shortlistRanksOnlyEligibleUnreservedPeopleAndPreservesExplicitSelections() {
+        var rows=new TreeMap<Pick,Ranked>();
+        for (int i=0;i<12;i++) for (var slot:List.of("copy","story")) {
+            String id="agent-"+i;
+            rows.put(new Pick(slot,id),new Ranked(target(slot,"B",id,10+i),i/2,i%2));
+        }
+        var pool=new Pool(rows,false);
+        var slots=List.of("copy","story");
+        var all=pool.recommended(slots,List.of(),List.of());
+        assertTrue(all.truncated());
+        assertEquals(16,all.rows().size());
+        assertEquals(56,search(all,slots,List.of(),72).size()); // Eight choices each, never the same binding twice.
+        var pinned=List.of(new Pick("copy","agent-0"));
+        var spare=List.of(new Pick("story","agent-10"));
+        var selected=pool.recommended(slots,pinned,spare);
+        assertEquals(10,selected.rows().size()); // Original preference and alternate plus eight automatic choices.
+        var matches=search(selected,slots,pinned,spare,9);
+        assertEquals(8,matches.size());
+        assertTrue(matches.stream().allMatch(m->m.targets().getFirst().executor().agentId().equals("agent-0")));
+        assertEquals(List.of("agent-11","agent-8","agent-9","agent-6","agent-7","agent-4","agent-5","agent-2"),
+                matches.stream().map(m->m.targets().getLast().executor().agentId()).toList());
+        assertEquals(24,pool.rows().size());
+    }
     @Test void canonicalFormIgnoresSetOrderNotSemanticChanges() {
         String prefix="{\"taskVersion\":\"0\",\"requirementRevision\":\"1\",\"planId\":\"p\",\"planDigest\":\""+HASH+"\",\"quoteId\":\"q\",\"assignments\":[";
         String a="{\"slot\":\"copy\",\"agentId\":\"a\"}", b="{\"slot\":\"story\",\"agentId\":\"b\"}";

@@ -37,6 +37,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
     private TeamStore store;
     private TeamBilling money;
     private TeamPolicy policy;
+    private AgentExternalServicePolicyService external;
     private TeamAuthority access;
     private TeamRecovery recovery;
     private final AtomicReference<AgentTaskExecutionGrantEntity> parent=new AtomicReference<>();
@@ -84,7 +85,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
             String id=call.getArgument(3); locks.add(id);
             return new TaskAssigneeAuthorityService.Target("0","client","owner-"+id,id,binding(id),policyRevision.get());
         });
-        var external=mock(AgentExternalServicePolicyService.class);
+        external=mock(AgentExternalServicePolicyService.class);
         when(external.candidates(eq(S.owner()),eq("task"),isNull(),anyInt())).thenReturn(new AgentExternalServicePolicyService.Candidates(
                 List.of("a","b","c").stream().map(id->new AgentTaskTargetSummaryDTO(id,id,null,false,"ready")).toList(),null));
         when(external.quoteTargets(eq(S.owner()),eq("task"),anyList(),anyBoolean())).thenAnswer(call->{
@@ -178,7 +179,9 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         recovery=new TeamRecovery(store,access,mandates,policy);
         tasks=new TeamTasks(access,store,policy,materials,operations,new TeamPreviews(policy,candidates,materials,plans,signing),mandates,work);
     }
-    private static long binding(String id) { return id.equals("a")?1:id.equals("b")?2:3; }
+    private static long binding(String id) {
+        return id.startsWith("story-")?10+Long.parseLong(id.substring(6)):id.equals("a")?1:id.equals("b")?2:3;
+    }
     private static Map<String,Object> preview() {
         return Map.of("taskVersion","7","requirementRevision","1","goals",List.of("shots","social"),"mode","MANUAL",
                 "preferences",List.of(Map.of("slot","copy","agentId","b"),Map.of("slot","story","agentId","a")),
@@ -212,6 +215,48 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         return (String)authorize(160,List.of("a","c")).get("mandateId");
     }
     private int count(String kind) { return db.queryForObject("SELECT COUNT(*) FROM probe WHERE kind=?",Integer.class,kind); }
+    @Test void recommendationReadsNextAuthorizedPageOnlyWithinBudgetAndDoesNotPageForManual() {
+        var first=new ArrayList<AgentTaskTargetSummaryDTO>();
+        for(int i=0;i<50;i++) first.add(new AgentTaskTargetSummaryDTO("0"+i,"Name",null,false,"ready"));
+        var next=new AgentExternalServicePolicyService.Candidates(List.of("a","b").stream()
+                .map(id->new AgentTaskTargetSummaryDTO(id,id,null,false,"ready")).toList(),null);
+        when(external.candidates(S.owner(),"task",null,50)).thenReturn(new AgentExternalServicePolicyService.Candidates(first,"049"));
+        when(external.candidates(S.owner(),"task","049",2)).thenReturn(next);
+        var request=new HashMap<>(preview()); request.remove("preferences"); request.put("mode","RECOMMENDED");
+        var limited=tasks.post(S,PAYER,"PREVIEW","limited-preview-01","",request);
+        assertEquals(List.of("TEAM_LIMIT"),limited.get("reasons"));
+        verify(external,never()).candidates(eq(S.owner()),eq("task"),eq("049"),anyInt());
+        when(policy.newOrder(S)).thenReturn(new TeamPolicy.Rules("r1","fee1",2,2,52,2,600,List.of(2),List.of("campaign:1"),true));
+        var found=tasks.post(S,PAYER,"PREVIEW","paged-preview-0001","",request);
+        assertEquals("160",found.get("totalWen"));
+        assertEquals(preview().get("preferences"),found.get("assignments"));
+        verify(external).candidates(S.owner(),"task","049",2);
+        clearInvocations(external);
+        confirmBody();
+        verify(external,never()).candidates(any(),anyString(),any(),anyInt());
+        assertEquals(0,count("HELD")); assertEquals(0,count("work"));
+    }
+    @Test void shortlistFiltersOfflineAndUnpricedBeforeRankingAndKeepsOutOfBandPreference() {
+        var page=new ArrayList<AgentTaskTargetSummaryDTO>();
+        for (String id:List.of("a","b")) page.add(new AgentTaskTargetSummaryDTO(id,id,null,false,"ready"));
+        for (int i=0;i<10;i++) {
+            String id="story-"+i;
+            page.add(new AgentTaskTargetSummaryDTO(id,id,null,false,"ready"));
+            db.update("INSERT INTO agent_team_capability VALUES ('0','client',?,?,?,'campaign:1','story','v1',?,1,1,1,?,0,?)",
+                    "owner-"+id,id,binding(id),HASH,20+i,Long.MAX_VALUE);
+        }
+        offlineAgents.add("story-9");
+        unpriced.add(new TeamBilling.Member("story","story-8","owner-story-8",binding("story-8")));
+        when(external.candidates(S.owner(),"task",null,50)).thenReturn(new AgentExternalServicePolicyService.Candidates(page,null));
+        var request=new HashMap<>(preview()); request.remove("preferences"); request.put("mode","RECOMMENDED");
+        var ranked=tasks.post(S,PAYER,"PREVIEW","ranked-preview-001","",request);
+        assertEquals(List.of(Map.of("slot","copy","agentId","b"),Map.of("slot","story","agentId","story-7")),ranked.get("assignments"));
+        assertEquals(9,((List<?>)ranked.get("candidates")).size());
+        request.put("preferences",List.of(Map.of("slot","story","agentId","a")));
+        var pinned=tasks.post(S,PAYER,"PREVIEW","pinned-preview-001","",request);
+        assertEquals(preview().get("preferences"),pinned.get("assignments"));
+        assertEquals(0,count("HELD")); assertEquals(0,count("work"));
+    }
     @Test void faqCannotBeDroppedOrUpsoldWhenLiveCapacityChanges() {
         var options=tasks.options(S,PAYER);
         assertEquals(false,options.get("activePlan")); assertEquals("fee1",options.get("feeRevision"));

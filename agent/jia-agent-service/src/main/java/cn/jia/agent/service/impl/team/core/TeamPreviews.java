@@ -36,7 +36,8 @@ public class TeamPreviews {
         List<Match> matches;
         try {
             pool=candidates.pool(s,template,required,manual?0:rules.searchBudget(),false);
-            matches=search(pool,template.slots(),preferences,manual?8:rules.searchBudget());
+            if (!manual) pool=pool.recommended(template.slots(),preferences,alt);
+            matches=search(pool,template.slots(),preferences,alt,manual?8:rules.searchBudget());
         } catch (TeamFailure failure) {
             if (!Set.of("NOT_ELIGIBLE","TEAM_LIMIT").contains(failure.code())) throw failure;
             return unavailable(replacement,failure.code());

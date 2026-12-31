@@ -39,7 +39,34 @@ public class TeamCandidates {
         }
     }
     public record Ranked(Target target,int quality,int queue) {}
+    private static final int RECOMMENDED_PER_SLOT=8;
+    private static final Comparator<Ranked> RANK=Comparator.comparingInt(Ranked::quality).reversed()
+            .thenComparingInt(Ranked::queue).thenComparing(r->r.target().executor().agentId(),TeamJson.UTF8);
     public record Pool(Map<Pick,Ranked> rows,boolean truncated) {
+        /** Shortlist after eligibility and pricing, never before. Explicit alternates stay in the read guard. */
+        public Pool recommended(List<String> slots,List<Pick> preferences,List<Pick> alternates) {
+            var selected=new TreeMap<Pick,Ranked>();
+            var reservedBindings=new HashSet<Long>();
+            var reservedIds=new HashSet<String>();
+            for (var group:List.of(preferences,alternates)) for (var pick:group) {
+                var row=rows.get(pick);
+                if (row==null) throw new TeamFailure("NOT_ELIGIBLE");
+                selected.put(pick,row);
+                reservedBindings.add(row.target().executor().bindingId());
+                reservedIds.add(pick.agentId());
+            }
+            boolean limited=truncated;
+            for (String slot:slots) {
+                if (preferences.stream().anyMatch(p->p.slot().equals(slot))) continue;
+                var choices=rows.entrySet().stream().filter(e->e.getKey().slot().equals(slot)
+                        && !reservedIds.contains(e.getKey().agentId())
+                        && !reservedBindings.contains(e.getValue().target().executor().bindingId()))
+                        .sorted(Map.Entry.comparingByValue(RANK)).limit(RECOMMENDED_PER_SLOT+1).toList();
+                limited|=choices.size()>RECOMMENDED_PER_SLOT;
+                choices.stream().limit(RECOMMENDED_PER_SLOT).forEach(e->selected.put(e.getKey(),e.getValue()));
+            }
+            return new Pool(selected,limited);
+        }
         public List<Target> targets(Collection<Pick> picks) {
             return picks.stream().sorted().map(p->{
                 var entry=rows.get(p);
@@ -70,14 +97,14 @@ public class TeamCandidates {
     Pool lockMandateBindings(TeamScope s,TeamTemplates.Template template,Collection<Pick> required) {
         return pool(s,template,required,0,Check.MANDATE_BINDINGS);
     }
-    private boolean online(Executor e) {
-        return runtime.ready(new TaskDeliberationRuntimeLookup.Scope(e.tenantId(),e.clientId(),e.ownerJiacn(),e.agentId()));
+    private static TaskDeliberationRuntimeLookup.Scope scope(Executor e) {
+        return new TaskDeliberationRuntimeLookup.Scope(e.tenantId(),e.clientId(),e.ownerJiacn(),e.agentId());
     }
     void requireMandateRuntime(TeamScope s,String template,List<Target> targets,List<Target> alternates) {
         var route=teamPolicy.provider(Route.class);
         try {
             for (var group:List.of(targets,alternates)) for (var target:group) {
-                if (!online(target.executor()) || !route.available(s,template,target)) throw TeamReadinessPending.runtime();
+                if (!runtime.ready(scope(target.executor())) || !route.available(s,template,target)) throw TeamReadinessPending.runtime();
             }
         } catch (AgentTaskExecutionGrantException | AgentBizException | HostingRentApplicationException rejected) {
             throw stale();
@@ -89,9 +116,17 @@ public class TeamCandidates {
         required.forEach(p->{require(template.slots().contains(p.slot())); ids.add(p.agentId());});
         boolean truncated=false;
         if (discover>0) {
-            var page=policy.candidates(s.owner(),s.taskId(),null,Math.min(50,discover));
-            truncated=page.nextAfterAgentId()!=null;
-            page.items().forEach(c->ids.add(c.agentId()));
+            String after=null;
+            int remaining=discover;
+            do {
+                var page=policy.candidates(s.owner(),s.taskId(),after,Math.min(50,remaining));
+                page.items().forEach(c->ids.add(c.agentId()));
+                remaining-=page.items().size();
+                String next=page.nextAfterAgentId();
+                if (next!=null && (page.items().isEmpty() || next.equals(after))) throw unavailable();
+                after=next;
+            } while (after!=null && remaining>0);
+            truncated=after!=null;
         }
         if (ids.isEmpty()) return new Pool(Map.of(),truncated);
         boolean checkRuntime=check!=Check.MANDATE_BINDINGS;
@@ -101,10 +136,16 @@ public class TeamCandidates {
             if (lock) for (String id:ids) locked.put(id,authority.lockForAssignment(s.tenantId(),s.clientId(),s.ownerJiacn(),id));
             var exact=policy.quoteTargets(s.owner(),s.taskId(),List.copyOf(ids),lock);
             var seen=new HashSet<String>();
-            var result=new TreeMap<Pick,Ranked>();
+            var requested=new HashSet<TaskDeliberationRuntimeLookup.Scope>();
             for (var q:exact) {
                 if (!ids.contains(q.agent()) || !seen.add(q.agent()) || !TeamPlan.id(q.provider()) || q.binding()<=0
                         || (s.ownerJiacn().equals(q.provider()) ? q.externalPolicyRevision()!=0 : q.externalPolicyRevision()<=0)) throw stale();
+                if (discover>0) requested.add(new TaskDeliberationRuntimeLookup.Scope(s.tenantId(),s.clientId(),q.provider(),q.agent()));
+            }
+            // Observe the live session set once per recommendation. Signing still rechecks under lock.
+            var ready=discover>0?runtime.readyScopes(requested):Set.of();
+            var result=new TreeMap<Pick,Ranked>();
+            for (var q:exact) {
                 var e=new Executor(s.tenantId(),s.clientId(),q.provider(),q.agent(),q.binding());
                 if (lock) {
                     var target=locked.get(q.agent());
@@ -112,7 +153,7 @@ public class TeamCandidates {
                     if (!e.equals(new Executor(target.tenantId(),target.clientId(),target.ownerJiacn(),target.agentId(),target.bindingId()))
                             || (revision==null ? 0L : revision)!=q.externalPolicyRevision()) throw stale();
                 }
-                if (checkRuntime && !online(e)) continue;
+                if (checkRuntime && !(discover>0?ready.contains(scope(e)):runtime.ready(scope(e)))) continue;
                 var profile=agents.findByAgentId(e.agentId());
                 String name=e.agentId();
                 if (profile!=null && e.tenantId().equals(profile.getTenantId()) && e.clientId().equals(profile.getClientId())
@@ -167,12 +208,15 @@ public class TeamCandidates {
     public record Match(List<Target> targets,long quality,long queue) {}
     /** Pinned slots never fall back. Budget counts visited edges, not only successful complete matches. */
     public static List<Match> search(Pool pool,List<String> slots,Collection<Pick> allowed,int budget) {
+        return search(pool,slots,allowed,List.of(),budget);
+    }
+    public static List<Match> search(Pool pool,List<String> slots,Collection<Pick> allowed,List<Pick> alternates,int budget) {
         var choices=new HashMap<String,List<Ranked>>();
         for (String slot:slots) {
             var pin=allowed.stream().filter(p->p.slot().equals(slot)).toList();
-            choices.put(slot,pool.rows().entrySet().stream().filter(e->slot.equals(e.getKey().slot()) && (pin.isEmpty() || pin.contains(e.getKey())))
-                    .map(Map.Entry::getValue).sorted(Comparator.comparingInt(Ranked::quality).reversed().thenComparingInt(Ranked::queue)
-                            .thenComparing(t->t.target().executor().agentId(),TeamJson.UTF8)).toList());
+            choices.put(slot,pool.rows().entrySet().stream().filter(e->slot.equals(e.getKey().slot())
+                    && (pin.isEmpty() || pin.contains(e.getKey())) && !alternates.contains(e.getKey()))
+                    .map(Map.Entry::getValue).sorted(RANK).toList());
         }
         var matches=new ArrayList<Match>();
         explore(choices,slots,new ArrayList<>(),new int[]{budget},matches);
