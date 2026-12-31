@@ -14,15 +14,20 @@ import java.util.List;
 final class SpringTaskFeatureEncoder implements TaskFeatureEncoder {
     private final EmbeddingModel model;
     private final Identity identity;
+    private final boolean disabled;
 
     SpringTaskFeatureEncoder(@Lazy EmbeddingModel model,
-            @Value("${jia.agent.task-feature.provider-config-version:openai-gateway-v1}") String generation) {
+            @Value("${jia.agent.task-feature.provider-config-version:openai-gateway-v1}") String generation,
+            @Value("${spring.ai.model.embedding:openai}") String provider) {
+        this.disabled = "none".equalsIgnoreCase(provider);
         this.model = model;
         this.identity = new Identity(generation, "text-embedding-3-small", 1024);
     }
     @Override public Identity identity() { return identity; }
 
     @Override public Vector encode(String text) {
+        // Do not resolve the lazy transport when embeddings are disabled (including isolated grey).
+        if (disabled) throw new Unavailable();
         try {
             var response = model.embedForResponse(List.of(text));
             if (response == null || response.getMetadata() == null

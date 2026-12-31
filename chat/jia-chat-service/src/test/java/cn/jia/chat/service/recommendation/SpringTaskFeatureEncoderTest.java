@@ -24,6 +24,13 @@ import static org.junit.jupiter.api.Assertions.*;
 class SpringTaskFeatureEncoderTest {
     private static final String MODEL = "text-embedding-3-small";
 
+    @Test void disabledProviderNeverReceivesTaskText() {
+        var model = org.mockito.Mockito.mock(org.springframework.ai.embedding.EmbeddingModel.class);
+        var encoder = new SpringTaskFeatureEncoder(model, "test-generation", "none");
+        assertThrows(TaskFeatureEncoder.Unavailable.class, () -> encoder.encode("private input"));
+        org.mockito.Mockito.verifyNoInteractions(model);
+    }
+
     @Test void successfulExchange() throws Exception { exchange(200, MODEL, 1024); }
     @Test void rejectsDifferentModelEvenAtCorrectDimensions() throws Exception { exchange(200, "other", 1024); }
     @Test void rejectsWrongDimensions() throws Exception { exchange(200, MODEL, 3); }
@@ -62,7 +69,7 @@ class SpringTaskFeatureEncoderTest {
             var model = new OpenAiEmbeddingAutoConfiguration().openAiEmbeddingModel(common, specific,
                     beans.getBeanProvider(ObservationRegistry.class), beans.getBeanProvider(MeterRegistry.class),
                     beans.getBeanProvider(EmbeddingModelObservationConvention.class), beans.getBeanProvider(OpenAiHttpClientBuilderCustomizer.class));
-            var encoder = new SpringTaskFeatureEncoder(model, "test-generation");
+            var encoder = new SpringTaskFeatureEncoder(model, "test-generation", "openai");
             if (status != 200) assertThrows(TaskFeatureEncoder.Unavailable.class, () -> encoder.encode("fixture"));
             else if (!MODEL.equals(returnedModel) || dimensions != 1024)
                 assertThrows(TaskFeatureEncoder.InvalidResult.class, () -> encoder.encode("fixture"));

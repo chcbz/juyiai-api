@@ -2,11 +2,14 @@ package cn.jia;
 
 import cn.jia.core.security.TenantClaimPolicy;
 import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
+import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
+
+import java.util.List;
 
 /** Reject accidental production overrides before creating pools or starting workers. */
 @Configuration(proxyBeanMethods = false)
@@ -23,6 +26,11 @@ class GreyStartupSafetyConfiguration {
                 throw new IllegalStateException("Grey requires one non-production tenant, client and profile");
             }
             Binder settings = Binder.get(env);
+            if (!"none".equals(env.getProperty("spring.ai.model.embedding"))
+                    || !List.of("http://127.0.0.1:19200").equals(settings.bind("spring.elasticsearch.uris",
+                            Bindable.listOf(String.class)).orElse(List.of()))) {
+                throw new IllegalStateException("Grey requires local capability search and disabled embedding transport");
+            }
             if (!"127.0.0.1".equals(env.getProperty("server.address"))
                     || !"127.0.0.1".equals(env.getProperty("spring.data.redis.host"))
                     || !"16479".equals(env.getProperty("spring.data.redis.port"))

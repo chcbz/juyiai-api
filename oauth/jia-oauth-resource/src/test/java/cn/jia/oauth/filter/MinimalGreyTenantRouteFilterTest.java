@@ -70,6 +70,58 @@ class MinimalGreyTenantRouteFilterTest {
         ctx.setClientId("other"); assertFalse(through(open, "POST", path, null));
         ctx.setClientId("local"); ctx.setTenantId("0"); assertFalse(through(open, "GET", path + "/request", null));
     }
+    @Test void freshTaskDiscoveryDoesNotOptIntoTeamOrProviderActions() throws Exception {
+        var ctx = EsContextHolder.getContext();
+        ctx.setTenantId("71901"); ctx.setClientId("local"); ctx.setJiacn("buyer");
+        var jwt = Jwt.withTokenValue("test").header("alg", "none").subject("user")
+                .claim("tenant_id", "71901").claim("client_id", "local").claim("jiacn", "buyer").build();
+        SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(jwt, java.util.List.of()));
+        var filter = new MinimalGreyTenantRouteFilter(true, "71901", "local",
+                java.util.Set.of("81"), java.util.Set.of(), false, true);
+        var canaryOnly = new MinimalGreyTenantRouteFilter(true, "71901", "local", java.util.Set.of("81"));
+        String fresh = "/agent/tasks/82", canary = "/agent/tasks/81", candidates = "/assignee-candidates";
+        assertTrue(through(filter, "GET", fresh + candidates, null));
+        assertTrue(through(filter, "POST", fresh + "/recommend", null));
+        assertFalse(through(canaryOnly, "GET", fresh + candidates, null));
+        assertFalse(through(canaryOnly, "POST", canary + "/recommend", null));
+        assertTrue(through(canaryOnly, "GET", canary + candidates, null));
+        assertTrue(through(filter, "GET", canary + "/team/options", "team-2"));
+        assertFalse(through(filter, "GET", fresh + "/team/options", "team-2"));
+        assertFalse(through(filter, "POST", fresh + "/team/previews", "team-2"));
+        assertFalse(through(filter, "POST", fresh + "/team/confirmations", "team-2"));
+        assertFalse(through(filter, "POST", fresh + candidates, null));
+        assertFalse(through(filter, "GET", fresh + "/recommend", null));
+        assertFalse(through(filter, "GET", "/agent/tasks/082" + candidates, null));
+        assertFalse(through(filter, "POST", "/agent/tasks/082/recommend", null));
+        for (String detail : java.util.List.of(fresh, canary)) {
+            assertFalse(through(filter, "GET", detail + candidates, "team-2"));
+            assertFalse(through(filter, "POST", detail + "/recommend", "team-2"));
+            var page = new MockHttpServletRequest("GET", detail + candidates);
+            page.addParameter("pageSize", "50");
+            var called = new AtomicBoolean();
+            filter.doFilter(page, new MockHttpServletResponse(), (r,s) -> called.set(true));
+            assertTrue(called.get());
+            page.addParameter("afterAgentId", "agt_" + "a".repeat(32));
+            called.set(false);
+            filter.doFilter(page, new MockHttpServletResponse(), (r,s) -> called.set(true));
+            assertTrue(called.get());
+            page.addParameter("pageSize", "1");
+            filter.doFilter(page, new MockHttpServletResponse(), (r,s) -> fail());
+            page.removeParameter("pageSize"); page.addParameter("tenant_id", "0");
+            filter.doFilter(page, new MockHttpServletResponse(), (r,s) -> fail());
+        }
+        var post = new MockHttpServletRequest("POST", fresh + "/recommend");
+        post.setQueryString("client_id=other");
+        filter.doFilter(post, new MockHttpServletResponse(), (r,s) -> fail());
+        ctx.setJiacn("provider");
+        assertFalse(through(filter, "GET", canary + candidates, null));
+        assertFalse(through(filter, "POST", fresh + "/recommend", null));
+        ctx.setJiacn("buyer"); ctx.setClientId("other");
+        assertFalse(through(filter, "GET", fresh + candidates, null));
+        ctx.setClientId("local"); ctx.setTenantId("0");
+        assertFalse(through(filter, "POST", fresh + "/recommend", null));
+    }
+
     @Test void teamCanaryIsOptInAndRequiresExactScopeProtocolAndLane() throws Exception {
         var context=EsContextHolder.getContext(); context.setTenantId("1");context.setClientId("grey-client");
         var jwt=Jwt.withTokenValue("test").header("alg","none").subject("user")

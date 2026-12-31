@@ -40,6 +40,15 @@ class GreyStartupSafetyConfigurationTest {
         }
     }
 
+    @Test void rejectsExternalEmbeddingOrSharedSearchBeforeStartingWorkers() {
+        for (var override : Map.of("spring.ai.model.embedding", "openai",
+                "spring.elasticsearch.uris", "http://127.0.0.1:9200",
+                "spring.elasticsearch.uris[0]", "https://remote.invalid").entrySet()) {
+            assertThrows(IllegalStateException.class, () -> start(Map.of(override.getKey(), override.getValue()), "grey"),
+                    override.getKey());
+        }
+    }
+
     @Test void rejectsUnsafeOverridesBeforeStartingWorkers() {
         assertThrows(IllegalStateException.class, () -> start(Map.of(), "prod", "grey"));
         for (var override : Map.of("CYF_BUSINESS_TENANT_ID", "0", "CYF_BUSINESS_CLIENT_ID", " ",

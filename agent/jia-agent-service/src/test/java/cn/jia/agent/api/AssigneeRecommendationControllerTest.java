@@ -109,6 +109,19 @@ class AssigneeRecommendationControllerTest {
         mvc.perform(post("/agent/tasks/task/recommend").principal(login).contentType(MediaType.APPLICATION_JSON).content(BODY)).andExpect(status().isNotFound());
         verifyNoInteractions(service);
     }
+    @Test void freshFixedTenantTaskForwardsVersionZeroAndPreservesStaleResponse() throws Exception {
+        var owner = new JwtAuthenticationToken(Jwt.withTokenValue("test").header("alg", "none").subject("user")
+                .claim("tenant_id", "71901").claim("client_id", "client").claim("jiacn", "owner").build(), List.of());
+        EsContextHolder.getContext().setTenantId("71901");
+        var actor = cn.jia.agent.hosting.HostingRentHttp.actor(owner);
+        var initial = new Request("0");
+        when(service.recommend(actor, "82", initial)).thenThrow(new Failure(409, "RECOMMENDATION_STALE"));
+        mvc.perform(post("/agent/tasks/82/recommend").principal(owner).contentType(MediaType.APPLICATION_JSON)
+                .content(BODY.replace("\"7\"", "\"0\""))).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("RECOMMENDATION_STALE"));
+        verify(service).recommend(actor, "82", initial);
+    }
+
     @Test void unauthenticatedJwtNeverInvokesRecommendation() throws Exception {
         var unauthenticated = new JwtAuthenticationToken(login.getToken());
         mvc.perform(post("/agent/tasks/task/recommend").principal(unauthenticated).contentType(MediaType.APPLICATION_JSON).content(BODY))

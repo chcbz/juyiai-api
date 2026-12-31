@@ -41,7 +41,9 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
     private final Set<String> policyAgents;
     private final boolean teamSupply;
     private final boolean ordinaryTasks;
-    private static final Pattern ORDINARY_DETAIL = Pattern.compile("/agent/tasks/[1-9][0-9]{0,18}");
+    private static final Pattern ORDINARY_ID = Pattern.compile("[1-9][0-9]{0,18}");
+    private static final Pattern ORDINARY_DETAIL = Pattern.compile("/agent/tasks/" + ORDINARY_ID.pattern());
+    private static final Pattern ORDINARY_RECOMMEND = Pattern.compile(ORDINARY_DETAIL.pattern() + "/recommend");
     private static final Pattern ORDINARY_FILES = Pattern.compile(ORDINARY_DETAIL.pattern() + "/file-links");
     private static final Pattern DRAFT = Pattern.compile("/agent/hall/drafts/hdr_[0-9a-f]{32}(/submit|/discard)?");
     private static final String OPAQUE_AGENT = "agt_[0-9a-f]{32}";
@@ -108,7 +110,7 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
         denied.getWriter().write("{\"code\":\"FIXED_TENANT_ROUTE_UNSUPPORTED\",\"msg\":\"Route is not enabled for the minimal tenant\"}");
     }
 
-    // Only explicitly seeded synthetic tasks. Never allow arbitrary /tasks or a general file-transfer surface.
+    // Only explicitly admitted synthetic tasks. Never allow arbitrary /tasks or a general file-transfer surface.
     private boolean teamRoute(HttpServletRequest http, String path) {
         if (teamCanaries.isEmpty() || greyClient==null || greyClient.isBlank()
                 || !greyClient.equals(EsContextHolder.getContext().getClientId())) return false;
@@ -151,7 +153,7 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
         }
         var m=TEAM_TASK.matcher(path);
         boolean task=m.matches() && teamCanaries.contains(m.group(1));
-        if (task && get && Set.of("events","assignee-candidates").contains(m.group(2))) return true;
+        if (task && get && "events".equals(m.group(2))) return true;
         if (!java.util.Collections.list(http.getHeaders("Team-Protocol")).equals(java.util.List.of("team-2"))
                 || http.getQueryString()!=null) return false;
         if (!task) {
@@ -178,13 +180,30 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
         if (!(SecurityContextHolder.getContext().getAuthentication() instanceof JwtAuthenticationToken jwt)
                 || !jwt.isAuthenticated() || !fixedTenantId.equals(jwt.getToken().getClaims().get("tenant_id"))
                 || !greyClient.equals(jwt.getToken().getClaims().get("client_id"))) return false;
-        if (ordinaryTasks && http.getHeader("Team-Protocol") == null && ordinaryRoute(http, path)) {
+        // Both pickers use the same owner-scoped read without team negotiation. It does not
+        // admit a task to team previews, signing, or any other team operation.
+        if (http.getHeader("Team-Protocol") == null && (candidatePage(http, path)
+                || ordinaryTasks && ordinaryRoute(http, path))) {
             return jwt.getToken().getClaims().get("jiacn") instanceof String owner
                     && !owner.isBlank() && !"0".equals(owner) && owner.equals(EsContextHolder.getContext().getJiacn());
         }
         if (!"GET".equals(http.getMethod())) return false;
         return "/agent/hall/overview".equals(path)
                 || path.matches("/agent/conversations/[1-9][0-9]{0,18}/file-links");
+    }
+
+    private boolean candidatePage(HttpServletRequest http, String path) {
+        if (!"GET".equals(http.getMethod())) return false;
+        var task = TEAM_TASK.matcher(path);
+        if (!task.matches() || !"assignee-candidates".equals(task.group(2))) return false;
+        String id = task.group(1);
+        if (!teamCanaries.contains(id) && !(ordinaryTasks && ORDINARY_ID.matcher(id).matches())) return false;
+        // Check names and cardinality on the same decoded parameters Spring binds. Values,
+        // including bounds and the opaque cursor, belong to the existing candidate service.
+        var params = http.getParameterMap();
+        if (params.isEmpty()) return http.getQueryString() == null;
+        return params.entrySet().stream().allMatch(p -> ("pageSize".equals(p.getKey()) || "afterAgentId".equals(p.getKey()))
+                && p.getValue().length == 1 && !p.getValue()[0].isBlank());
     }
 
     private static boolean ordinaryRoute(HttpServletRequest http, String path) {
@@ -196,6 +215,7 @@ public final class MinimalGreyTenantRouteFilter implements Filter {
         // The draft controller accepts only the optional opaque cursor for list reads.
         if (get && "/agent/hall/drafts".equals(path)) return true;
         if (http.getQueryString() != null) return false;
+        if (post && ORDINARY_RECOMMEND.matcher(path).matches()) return true;
         if (post && Set.of("/agent/tasks/creation-operations/v2", "/agent/tasks/search",
                 "/agent/tasks/status-counts", "/agent/hall/drafts").contains(path)) return true;
         if (get && ("/agent/tasks/creation-operations/v2/request".equals(path)
