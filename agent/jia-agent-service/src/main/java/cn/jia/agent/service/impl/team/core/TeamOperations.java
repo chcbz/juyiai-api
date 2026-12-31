@@ -72,9 +72,14 @@ public class TeamOperations {
     }
     private Map<String,Object> replay(TeamScope s,AgentTaskMetaEntity root,String payer,String op,TeamStore.Operation receipt) {
         var guard=object(receipt.guard());
+        var data=object(receipt.response());
+        boolean pricedPreview="PREVIEW".equals(op) && Boolean.TRUE.equals(data.get("available"));
         if (!guard.isEmpty()) {
             try {
                 var facts=materials.facts(s,root);
+                // A scope or text edit can keep the same files and roster while invalidating this price.
+                if (pricedPreview && (!Long.toString(facts.version()).equals(data.get("taskVersion"))
+                        || !Long.toString(facts.revision()).equals(data.get("requirementRevision")))) throw stale();
                 if (!facts.catalogue().equals(guard.get("catalogue"))) throw stale();
                 for (var source:items(guard,"sources")) if (facts.inputs().stream().noneMatch(i->i.fileId().equals(source.get("fileId"))
                         && i.contentHash().equals(source.get("sha256")) && Integer.toString(i.version()).equals(source.get("version"))
@@ -85,8 +90,7 @@ public class TeamOperations {
                 if (!digest(TeamPlans.bindings(targets)).equals(digest(guard.get("bindings")))) throw stale();
             } catch (TeamFailure lost) { throw stale(); }
         }
-        var data=object(receipt.response());
-        if ("PREVIEW".equals(op) && Boolean.TRUE.equals(data.get("available"))) {
+        if (pricedPreview) {
             if (guard.isEmpty() || !candidates.previewAvailable(s,payer,text(data,"quoteId"),text(data,"planDigest"))) throw stale();
         }
         return data;

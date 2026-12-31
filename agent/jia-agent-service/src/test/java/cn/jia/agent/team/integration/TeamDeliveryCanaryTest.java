@@ -920,7 +920,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         return confirmation(key,preview());
     }
     private Map<String,Object> confirmation(String key, Map<String,Object> input) throws Exception {
-        var p=request("/previews",key,input,OWNER,PAYER,200);
+        return confirmationFields(request("/previews",key,input,OWNER,PAYER,200));
+    }
+    private Map<String,Object> confirmationFields(Map<String,Object> p) {
         assertEquals(true,p.get("available"));assertEquals("160",p.get("totalWen"));
         var body=new HashMap<>(p);
         body.keySet().retainAll(Set.of("taskVersion","requirementRevision","planId","planDigest","quoteId","assignments"));
@@ -1857,10 +1859,14 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private record Offers(Map<?,?> single,Map<String,Object> team) {}
     private Offers pricedTeamOffers(AgentTaskMetaDaoImpl meta) throws Exception {
         fresh=true;notice=true;setup("owner-b","owner-a",meta);startHttp();
-        var unsigned=manualConfirmation("before-edit-preview");
+        String key="before-edit-preview";
+        var unsigned=manualConfirmation(key);
+        assertEquals(unsigned.get("quoteId"),request("/operations/request",key,null,OWNER,PAYER,200).get("quoteId"));
         var price=confirmAndPrice();
         var saved=price.saved();
         // Neither the original preview nor the new single-agent price commits team work.
+        request("/operations/request",key,null,OWNER,PAYER,409);
+        request("/previews",key,preview(),OWNER,PAYER,409);
         request("/confirmations","confirm-before-edit",unsigned,OWNER,PAYER,409);
         request("/previews","preview-outdated",recommendedPreview(),OWNER,PAYER,409);
         assertUnsigned();
@@ -1901,6 +1907,39 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                   AND c.quote_id=? AND c.reserve_transaction_id=? AND c.amount_wen=160
                   AND c.state='CAPTURED' AND c.terminal_transaction_id IS NOT NULL AND t.outcome='CAPTURED'
                 """,Integer.class,TENANT,CLIENT,OWNER,scope.taskId(),PAYER,offer.get("quoteId"),reserve));
+    }
+    @Test void ordinaryOrderExpiredPreviewRequiresFreshQuoteButKeepsSignedReceipt() throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a");startHttp();
+        services.getEnvironment().getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource(
+                "short-preview",Map.of("cyf.team.quote-seconds","3")));
+        var draft=recommendedPreview();
+        var first=request("/previews",PREVIEW,draft,OWNER,PAYER,200);
+        var old=confirmationFields(first);
+        awaitQuoteExpiry(first);
+        request("/operations/request",PREVIEW,null,OWNER,PAYER,409);
+        request("/previews",PREVIEW,draft,OWNER,PAYER,409);
+        rejectStale(old,"expired-confirm-01");
+        assertUnsigned();
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge",Integer.class));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
+
+        var next=request("/previews","renewed-preview-01",draft,OWNER,PAYER,200);
+        var current=confirmationFields(next);
+        assertNotEquals(old.get("quoteId"),current.get("quoteId"));
+        var signed=request("/confirmations",CONFIRM,current,OWNER,PAYER,200);
+        awaitQuoteExpiry(next);
+        assertEquals(signed,operations.lookup(scope,PAYER,"CONFIRM",CONFIRM));
+        assertEquals(signed,request("/confirmations",CONFIRM,current,OWNER,PAYER,200));
+        assertEquals(1840,balance("test-wallet"));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
+        assertEquals(current.get("quoteId"),db.queryForObject("SELECT quote_id FROM economy_task_charge WHERE state='HELD'",String.class));
+    }
+    private static void awaitQuoteExpiry(Map<String,Object> preview) throws InterruptedException {
+        long expires=Long.parseLong((String)preview.get("expiresAtMs"));
+        long issued=Long.parseLong((String)preview.get("serverTimeMs"));
+        assertTrue(issued<expires && expires-issued<=3000);
+        TimeUnit.MILLISECONDS.sleep(expires-System.currentTimeMillis()+1);
+        assertTrue(System.currentTimeMillis()>=expires);
     }
     @Test void ordinaryOrderSingleCommitsBeforeTeam() throws Exception { competeForOrder(false,false); }
     @Test void ordinaryOrderTeamCommitsBeforeSingle() throws Exception { competeForOrder(true,false); }
