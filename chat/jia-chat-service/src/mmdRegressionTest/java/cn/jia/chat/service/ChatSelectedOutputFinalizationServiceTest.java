@@ -63,16 +63,20 @@ class ChatSelectedOutputFinalizationServiceTest {
     }
 
     @Test
-    void actualHappyPathPreservesExactOrderedSelectionAcrossAllDurablePhases() {
+    void actualHappyPathPreservesExactOrderedSelectionAcrossAllDurablePhases() throws java.io.IOException {
         Fixture f=new Fixture();f.sourceReady();f.agentHappy();f.advanceByArguments();
         var receipt=f.service.submit(f.scope,"task-1",Fixture.KEY,f.command());
         assertEquals("completed",receipt.state());assertEquals("SUBMITTED",receipt.stage());
         assertEquals("submitted",receipt.deliveryState());assertEquals("reviewing",receipt.taskState());
         assertEquals("9",receipt.taskVersion());assertEquals(f.command().selectedOutputs(),receipt.selectedOutputs());
-        verify(f.agent).prepare(any(),argThat(v->v.outputs().size()==1
-                && v.outputs().getFirst().byteLength()==f.bytes.length && v.outputs().getFirst().contentSource()!=null
-                && "exec-1".equals(v.outputs().getFirst().executionId())
-                && "run-1".equals(v.outputs().getFirst().runId())));
+        var prepared=org.mockito.ArgumentCaptor.forClass(AgentSelectedOutputFinalizationService.PrepareCommand.class);
+        verify(f.agent).prepare(any(),prepared.capture());
+        assertEquals(1,prepared.getValue().outputs().size());
+        var source=prepared.getValue().outputs().getFirst();
+        assertEquals(f.bytes.length,source.byteLength());assertNotNull(source.contentSource());
+        assertEquals("exec-1",source.executionId());assertEquals("run-1",source.runId());
+        try(var input=source.contentSource().open()) {assertArrayEquals(f.bytes,input.readAllBytes());}
+        verify(f.executions,times(2)).openConversationOutput(Fixture.OWNER,"exec-1","run-1","out-1");
     }
 
     @Test
@@ -156,10 +160,21 @@ class ChatSelectedOutputFinalizationServiceTest {
         assertFalse(receipt.retryable());verify(f.agent,never()).prepare(any(),any());verifyNoInteractions(f.executions);
     }
 
+    @Test void incompleteAssignmentOrGrantCannotReachOutputStorageOrPromotion() {
+        for(boolean missingAssignment:List.of(true,false)) {
+            Fixture f=new Fixture();f.sourceReady();f.advanceByArguments();
+            var step=new ChatInteractionStepStore.Step("step-1","0","owner-1","client-1","req-1",1,1,"100",4,
+                    "task-1",missingAssignment?null:7L,"grant-1",missingAssignment?2L:null,"agent-1","EXECUTE","OUTPUT_COMMITTED",3,"digest",1,2);
+            when(f.steps.findSteps("0","owner-1","client-1","req-1",1)).thenReturn(List.of(step));
+            var receipt=f.service.submit(f.scope,"task-1",Fixture.KEY,f.command());
+            assertEquals("FINALIZATION_SOURCE_UNAVAILABLE",receipt.errorCode());assertFalse(receipt.retryable());
+            verifyNoInteractions(f.executions);verify(f.agent,never()).prepare(any(),any());
+        }
+    }
     @Test void storageCorruptionAndMissingFileAreClassifiedWithoutStartingPromotion() {
         for(var reason:List.of(PersonalWorkspaceExecutionService.Reason.STORAGE_UNAVAILABLE,PersonalWorkspaceExecutionService.Reason.NOT_FOUND)) {
             Fixture f=new Fixture();f.sourceReady();f.advanceByArguments();
-            when(f.executions.openConversationOutput(any(),eq("task-1"),eq("run-1"),eq("out-1")))
+            when(f.executions.openConversationOutput(eq(Fixture.OWNER),eq("exec-1"),eq("run-1"),eq("out-1")))
                     .thenThrow(new PersonalWorkspaceExecutionService.Failure(reason));
             var receipt=f.service.submit(f.scope,"task-1",Fixture.KEY,f.command());
             boolean storage=reason==PersonalWorkspaceExecutionService.Reason.STORAGE_UNAVAILABLE;
@@ -177,7 +192,7 @@ class ChatSelectedOutputFinalizationServiceTest {
                     "mime".equals(drift)?"image/jpeg":"image/png","hash".equals(drift)?"a".repeat(64):f.hash,
                     "length".equals(drift)?f.bytes.length+1:f.bytes.length,
                     new java.io.ByteArrayInputStream(f.bytes));
-            when(f.executions.openConversationOutput(any(),eq("task-1"),eq("run-1"),eq("out-1"))).thenReturn(output);
+            when(f.executions.openConversationOutput(eq(Fixture.OWNER),eq("exec-1"),eq("run-1"),eq("out-1"))).thenReturn(output);
             var receipt=f.service.submit(f.scope,"task-1",Fixture.KEY,f.command());
             assertEquals("FINALIZATION_SOURCE_UNAVAILABLE",receipt.errorCode(),drift);assertFalse(receipt.retryable());
             verify(f.agent,never()).prepare(any(),any());
@@ -409,7 +424,7 @@ class ChatSelectedOutputFinalizationServiceTest {
             String hash=ChatSkillSnapshotJson.sha(manifest);manifest.put("manifestId","manifest");manifest.put("resultDigest","hash".equals(drift)?"a".repeat(64):hash);
             when(skills.result(any(),eq("exec-1"))).thenReturn(new cn.jia.agent.service.SkillExecutionService.ResultView(
                     "exec-1","RESULT_COMMITTED","archiving".equals(drift)?"ARCHIVING":"COMPLETE",null,"b".repeat(64),5,manifest));
-            when(f.executions.listConversationOutputs(any(),eq("task-1"),eq("run-1"))).thenReturn(List.of(
+            when(f.executions.listConversationOutputs(eq(Fixture.OWNER),eq("exec-1"),eq("run-1"))).thenReturn(List.of(
                     new PersonalWorkspaceExecutionService.ConversationOutputInfo("exec-1","out-1","image/png",f.hash,f.bytes.length)));
             if("mixed-link".equals(drift))when(f.steps.findLink("0","owner-1","client-1","step-1")).thenReturn(
                     new ChatInteractionStepStore.ExecutionLink("intent-1","0","owner-1","client-1","step-1","exec-1","OUTPUT_COMMITTED",2,1,2));
@@ -427,6 +442,7 @@ class ChatSelectedOutputFinalizationServiceTest {
 
     static final class Fixture {
         static final String KEY="key-0001";
+        static final PersonalWorkspaceExecutionService.OwnerScope OWNER=new PersonalWorkspaceExecutionService.OwnerScope("0","client-1","owner-1");
         final ChatSelectedOutputFinalizationStore store=mock(ChatSelectedOutputFinalizationStore.class);
         final ChatDeliberationService deliberations=mock(ChatDeliberationService.class);
         final ChatInteractionStepStore steps=mock(ChatInteractionStepStore.class);
@@ -476,8 +492,8 @@ class ChatSelectedOutputFinalizationServiceTest {
                             "exec-1",committed,2,1,2));
             when(store.source(anyString(),anyString(),anyString(),eq("100"),eq(4L),eq("req-1"),eq("step-1"),eq("out-1")))
                     .thenReturn(new ChatSelectedOutputFinalizationStore.SourceFact(4,"exec-1","run-1","image/png",hash,bytes.length));
-            when(executions.openConversationOutput(any(),eq("task-1"),eq("run-1"),eq("out-1")))
-                    .thenReturn(new PersonalWorkspaceExecutionService.ConversationDownload("exec-1","out-1","chosen.png",
+            when(executions.openConversationOutput(eq(Fixture.OWNER),eq("exec-1"),eq("run-1"),eq("out-1")))
+                    .thenAnswer(call->new PersonalWorkspaceExecutionService.ConversationDownload("exec-1","out-1","chosen.png",
                             "image/png",hash,bytes.length,new java.io.ByteArrayInputStream(bytes)));
         }
         void agentHappy(){

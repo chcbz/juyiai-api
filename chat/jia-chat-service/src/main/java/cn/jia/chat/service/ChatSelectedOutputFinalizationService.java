@@ -223,10 +223,10 @@ public final class ChatSelectedOutputFinalizationService {
                     || !selected.requestId().equals(persisted.requestId()) || persisted.requestRevision()!=revision
                     || persisted.stepNumber()!=stepNumber || !valid.command().conversationId().equals(persisted.conversationId())
                     || persisted.conversationGeneration()!=requestGeneration || !valid.taskId().equals(persisted.taskId())
-                    || persisted.assignmentRevision()!=valid.command().expectedAssignmentRevision()
+                    || persisted.assignmentRevision()==null || persisted.assignmentRevision()!=valid.command().expectedAssignmentRevision()
                     || !stepView.targetAgentId().equals(persisted.targetAgentId())
                     || !"EXECUTE".equals(persisted.kind()) || !committed.equals(persisted.state())
-                    || persisted.grantId()==null || persisted.grantVersion()<1
+                    || persisted.grantId()==null || persisted.grantVersion()==null || persisted.grantVersion()<1
                     || link==null || !scopeExact(scope,link.tenantId(),link.ownerJiacn(),link.clientId())
                     || !selected.stepId().equals(link.stepId())
                     || !stepView.executionIntentId().equals(link.executionIntentId())
@@ -254,7 +254,7 @@ public final class ChatSelectedOutputFinalizationService {
                 if(matches.size()!=1||!source.executionId().equals(matches.getFirst().executionId())
                         ||!source.sha256().equals(matches.getFirst().sha256())||source.byteLength()!=matches.getFirst().byteLength())throw sourceUnavailable();
             }
-            try(var verified=openSelectedOutput(owner,valid.taskId(),source.executionId(),source.runId(),selected.outputId(),source.sha256(),source.mime(),source.byteLength())) {
+            try(var verified=openSelectedOutput(owner,source.executionId(),source.runId(),selected.outputId(),source.sha256(),source.mime(),source.byteLength())) {
                 // The storage boundary validates bytes; keep source resolution before promotion.
             } catch(java.io.IOException failure) {throw sourceUnavailable();}
             if(target==null){target=persisted.targetAgentId();grant=persisted.grantId();
@@ -264,13 +264,13 @@ public final class ChatSelectedOutputFinalizationService {
             result.add(new AgentSelectedOutputFinalizationService.SourceOutput(selected.requestId(),selected.stepId(),
                     source.executionId(),source.runId(),selected.outputId(),source.sha256(),source.mime(),source.byteLength(),
                     selected.title(),selected.purpose(),null,null,null,
-                    ()->openSelectedOutput(owner,valid.taskId(),source.executionId(),source.runId(),selected.outputId(),source.sha256(),source.mime(),source.byteLength())));
+                    ()->openSelectedOutput(owner,source.executionId(),source.runId(),selected.outputId(),source.sha256(),source.mime(),source.byteLength())));
         }
         if(target==null||grant==null||grantVersion<1||generation<1)throw sourceUnavailable();
         return new Resolved(generation,target,grant,grantVersion,List.copyOf(result));
     }
 
-    private java.io.InputStream openSelectedOutput(PersonalWorkspaceExecutionService.OwnerScope owner,String taskId,
+    private java.io.InputStream openSelectedOutput(PersonalWorkspaceExecutionService.OwnerScope owner,
             String executionId,String runId,String outputId,String hash,String mime,long length) {
         PersonalWorkspaceExecutionService.ConversationDownload output;
         try {output=executions.openConversationOutput(owner,executionId,runId,outputId);}
