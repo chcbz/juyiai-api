@@ -500,13 +500,16 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         long before=wallet();
         assertQuoteAdmission(slot,registry,targets,published,true);
         var disabled=policyChange("DISABLE",installed);
+        assertTrue(externalSkills(ACTOR.ownerJiacn()).isEmpty());
         assertQuoteAdmission(slot,registry,targets,Set.of(),false);
         report(disabled,"APPLIED",null);catalog(current(disabled));
         var enable=policyChange("ENABLE",current(disabled));
+        assertPendingCatalog(slot);
         assertQuoteAdmission(slot,registry,targets,Set.of(),false);
         report(enable,"APPLIED",null);
         // The command result alone must not restore eligibility against an old disabled catalog.
         assertEquals("VERIFYING",current(enable).get("status"));
+        assertPendingCatalog(slot);
         assertQuoteAdmission(slot,registry,targets,Set.of(),false);
         catalog(current(enable));
         var enabled=current(enable);
@@ -517,6 +520,13 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         assertEquals(before,wallet());
         return enabled;
     }
+    private void assertPendingCatalog(Slot slot) {
+        var pending=externalSkills(ACTOR.ownerJiacn());
+        assertEquals(1,pending.size());
+        assertEquals(slot.installId(),pending.getFirst().installationId());
+        assertEquals("VERSION_MISMATCH",pending.getFirst().runtimeState());
+        assertFalse(pending.getFirst().available());
+    }
     private void assertQuoteAdmission(Slot slot,RegisteredPricingProfiles registry,List<AgentExternalServicePolicyService.QuoteTarget> targets,
             Set<SkillManagementService.QuoteCapability> expected,boolean covered) {
         var observed=registry.readCapabilities(ACTOR.tenantId(),ACTOR.clientId(),targets,false);
@@ -526,7 +536,6 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
             assertEquals(covered,coversSingleItem(registry,slot));
         });
         if(!covered) {
-            assertTrue(externalSkills(ACTOR.ownerJiacn()).isEmpty());
             assertTrue(indexablePurposes().isEmpty());
             assertTrue(registry.read(ACTOR.tenantId(),ACTOR.clientId(),targets,false).isEmpty());
         }
