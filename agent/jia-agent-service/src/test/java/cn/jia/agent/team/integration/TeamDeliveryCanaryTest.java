@@ -712,9 +712,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 var installed=new cn.jia.agent.skill.InstalledSkillDescriptorService(identities,sql.getMapper(SkillCatalogMapper.class),
                         sql.getMapper(SkillInstallationMapper.class),trade);
                 installed.setManagement(skills,management);
-                var policies=new TaskSkillPolicyServiceImpl(meta,grants,identities,requirements,auth);
-                policies.setAssigneeAuthority(guards);
-                var caps=new ChatActionCapabilityService(installed,skillSessions,policies);
+                var skillPolicy=new TaskSkillPolicyServiceImpl(meta,grants,identities,requirements,auth);
+                skillPolicy.setAssigneeAuthority(guards);
+                var caps=new ChatActionCapabilityService(installed,skillSessions,skillPolicy);
                 caps.setNativeSessions(ready);caps.setNativeExecutions(ordinaryInbox);
                 discussionEntry=wireDiscussion(sql,tx,guards,executions,caps,new TaskLinkedMaterialReaderImpl(links,storage));
             }
