@@ -1968,10 +1968,14 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var old=price.single();
         var intent=Map.<String,Object>of("expectedTaskVersion","1","agentIds",List.of("agt_"+"a".repeat(32),SKILLED));
         String path="@"+taskPath()+"/quotes";
+        var original=new AgentTaskExecutionGrantService.Payment(PAYER,(String)old.get("quoteId"),(String)old.get("recommendationId"));
         policy(SKILLED,false,1);
+        var closed=assertThrows(AgentTaskExecutionGrantException.ExternalServiceClosed.class,()->assignments.assignForDeliberation(
+                scope.owner(),scope.taskId(),"old-single-closed",SKILLED,1,2,original));
+        assertEquals(AgentTaskExecutionGrantException.Reason.CONFLICT,closed.reason());
+        assertUnsigned();
         policy(SKILLED,true,2);
         assertEquals(price.result(),request(path,"after-baseline",intent,OWNER,PAYER,200));
-        var original=new AgentTaskExecutionGrantService.Payment(PAYER,(String)old.get("quoteId"),(String)old.get("recommendationId"));
         var denied=assertThrows(AgentTaskExecutionGrantException.class,()->assignments.assignForDeliberation(
                 scope.owner(),scope.taskId(),"old-single-reopened",SKILLED,1,2,original));
         assertEquals(AgentTaskExecutionGrantException.Reason.TASK_QUOTE_UNAVAILABLE,denied.reason());

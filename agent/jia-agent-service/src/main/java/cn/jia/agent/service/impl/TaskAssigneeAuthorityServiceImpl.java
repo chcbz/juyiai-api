@@ -39,7 +39,7 @@ public final class TaskAssigneeAuthorityServiceImpl implements TaskAssigneeAutho
         if (!taskOwner.equals(current.getOwnerJiacn())) {
             var policy=policies.latestForUpdate(tenant,client,agent,current.getBindingId());
             if (policy==null || !Boolean.TRUE.equals(policy.getEnabled()))
-                throw new AgentTaskExecutionGrantException(CONFLICT,"Agent is not accepting new tasks");
+                throw new AgentTaskExecutionGrantException.ExternalServiceClosed();
             revision=policy.getRevision();
         }
         return target(current,revision);

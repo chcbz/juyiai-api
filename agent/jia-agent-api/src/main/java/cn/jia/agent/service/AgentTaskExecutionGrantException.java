@@ -1,6 +1,11 @@
 package cn.jia.agent.service;
 
-public final class AgentTaskExecutionGrantException extends RuntimeException {
+public sealed class AgentTaskExecutionGrantException extends RuntimeException {
+    /** The locked external target has no active opt-in. Other grant clients still see a conflict. */
+    public static final class ExternalServiceClosed extends AgentTaskExecutionGrantException {
+        public ExternalServiceClosed() { super(Reason.CONFLICT, "Agent is not accepting new tasks"); }
+    }
+
     public enum Reason {
         TASK_DELIBERATION_NOT_READY(409, "TASK_DELIBERATION_NOT_READY"),
         TASK_QUOTE_UNAVAILABLE(409, "TASK_QUOTE_UNAVAILABLE"),

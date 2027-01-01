@@ -89,9 +89,10 @@ public final class AgentTaskDeliberationOperationController {
         try {
             grants.assignForDeliberation(scope, taskId, idempotencyKey, command.targetAgentId(),
                     command.expectedTaskVersion(), command.requirementRevision(), payment);
-        } catch (HostingRentApplicationException failure) {
-            // Only a definite new-work rejection invalidates the quote. Never expose provider lease details.
-            if (!HostingRentWorkAdmission.isPaidPeriodDenial(failure)) throw failure;
+        } catch (AgentTaskExecutionGrantException.ExternalServiceClosed | HostingRentApplicationException failure) {
+            // Only definite new-work denials invalidate a quote. Do not reveal provider details.
+            if (failure instanceof HostingRentApplicationException rent && !HostingRentWorkAdmission.isPaidPeriodDenial(rent))
+                throw rent;
             throw new AgentTaskExecutionGrantException(AgentTaskExecutionGrantException.Reason.TASK_QUOTE_UNAVAILABLE,
                     "The selected quote can no longer be admitted");
         }
