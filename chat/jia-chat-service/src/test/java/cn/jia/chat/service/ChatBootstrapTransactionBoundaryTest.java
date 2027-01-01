@@ -35,7 +35,7 @@ class ChatBootstrapTransactionBoundaryTest {
         var service = new ChatTypedDiscussionAdmissionService(mutations, mock(ChatBountyBindingStore.class),
                 conversations, mock(JuyitingConversationScopeService.class), mock(ChatDeliberationService.class),
                 mock(ChatDeliberationDao.class), contexts, typed,
-                mock(ChatActionFinalService.class));
+                mock(ChatActionFinalService.class), new cn.jia.core.security.FixedTenantAdmissionPolicy("0", "client"));
         var proxyFactory = new ProxyFactory(service);
         proxyFactory.setProxyTargetClass(true);
         proxyFactory.addAdvice(new TransactionInterceptor(manager, new AnnotationTransactionAttributeSource()));
@@ -43,7 +43,7 @@ class ChatBootstrapTransactionBoundaryTest {
         var conversation = new ChatConversationEntity().setTaskId("task-1").setJiacn("owner")
                 .setLifecycleGeneration(1L);
         conversation.setTenantId("0"); conversation.setClientId("client");
-        when(conversations.findScopedById("owner", "client", "123"))
+        when(conversations.findScopedById("0", "owner", "client", "123"))
                 .thenAnswer(call -> manager.current.get() != null ? conversation : null);
         var reachedRoot = new IllegalStateException("reached exact scoped task root");
         doThrow(reachedRoot).when(mutations).executeWithLockedTaskRootInOwnerScope(
@@ -51,6 +51,10 @@ class ChatBootstrapTransactionBoundaryTest {
         var sender = new ServerResolvedSender(ServerResolvedSender.USER_TYPE, "owner", "owner", "client", DisplayNameSource.JIACN);
         var command = new ChatTypedDeliberationWire.DiscussionCommand("DISCUSSION", "task-1", 1L,
                 "Inspect the attached image", null, null, null, null, List.of(), "TASK_DEFAULT");
+        assertThrows(IllegalArgumentException.class, () -> proxy.prepareBootstrap(
+                new SkillCapabilityLookup.Scope("0", "other", "owner", "agent-1")));
+        assertThrows(ChatDeliberationException.class, () -> proxy.admit("other", sender, "123", "original-key", command));
+        verifyNoInteractions(contexts, conversations, mutations);
         proxy.prepareBootstrap(new SkillCapabilityLookup.Scope("0", "client", "owner", "agent-1"));
         verify(contexts).requireDiscussionRuntime(new SkillCapabilityLookup.Scope("0", "client", "owner", "agent-1"));
         clearInvocations(contexts);

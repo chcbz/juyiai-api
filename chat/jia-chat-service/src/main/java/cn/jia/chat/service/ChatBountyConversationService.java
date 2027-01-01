@@ -35,7 +35,7 @@ public class ChatBountyConversationService {
     public Discussion ensure(AgentTaskExecutionGrantService.Scope scope,String taskId,
             String grantId,long grantVersion,long assignmentRevision,String targetAgentId,
             String authorizedOperation,String taskTitle) {
-        if (scope==null || !"0".equals(scope.tenantId())
+        if (scope==null || !valid(scope.tenantId(),50)
                 || !valid(scope.ownerJiacn(),50) || !valid(scope.clientId(),50)
                 || !valid(taskId,100) || !valid(grantId,100) || !valid(targetAgentId,100)
                 || !valid(authorizedOperation,40) || grantVersion<1 || assignmentRevision<0) {
@@ -81,8 +81,8 @@ public class ChatBountyConversationService {
                 && bindings.advance(ownerScope,taskId,binding.assignmentRevision(),assignmentRevision,now)!=1) {
             throw new IllegalStateException("Bounty discussion assignment changed concurrently");
         }
-        ChatConversationEntity conversation=conversations.lockScopedById(scope.ownerJiacn(),
-                scope.clientId(),Long.toString(conversationId));
+        ChatConversationEntity conversation=conversations.lockScopedById(scope.tenantId(),
+                scope.ownerJiacn(),scope.clientId(),Long.toString(conversationId));
         if (conversation==null || !scope.tenantId().equals(conversation.getTenantId())
                 || !"juyiting".equals(conversation.getConversationType())
                 || !"bounty".equals(conversation.getConversationScopeType())

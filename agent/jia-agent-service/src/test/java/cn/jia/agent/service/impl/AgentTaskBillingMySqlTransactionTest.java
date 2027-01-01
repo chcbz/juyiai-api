@@ -1822,12 +1822,13 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         deliberation.setContextHistory(recommendationSql.getMapper(cn.jia.chat.deliberation.ChatContextHistoryMapper.class));
         quoteWorkspace(); // Real empty task-linked input catalog for this new task.
         var fixture=quotedActionContext(intent,requirements,actualAuthority,identities,dispatch);
+        var partition = new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT, CLIENT);
         var typed = new ChatTypedDiscussionAdmissionService(roots,new cn.jia.chat.deliberation.ChatBountyBindingStore(jdbc),
                 conversations,new JuyitingConversationScopeService(new BuiltinHallAgentSupport(agents),agents),deliberation,dao,fixture.context(),
-                new ChatTypedDeliberationService(new cn.jia.chat.deliberation.JdbcChatTypedDeliberationStore(jdbc)), mock(ChatActionFinalService.class));
+                new ChatTypedDeliberationService(new cn.jia.chat.deliberation.JdbcChatTypedDeliberationStore(jdbc)), mock(ChatActionFinalService.class), partition);
         typed.setSkillGrants(assignment);
         var entry = new ChatBountyBootstrapAdmissionService(requirements,discussions,conversations,messages,dao,
-                new cn.jia.chat.deliberation.ChatInteractionStepStore(jdbc),mock(ChatConversationEventBroker.class),new ObjectMapper(),typed);
+                new cn.jia.chat.deliberation.ChatInteractionStepStore(jdbc),mock(ChatConversationEventBroker.class),new ObjectMapper(),typed,partition);
         var membership = new cn.jia.agent.service.usage.TaskDiscussionMembershipService(executionRows);
         deliberation.setTaskMembers((owner,task,turn,attempt,hash,capture) -> {membership.admit(owner,task,turn,attempt,hash,capture); throw new InjectedFailure();});
         assertThrows(InjectedFailure.class,() -> tx.execute(status -> entry.admit(intent)));

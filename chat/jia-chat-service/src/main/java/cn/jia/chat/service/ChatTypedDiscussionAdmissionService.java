@@ -10,6 +10,7 @@ import cn.jia.chat.deliberation.ChatTypedDeliberationStore;
 import cn.jia.chat.deliberation.InteractionRoute;
 import cn.jia.chat.entity.ChatConversationEntity;
 import cn.jia.chat.handler.dto.ChatMessageDTO;
+import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import cn.jia.core.util.JsonUtil;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -27,6 +28,7 @@ import java.util.Objects;
 /** Task-root-first admission for natural typed discussion and durable clarification replies. */
 @Service
 public class ChatTypedDiscussionAdmissionService {
+    private final FixedTenantAdmissionPolicy processScope;
     private cn.jia.chat.service.ChatDispatchAuthorityService dispatchAuthority;
     @org.springframework.beans.factory.annotation.Autowired
     public void setDispatchAuthority(cn.jia.chat.service.ChatDispatchAuthorityService value) { dispatchAuthority=value; }
@@ -51,7 +53,8 @@ public class ChatTypedDiscussionAdmissionService {
             ChatBountyBindingStore bindings, ChatConversationDao conversations,
             JuyitingConversationScopeService scopes, ChatDeliberationService deliberation,
             ChatDeliberationDao events, ChatTypedDeliberationContextService contexts,
-            ChatTypedDeliberationService typed, ChatActionFinalService finals) {
+            ChatTypedDeliberationService typed, ChatActionFinalService finals, FixedTenantAdmissionPolicy processScope) {
+        this.processScope=Objects.requireNonNull(processScope);
         this.taskMutations=Objects.requireNonNull(taskMutations);this.bindings=Objects.requireNonNull(bindings);
         this.conversations=Objects.requireNonNull(conversations);this.scopes=Objects.requireNonNull(scopes);
         this.deliberation=Objects.requireNonNull(deliberation);this.events=Objects.requireNonNull(events);
@@ -68,6 +71,7 @@ public class ChatTypedDiscussionAdmissionService {
     public void prepareBootstrap(cn.jia.agent.service.SkillCapabilityLookup.Scope scope) {
         if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
             throw persistence("Bootstrap readiness check requires no active transaction");
+        processScope.requireAdmitted(scope.tenantId(),scope.clientId());
         contexts.requireDiscussionRuntime(scope);
     }
 
@@ -83,12 +87,14 @@ public class ChatTypedDiscussionAdmissionService {
     private ChatTypedDeliberationWire.Accepted admitInternal(String tenantId, ServerResolvedSender sender,
             String conversationId, String idempotencyKey, ChatTypedDeliberationWire.DiscussionCommand command,
             boolean checkRuntime) {
-        if(!"0".equals(tenantId)||sender==null||!ServerResolvedSender.USER_TYPE.equals(sender.type())
+        if(sender==null||!ServerResolvedSender.USER_TYPE.equals(sender.type())
                 ||!exact(sender.jiacn(),50)||!exact(sender.clientId(),50)||!exact(conversationId,100)
                 ||!exact(idempotencyKey,100)||command==null)throw invalid();
         String owner=sender.jiacn(),client=sender.clientId();
+        try { processScope.requireAdmitted(tenantId,client); }
+        catch (IllegalArgumentException denied) { throw unavailable(); }
         // This is merely a locator read. Every owner/assignment/ACL/key fact is rechecked under the root below.
-        var locator=conversations.findScopedById(owner,client,conversationId);
+        var locator=conversations.findScopedById(tenantId,owner,client,conversationId);
         if(locator==null||locator.getDeletedAt()!=null||locator.getLifecycleGeneration()==null||locator.getLifecycleGeneration()<1
                 ||!tenantId.equals(locator.getTenantId())||!owner.equals(locator.getJiacn())||!client.equals(locator.getClientId())
                 ||!command.taskId().equals(locator.getTaskId()))throw unavailable();
@@ -111,7 +117,7 @@ public class ChatTypedDiscussionAdmissionService {
             if(binding==null||binding.conversationId()==null||!conversationId.equals(Long.toString(binding.conversationId()))
                     ||binding.assignmentRevision()!=command.expectedAssignmentRevision()||root==null
                     ||root.getTaskVersion()==null||root.getTaskVersion()<command.expectedAssignmentRevision())throw conflict("Bounty assignment changed");
-            ChatConversationEntity conversation=conversations.lockScopedById(owner,client,conversationId);
+            ChatConversationEntity conversation=conversations.lockScopedById(tenantId,owner,client,conversationId);
             if(conversation==null||conversation.getId()==null||!conversationId.equals(Long.toString(conversation.getId()))
                     ||!tenantId.equals(conversation.getTenantId())||!client.equals(conversation.getClientId())
                     ||!owner.equals(conversation.getJiacn())||!command.taskId().equals(conversation.getTaskId())

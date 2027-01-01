@@ -12,6 +12,7 @@ import cn.jia.chat.deliberation.ChatInteractionStepStore;
 import cn.jia.chat.deliberation.ChatRequestEntity;
 import cn.jia.chat.entity.ChatConversationEntity;
 import cn.jia.chat.entity.ChatMessageEntity;
+import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import cn.jia.core.util.JsonUtil;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
@@ -36,6 +37,7 @@ import java.util.Set;
  */
 @Service
 public class ChatBountyBootstrapAdmissionService {
+    private final FixedTenantAdmissionPolicy processScope;
     private cn.jia.chat.service.ChatDispatchAuthorityService dispatchAuthority;
     @org.springframework.beans.factory.annotation.Autowired
     public void setDispatchAuthority(cn.jia.chat.service.ChatDispatchAuthorityService value) { dispatchAuthority=value; }
@@ -58,7 +60,8 @@ public class ChatBountyBootstrapAdmissionService {
             ChatBountyConversationService discussions, ChatConversationDao conversations,
             ChatMessageDao messages, ChatDeliberationDao deliberation,
             ChatInteractionStepStore steps, ChatConversationEventBroker broker, ObjectMapper json,
-            ChatTypedDiscussionAdmissionService typedDiscussion) {
+            ChatTypedDiscussionAdmissionService typedDiscussion, FixedTenantAdmissionPolicy processScope) {
+        this.processScope = Objects.requireNonNull(processScope);
         this.requirements = Objects.requireNonNull(requirements);
         this.discussions = Objects.requireNonNull(discussions);
         this.conversations = Objects.requireNonNull(conversations);
@@ -80,6 +83,7 @@ public class ChatBountyBootstrapAdmissionService {
      */
     public void prepare(AgentTaskBountyBootstrapClaimDTO claim) {
         if (claim != null && !fixedOrder(claim) && "DELIBERATE".equals(claim.permittedOperation())) {
+            processScope.requireAdmitted(claim.tenantId(), claim.clientId());
             var target=dispatchAuthority.grantTarget(claim.tenantId(),claim.ownerJiacn(),claim.clientId(),
                     claim.taskId(),claim.grantId(),claim.grantVersion());
             typedDiscussion.prepareBootstrap(new cn.jia.agent.service.SkillCapabilityLookup.Scope(
@@ -89,7 +93,7 @@ public class ChatBountyBootstrapAdmissionService {
 
     @Transactional(rollbackFor = Exception.class)
     public Admission admit(AgentTaskBountyBootstrapClaimDTO claim) {
-        if (claim == null || !"0".equals(claim.tenantId())
+        if (claim == null
                 || !exact(claim.ownerJiacn(), 50) || !exact(claim.clientId(), 50)
                 || !exact(claim.taskId(), 100) || !exact(claim.sourceBusinessActionId(), 160)
                 || !exact(claim.bootstrapId(), 100) || !exact(claim.targetAgentId(), 100)
@@ -100,6 +104,7 @@ public class ChatBountyBootstrapAdmissionService {
                 || claim.references() == null) {
             throw new IllegalArgumentException("Invalid trusted bounty bootstrap intent");
         }
+        processScope.requireAdmitted(claim.tenantId(), claim.clientId());
         AgentTaskExecutionGrantService.Scope scope = new AgentTaskExecutionGrantService.Scope(
                 claim.tenantId(), claim.clientId(), claim.ownerJiacn());
         AgentTaskRequirementSnapshotService.Snapshot requirement =
@@ -175,8 +180,8 @@ public class ChatBountyBootstrapAdmissionService {
                 "grantVersion", claim.grantVersion(), "referencesHash", referenceHash)));
         // ensure() locked the scoped conversation in this transaction. Validate and keep that
         // lock for the idempotent read/insert; two competing workers cannot insert two messages.
-        ChatConversationEntity bound = conversations.lockScopedById(claim.ownerJiacn(), claim.clientId(),
-                discussion.conversationId());
+        ChatConversationEntity bound = conversations.lockScopedById(claim.tenantId(),
+                claim.ownerJiacn(), claim.clientId(), discussion.conversationId());
         if (bound == null || !claim.tenantId().equals(bound.getTenantId())
                 || !claim.clientId().equals(bound.getClientId())
                 || !claim.ownerJiacn().equals(bound.getJiacn())
@@ -292,8 +297,8 @@ public class ChatBountyBootstrapAdmissionService {
                 @Override public void afterCommit() {
                     broker.publishIfSubscribed(discussion.conversationId(), discussion.generation(),
                             () -> {
-                                var live = conversations.findScopedById(claim.ownerJiacn(),
-                                        claim.clientId(), discussion.conversationId());
+                                var live = conversations.findScopedById(claim.tenantId(),
+                                        claim.ownerJiacn(), claim.clientId(), discussion.conversationId());
                                 return live != null && live.getDeletedAt() == null
                                         && claim.tenantId().equals(live.getTenantId())
                                         && Objects.equals(discussion.generation(), live.getLifecycleGeneration());

@@ -32,7 +32,8 @@ class ChatRetainedOutputAdmissionTest {
     final ChatDispatchAuthorityService authority = mock(ChatDispatchAuthorityService.class);
     final AgentTaskExecutionGrantService grants = mock(AgentTaskExecutionGrantService.class);
     final ChatTypedDiscussionAdmissionService service = new ChatTypedDiscussionAdmissionService(
-            mutations, bindings, conversations, scopes, deliberation, events, contexts, typed, finals);
+            mutations, bindings, conversations, scopes, deliberation, events, contexts, typed, finals,
+            new cn.jia.core.security.FixedTenantAdmissionPolicy("0", "client"));
     final ChatTypedDeliberationStore.Scope scope = new ChatTypedDeliberationStore.Scope("0", "owner", "client", "42", 3);
     final ServerResolvedSender sender = new ServerResolvedSender(ServerResolvedSender.USER_TYPE, "owner", "owner", "client", DisplayNameSource.JIACN);
     final ChatTypedDeliberationWire.DiscussionCommand command = new ChatTypedDeliberationWire.DiscussionCommand(
@@ -52,8 +53,8 @@ class ChatRetainedOutputAdmissionTest {
                 .setConversationScopeType("bounty").setConversationScopeKey("task:task").setTaskId("task")
                 .setLifecycleGeneration(3L).setTargetAgentIds("[\"agent\"]");
         c.setTenantId("0"); c.setClientId("client");
-        when(conversations.findScopedById("owner", "client", "42")).thenReturn(c);
-        when(conversations.lockScopedById("owner", "client", "42")).thenReturn(c);
+        when(conversations.findScopedById("0", "owner", "client", "42")).thenReturn(c);
+        when(conversations.lockScopedById("0", "owner", "client", "42")).thenReturn(c);
         when(scopes.parsePersistedTargetAgentIds(any())).thenReturn(List.of("agent"));
         when(bindings.lock(any(), eq("task"))).thenReturn(new ChatBountyBindingStore.Binding(7, 42L));
         when(mutations.executeWithLockedTaskRootInOwnerScope(eq("0"), eq("client"), eq("owner"), eq("task"), any()))
