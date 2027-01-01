@@ -1,5 +1,9 @@
 package cn.jia.agent.hosting;
 
+import cn.jia.agent.service.AgentExternalServicePolicyService;
+import cn.jia.agent.service.AgentTaskExecutionGrantException;
+import cn.jia.agent.service.AgentTaskExecutionGrantService.Scope;
+import cn.jia.agent.service.TaskAssigneeAuthorityService;
 import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import cn.jia.economy.common.*;
 import cn.jia.economy.config.*;
@@ -170,6 +174,8 @@ class HostingRentRenewalMySqlTest {
         wallet("tenant", "client", "next-user", 1000);
         var config = new MybatisConfiguration(); config.setMapUnderscoreToCamelCase(true);
         config.addMapper(cn.jia.agent.mapper.AgentRuntimeV1InstallationMapper.class);
+        config.addMapper(cn.jia.agent.mapper.AgentTaskMetaMapper.class);
+        config.addMapper(cn.jia.agent.mapper.AgentTaskExecutionGrantMapper.class);
         config.addMapper(cn.jia.agent.mapper.HostingRentFinishingMapper.class);
         var factory = new MybatisSqlSessionFactoryBean(); factory.setDataSource(jdbc.getDataSource()); factory.setConfiguration(config);
         var template = new SqlSessionTemplate(factory.getObject());
@@ -305,7 +311,15 @@ class HostingRentRenewalMySqlTest {
             Path privateSession = home.resolve("sessions/private-fixture.jsonl"); Files.createDirectories(privateSession.getParent());
             Files.writeString(privateSession, "{\"private\":\"old-owner-only\"}\n");
             var oldIdentity = identities.requireRegistrationIdentityInScope("tenant", "client", "owner", first.agentId());
+            var order = new ExternalOrder(first.agentId(), template, identities, runtimeRows);
+            var previous = new Scope("tenant", "client", "owner");
+            order.optIn(previous, publicRow.getBindingId());
             application.remove(owner, "wuyong", first.agentId(), first.leaseId());
+            // Handover preserves the identity for ongoing work, but new offers must stop immediately.
+            var rent = new HostingRentWorkAdmission(leases, true);
+            assertEquals(java.util.Set.of(first.agentId()), rent.unavailableForNewWork("tenant", "client", List.of(first.agentId())));
+            tx.executeWithoutResult(status -> assertThrows(HostingRentApplicationException.class,
+                    () -> rent.requireNewWork("tenant", "client", first.agentId())));
             var completionTarget = new HostingRentHandoverCompletion(installations, identityBindings, service, identities,
                     runtimeRows, runtime, template.getMapper(cn.jia.agent.mapper.HostingRentFinishingMapper.class),
                     beans.getBeanProvider(cn.jia.oauth.service.ApiKeyService.class), policy);
@@ -334,6 +348,7 @@ class HostingRentRenewalMySqlTest {
                     assertFalse(service.completedHandover(scope,first.agentId(),original.getRuntimeInstallationId()));
                     new org.springframework.transaction.support.TransactionTemplate(manager).executeWithoutResult(transaction ->
                             assertTrue(admissionRoots.lockPublicInstances("tenant","client","wuyong").isEmpty()));
+                    order.excluded(AgentTaskExecutionGrantException.Reason.NOT_FOUND);
                     assertEquals(950,balance()); assertNull(httpFailure.get());
                     return;
                 } finally {
@@ -353,6 +368,7 @@ class HostingRentRenewalMySqlTest {
             var released = runtimeRows.findInScope("tenant", "client", first.agentId());
             assertEquals(publicRow.getId(), released.getId()); assertNull(released.getOwnerJiacn());
             var history = jdbc.queryForMap("SELECT * FROM agent_identity_registry WHERE id=?", oldIdentity.getId());
+            order.excluded(AgentTaskExecutionGrantException.Reason.NOT_FOUND);
             var successor = new HostingRentHttp.Actor("next-user", "tenant", "client", "next-owner");
             var nextQuote = application.quote(successor, "wuyong", java.util.UUID.randomUUID().toString(), java.util.Map.of("purpose", "INITIAL"));
             assertEquals(first.agentId(), nextQuote.agentId());
@@ -371,7 +387,14 @@ class HostingRentRenewalMySqlTest {
             assertNotEquals(original.getRuntimeInstallationId(), readmitted.getRuntimeInstallationId());
             assertEquals(1L, readmitted.getRuntimeSessionGeneration());
             assertEquals(history, jdbc.queryForMap("SELECT * FROM agent_identity_registry WHERE id=?", oldIdentity.getId()));
+            assertNotEquals(publicRow.getBindingId(), readmitted.getBindingId());
+            order.excluded(AgentTaskExecutionGrantException.Reason.CONFLICT);
+            assertEquals(AgentTaskExecutionGrantException.Reason.NOT_FOUND,
+                    assertThrows(AgentTaskExecutionGrantException.class, () -> order.enable(previous)).reason());
+            var current = new Scope("tenant", "client", "next-owner");
+            order.optIn(current, readmitted.getBindingId());
             completion.completeManaged(stopped); // old completion replay must not detach the new relationship
+            order.admitted(current, readmitted.getBindingId());
             assertEquals(readmitted, runtimeRows.findInScope("tenant", "client", first.agentId()));
             assertTrue(Files.isRegularFile(skill)); assertFalse(Files.exists(privateSession));
             assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM economy_transaction WHERE business_type='CAPTURE_HOSTING_RENT'", Integer.class));
@@ -392,6 +415,71 @@ class HostingRentRenewalMySqlTest {
             } finally {
                 server.stop(0);
             }
+        }
+    }
+
+    /** One external task across both invitations. Uses the actual policy, recommendation, team discovery
+     * and locked quote/assignment authorities, not a registered skill or a synthetic team capability. */
+    private final class ExternalOrder {
+        private final Scope customer = new Scope("tenant", "client", "task-owner");
+        private final String task = "task-handover";
+        private final String agent;
+        private final cn.jia.agent.dao.impl.AgentTaskMetaDaoImpl tasks = new cn.jia.agent.dao.impl.AgentTaskMetaDaoImpl();
+        private final AgentExternalServicePolicyService policies;
+        private final TaskAssigneeAuthorityService authority;
+        private final org.springframework.transaction.support.TransactionTemplate tx =
+                new org.springframework.transaction.support.TransactionTemplate(manager);
+
+        ExternalOrder(String agent, SqlSessionTemplate template, cn.jia.agent.service.AgentIdentityService identities,
+                      cn.jia.agent.dao.AgentRuntimeDao runtimes) throws Exception {
+            this.agent = agent;
+            new cn.jia.agent.config.AgentExternalServicePolicySchemaInitializer(jdbc).afterPropertiesSet();
+            ReflectionTestUtils.setField(tasks, "baseMapper", template.getMapper(cn.jia.agent.mapper.AgentTaskMetaMapper.class));
+            var grants = new cn.jia.agent.dao.impl.AgentTaskExecutionGrantDaoImpl(
+                    template.getMapper(cn.jia.agent.mapper.AgentTaskExecutionGrantMapper.class));
+            var rules = new cn.jia.agent.dao.impl.AgentExternalServicePolicyDaoImpl(externalIdentities);
+            policies = new cn.jia.agent.service.impl.AgentExternalServicePolicyServiceImpl(rules, identities, tasks, grants, runtimes);
+            authority = new cn.jia.agent.service.impl.TaskAssigneeAuthorityServiceImpl(rules, identities, grants);
+            assertEquals(1, tasks.reserveOpenTaskRootInOwnerScope("tenant", "client", customer.ownerJiacn(), task, System.currentTimeMillis()));
+        }
+
+        AgentExternalServicePolicyService.Policy enable(Scope provider) {
+            return tx.execute(status -> policies.write(provider, agent, "accept-orders", true, 0));
+        }
+
+        void optIn(Scope provider, long binding) {
+            assertFalse(policies.read(provider, agent).enabled());
+            assertTrue(enable(provider).enabled());
+            admitted(provider, binding);
+        }
+
+        void excluded(AgentTaskExecutionGrantException.Reason reason) {
+            assertTrue(policies.candidateIds(customer, task, null, 10).items().isEmpty());
+            assertTrue(policies.recommendationCandidates(customer, task).isEmpty());
+            assertTrue(policies.quoteTargets(customer, task, List.of(agent), false).isEmpty());
+            assertEquals(reason, assertThrows(AgentTaskExecutionGrantException.class, this::lockedTarget).reason());
+        }
+
+        void admitted(Scope provider, long binding) {
+            assertEquals(List.of(agent), policies.candidateIds(customer, task, null, 10).items());
+            var candidates = policies.recommendationCandidates(customer, task);
+            assertEquals(1, candidates.size());
+            assertEquals(provider.ownerJiacn(), candidates.getFirst().skillProviderOwnerJiacn());
+            assertEquals(List.of(new AgentExternalServicePolicyService.QuoteTarget(agent, provider.ownerJiacn(), binding, 1)),
+                    policies.quoteTargets(customer, task, List.of(agent), false));
+            assertEquals(new TaskAssigneeAuthorityService.Target("tenant", "client", provider.ownerJiacn(), agent, binding, 1L), lockedTarget());
+        }
+
+        private TaskAssigneeAuthorityService.Target lockedTarget() {
+            return tx.execute(status -> {
+                assertNotNull(tasks.findByTaskIdForUpdateInOwnerScope("tenant", "client", customer.ownerJiacn(), task));
+                var target = authority.lockForAssignment("tenant", "client", customer.ownerJiacn(), agent);
+                var selected = policies.quoteTargets(customer, task, List.of(agent), true);
+                assertEquals(List.of(new AgentExternalServicePolicyService.QuoteTarget(agent, target.ownerJiacn(),
+                        target.bindingId(), target.externalPolicyRevision())), selected);
+                new HostingRentWorkAdmission(leases, true).requireNewWork("tenant", "client", agent);
+                return target;
+            });
         }
     }
 
