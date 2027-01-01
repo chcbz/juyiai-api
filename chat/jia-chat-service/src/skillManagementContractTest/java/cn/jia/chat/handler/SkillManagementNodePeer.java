@@ -94,7 +94,7 @@ public final class SkillManagementNodePeer implements AutoCloseable {
         Path executable=Path.of(binary),script=Path.of(entry);
         assertTrue(executable.isAbsolute()&&Files.isExecutable(executable));assertTrue(script.isAbsolute()&&Files.isRegularFile(script));
         String entrySha=HexFormat.of().formatHex(AgentCommandCanonicalCodec.sha256(Files.readAllBytes(script)));
-        assertEquals("093f8c8bff33fd60e51a5868e8f7b000a15d3edd1ea598cac93f6e30d9d44109",entrySha,"Pinned native Runtime peer input changed");
+        assertEquals("089431c9f808b45701b3d1c6ccd48e7da42abba739215501488868cc0570e472",entrySha,"Pinned native Runtime peer input changed");
         System.out.println("CYF_SM_NODE_PEER entrySha256="+entrySha);
         diagnostics=nodeScratch.resolve("node-stderr.log");
         process=new ProcessBuilder(executable.toString(),script.toString()).redirectError(diagnostics.toFile()).start();
@@ -110,6 +110,39 @@ public final class SkillManagementNodePeer implements AutoCloseable {
             assertNotEquals("error",row.get("kind"),()->"Node rejected control: "+row);
             if("done".equals(row.get("kind"))){assertEquals(id,row.get("id"));return rows;}
         }
+    }
+    public void exchangeDiscussion(Wire handler,WebSocketSession session,List<String> frames,int start,
+            Map<String,String> expected) throws Exception {
+        var mapper=new tools.jackson.databind.ObjectMapper();
+        var type=new tools.jackson.core.type.TypeReference<Map<String,Object>>(){};
+        var pending=new HashMap<>(expected);
+        int count=0;
+        for(String outbound:List.copyOf(frames.subList(start,frames.size()))) {
+            var message=AgentMessageWire.decode(mapper.readValue(outbound,type));
+            assertEquals("chat.message",message.messageType());
+            String dispatch=pending.remove(message.messageId());assertNotNull(dispatch);
+            assertEquals(dispatch,message.data().get("dispatchId"));
+            String raw=Base64.getEncoder().encodeToString(outbound.getBytes(StandardCharsets.UTF_8));
+            count++;
+            for(String status:List.of("received","duplicate")) {
+                var rows=call(map("op","receiveChat","wireBase64",raw));
+                assertEquals(List.of("chatAck","done"),rows.stream().map(r->text(r,"kind")).toList());
+                assertEquals(count,((Number)rows.getFirst().get("pending")).intValue());
+                byte[] ack=Base64.getDecoder().decode(text(rows.getFirst(),"wireBase64"));
+                var event=AgentMessageWire.decode(mapper.readValue(ack,type));
+                assertEquals("chat.dispatch.ack",event.messageType());assertEquals(message.messageId(),event.messageId());
+                assertEquals(dispatch,event.data().get("dispatchId"));assertEquals(status,event.data().get("status"));
+                int before=frames.size();handler.raw(session,new String(ack,StandardCharsets.UTF_8));
+                assertEquals(before+1,frames.size());String reply=frames.get(before);
+                var receipt=AgentMessageWire.decode(mapper.readValue(reply,type));
+                assertEquals("chat.dispatch.receipt",receipt.messageType());assertEquals("E0",receipt.code());
+                assertEquals(event.messageId(),receipt.correlationId());assertEquals(dispatch,receipt.data().get("dispatchId"));
+                assertEquals(Boolean.TRUE,receipt.data().get("duplicateSafe"));
+                assertEquals(1,call(map("op","confirmChat","wireBase64",Base64.getEncoder().encodeToString(
+                        reply.getBytes(StandardCharsets.UTF_8)))).size());
+            }
+        }
+        assertTrue(pending.isEmpty());
     }
     public List<Map<String,Object>> receive(byte[] wire) throws Exception {
         return call(map("op","receive","wireBase64",Base64.getEncoder().encodeToString(wire)));

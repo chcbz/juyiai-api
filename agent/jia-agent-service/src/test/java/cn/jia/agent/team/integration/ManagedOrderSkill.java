@@ -59,12 +59,19 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
             org.springframework.web.socket.WebSocketSession session,List<String> frames,OrdinaryScopePricing pricing,
             AgentExternalServicePolicyService.QuoteTarget target,MeasuredCostProfile installed) {}
     private Channel channel;
+    final SkillManagementNodePeer.Wire handler;
+    int frameCount() { return channel.frames().size(); }
+    void exchangeDiscussion(int start,Map<String,String> expected) throws Exception {
+        channel.peer().exchangeDiscussion(handler,channel.session(),channel.frames(),start,expected);
+    }
     private String lastChange;
 
     ManagedOrderSkill(Path root,SqlSessionTemplate sql,PlatformTransactionManager manager,FixedTenantAdmissionPolicy partition,
             AgentRuntimeDao rows,AgentRuntimeV1InstallationDao installs,AgentIdentityService identities,HostingRentWorkAdmission hosting,
             SkillTradeService trade,PublishedCapabilityQuoteSpecs specs,SkillAgentVersions versions,AgentRuntimeAuthenticationService auth,
-            SkillExecutionSessionRegistry catalog,String socket,AgentRuntimeAuthenticationService.Receipt receipt) throws Exception {
+            SkillExecutionSessionRegistry catalog,String socket,AgentRuntimeAuthenticationService.Receipt receipt,
+            org.springframework.beans.factory.ObjectProvider<AgentService> agents) throws Exception {
+        handler=new SkillManagementNodePeer.Wire(agents);
         this.auth=auth;this.receipt=receipt;this.socket=socket;this.catalog=catalog;this.versions=versions;
         actor=new Actor("user-"+receipt.ownerJiacn(),receipt.tenantId(),receipt.clientId(),receipt.ownerJiacn());
         var beans=new DefaultListableBeanFactory();
@@ -139,8 +146,7 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
         assertTrue(observed.sameExecutionFacts(declaration(peer.receive(bytes(accepted)))));
         return observed;
     }
-    MeasuredCostProfile install(OrdinaryScopePricing pricing,SkillManagementNodePeer peer,Path root,
-            org.springframework.beans.factory.ObjectProvider<AgentService> agents,long binding) throws Exception {
+    MeasuredCostProfile install(OrdinaryScopePricing pricing,SkillManagementNodePeer peer,Path root,long binding) throws Exception {
         CapabilityQuoteSpec spec=pricing.spec;
         var initial=peer.call(map("op","init","root",root.resolve("runtime").toAbsolutePath().toString(),
                 "apiOrigin","http://127.0.0.1","profileId","ordinary-notice",
@@ -180,10 +186,9 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
         assertEquals(installation,fact.skillInstallationId());assertEquals(digest,fact.packageSha256());
         assertEquals(offer.productVersionId(),fact.productVersionId());assertTrue(fact.enabled());
         assertEquals("VERIFYING",skills.change(actor,agent,id).get("status"));
-        var handler=new SkillManagementNodePeer.Wire(agents);
         handler.setRuntimeAuthentication(auth);handler.setSkillManagement(skills);
         handler.setSkillExecutionSessions(catalog);handler.setPricingProfiles(pricing.profiles);
-        var frames=new ArrayList<String>();var session=SkillManagementNodePeer.socket(socket,proof,frames);
+        var frames=new java.util.concurrent.CopyOnWriteArrayList<String>();var session=SkillManagementNodePeer.socket(socket,proof,frames);
         handler.afterConnectionEstablished(session);
         var subject=new AgentExternalServicePolicyService.QuoteTarget(agent,actor.ownerJiacn(),binding,0);
         var measured=peer.registerCosts(handler,session,frames,pricing.profiles,subject,
