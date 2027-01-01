@@ -1558,12 +1558,12 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         startHttp();
         expiredRelationship(); // quote already issued; now FINISHING
         assertAssignmentAbsent();
-        pointExchange(false, 409, "TASK_QUOTE_UNAVAILABLE");
-        pointExchange(true, 404, "ASSIGNMENT_OPERATION_UNAVAILABLE");
+        pointExchange("finishing", false, 409, "TASK_QUOTE_UNAVAILABLE");
+        pointExchange("finishing", true, 404, "ASSIGNMENT_OPERATION_UNAVAILABLE");
         assertAssignmentAbsent();
         jdbc.update("UPDATE economy_hosting_lease SET status='ACTIVE',locked_at=NULL"); // paid through the past
-        pointExchange(false, 409, "TASK_QUOTE_UNAVAILABLE");
-        pointExchange(true, 404, "ASSIGNMENT_OPERATION_UNAVAILABLE");
+        pointExchange("elapsed", false, 409, "TASK_QUOTE_UNAVAILABLE");
+        pointExchange("elapsed", true, 404, "ASSIGNMENT_OPERATION_UNAVAILABLE");
         assertAssignmentAbsent();
     }
 
@@ -1576,22 +1576,22 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
             return reads.read(scope, task, key);
         };
         startHttp();
-        pointExchange(false, 503, "ASSIGNMENT_OPERATION_SOURCE_UNAVAILABLE");
+        pointExchange("committed", false, 503, "ASSIGNMENT_OPERATION_SOURCE_UNAVAILABLE");
         assertEquals("HELD", charge());
         expiredRelationship();
-        var receipt = pointExchange(true, 200, "E0");
+        var receipt = pointExchange("committed", true, 200, "E0");
         assertFalse(receipt.path("grantId").asText().isBlank());
-        assertEquals(receipt, pointExchange(false, 200, "E0"));
+        assertEquals(receipt, pointExchange("committed", false, 200, "E0"));
         assertEquals(50, wallet(independent));
         assertEquals(1, count("economy_transaction"));
         assertEquals(1, count("agent_task_execution_grant"));
         assertEquals(1, count("agent_task_bounty_bootstrap_outbox"));
     }
 
-    private tools.jackson.databind.JsonNode pointExchange(boolean lookup, int status, String code) throws Exception {
+    private tools.jackson.databind.JsonNode pointExchange(String key, boolean lookup, int status, String code) throws Exception {
         String route = "/point-and-deliberate" + (lookup ? "/request" : "");
         var request = HttpRequest.newBuilder(URI.create(origin + "/agent/tasks/" + TASK + route))
-                .header("Authorization", "Bearer " + httpToken()).header("Idempotency-Key", "assign-http")
+                .header("Authorization", "Bearer " + httpToken()).header("Idempotency-Key", key)
                 .header("X-Request-Id", "point-lease");
         var json = new ObjectMapper();
         if (!lookup) request.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(
@@ -1603,6 +1603,11 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
             assertEquals(code, envelope.path("code").asText());
             assertEquals(1, envelope.path("protocolVersion").asInt());
             assertEquals("point-lease", envelope.path("requestId").asText());
+            if (status == 409) {
+                try (var fixture = getClass().getResourceAsStream("/billing/point-quote-rejected.json")) {
+                    assertEquals(json.readTree(fixture), envelope);
+                }
+            }
             assertFalse(response.body().contains("HOSTING_RENT"));
             assertTrue(response.headers().allValues("Cache-Control").stream().anyMatch(v -> v.contains("no-store")));
             return envelope.path("data");

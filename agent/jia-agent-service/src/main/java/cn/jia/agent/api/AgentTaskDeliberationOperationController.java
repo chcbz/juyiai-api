@@ -1,5 +1,7 @@
 package cn.jia.agent.api;
 
+import cn.jia.agent.hosting.HostingRentApplicationException;
+import cn.jia.agent.hosting.HostingRentWorkAdmission;
 import cn.jia.agent.service.AgentTaskDeliberationOperationReadService;
 import cn.jia.agent.service.AgentTaskExecutionGrantService;
 import cn.jia.agent.service.AgentTaskExecutionGrantException;
@@ -83,9 +85,16 @@ public final class AgentTaskDeliberationOperationController {
         var scope = requireOwnerJwt(authentication);
         requireRequest(taskId, idempotencyKey, request);
         PointCommand command = command(rawBody);
-        grants.assignForDeliberation(scope, taskId, idempotencyKey, command.targetAgentId(),
-                command.expectedTaskVersion(), command.requirementRevision(),
-                new AgentTaskExecutionGrantService.Payment(requirePayer(authentication), command.quoteId(), command.recommendationId()));
+        var payment = new AgentTaskExecutionGrantService.Payment(requirePayer(authentication), command.quoteId(), command.recommendationId());
+        try {
+            grants.assignForDeliberation(scope, taskId, idempotencyKey, command.targetAgentId(),
+                    command.expectedTaskVersion(), command.requirementRevision(), payment);
+        } catch (HostingRentApplicationException failure) {
+            // Only a definite new-work rejection invalidates the quote. Never expose provider lease details.
+            if (!HostingRentWorkAdmission.isPaidPeriodDenial(failure)) throw failure;
+            throw new AgentTaskExecutionGrantException(AgentTaskExecutionGrantException.Reason.TASK_QUOTE_UNAVAILABLE,
+                    "The selected quote can no longer be admitted");
+        }
         // Read the committed operation; an unavailable read never authorizes another key/POST.
         return pointReceipt(scope, taskId, idempotencyKey);
     }

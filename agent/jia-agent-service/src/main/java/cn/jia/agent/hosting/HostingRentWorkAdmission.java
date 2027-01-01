@@ -71,9 +71,16 @@ public final class HostingRentWorkAdmission implements AgentHostingWorkAdmission
         if (reason != null) throw new HostingRentApplicationException(409, reason);
     }
 
+    private static final String NOT_ACTIVE = "HOSTING_RENT_NOT_ACTIVE";
+    private static final String RENEWAL_REQUIRED = "HOSTING_RENT_RENEWAL_REQUIRED";
+
+    public static boolean isPaidPeriodDenial(HostingRentApplicationException failure) {
+        return failure.status() == 409 && (NOT_ACTIVE.equals(failure.code()) || RENEWAL_REQUIRED.equals(failure.code()));
+    }
+
     private static String denial(EconomyHostingLeaseEntity lease, long now) {
         if (lease == null || "REFUNDED".equals(lease.getStatus())) return null;
-        if (!"ACTIVE".equals(lease.getStatus()) || lease.getPaidThrough() == null) return "HOSTING_RENT_NOT_ACTIVE";
-        return lease.getPaidThrough() <= now ? "HOSTING_RENT_RENEWAL_REQUIRED" : null;
+        if (!"ACTIVE".equals(lease.getStatus()) || lease.getPaidThrough() == null) return NOT_ACTIVE;
+        return lease.getPaidThrough() <= now ? RENEWAL_REQUIRED : null;
     }
 }

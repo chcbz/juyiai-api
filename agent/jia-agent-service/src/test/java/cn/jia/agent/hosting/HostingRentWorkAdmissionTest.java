@@ -27,6 +27,12 @@ class HostingRentWorkAdmissionTest {
         assertDoesNotThrow(() -> admission.requireNewWork("Tenant-A", "Client-A", "agt-test"));
         verifyNoMoreInteractionsBeyondReads(mapper);
     }
+    @Test void onlyKnownPeriodConflictsAreDefinitiveDenials() {
+        assertFalse(HostingRentWorkAdmission.isPaidPeriodDenial(new HostingRentApplicationException(409, "UNRELATED_CONFLICT")));
+        assertFalse(HostingRentWorkAdmission.isPaidPeriodDenial(new HostingRentApplicationException(503, "HOSTING_RENT_NOT_ACTIVE")));
+        assertFalse(HostingRentWorkAdmission.isPaidPeriodDenial(new HostingRentApplicationException(403, "HOSTING_RENT_FORBIDDEN")));
+    }
+
     @Test void discoveryUsesAdmissionRulesWithoutLockingEachCandidate() {
         var mapper = mock(EconomyHostingRentMapper.class);
         var admission = new HostingRentWorkAdmission(mapper, true);
