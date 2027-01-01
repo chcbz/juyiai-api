@@ -2176,7 +2176,16 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 if (rollback) tx.setRollbackOnly();
                 return signed;
             });
-            var otherReceipt=contender.get(15,TimeUnit.SECONDS);
+            Map<String,Object> otherReceipt;
+            try {
+                otherReceipt=contender.get(15,TimeUnit.SECONDS);
+            } catch (ExecutionException failed) {
+                // Private MySQL only: report the waiting indexes, never the SQL or row data.
+                String status=db.queryForObject("SHOW ENGINE INNODB STATUS",(rs,i)->rs.getString("Status"));
+                var waits=java.util.regex.Pattern.compile("index ([A-Za-z0-9_]+) of table `[^`]+`\\.`([a-z0-9_]+)`[^\\n]* waiting").matcher(status);
+                while(waits.find()) System.out.println("T22_WAIT "+waits.group(2)+" "+waits.group(1));
+                throw failed;
+            }
             assertEquals(List.of(a,b),firstLocks); assertEquals(firstLocks,secondLocks);
             assertReverseOrder(otherOrder,otherKey,second,otherReceipt,a);
             if (!rollback) assertReverseOrder(scope,CONFIRM,first,receipt,b);
