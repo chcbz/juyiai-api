@@ -6,6 +6,7 @@ import cn.jia.chat.service.ChatConversationEventBroker;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.web.socket.*;
+import cn.jia.agent.common.AgentMessageWire;
 import cn.jia.agent.security.*;
 import cn.jia.agent.service.*;
 import cn.jia.agent.skill.quote.MeasuredCostProfile;
@@ -39,6 +40,7 @@ public final class SkillManagementNodePeer implements AutoCloseable {
     public MeasuredCostProfile registerCosts(Wire handler,WebSocketSession socket,List<String> frames,
             RegisteredPricingProfiles costs,AgentExternalServicePolicyService.QuoteTarget target,Runnable afterCatalog) throws Exception {
         var tenant=(String)socket.getAttributes().get("tenantId");var client=(String)socket.getAttributes().get("clientId");
+        var mapper=new tools.jackson.databind.ObjectMapper();
         var rows=call(map("op","registerCosts"));
         cn.jia.agent.skill.quote.CostProfileReport stored=null;
         for(int expectedProfiles:List.of(0,1)) {
@@ -48,10 +50,16 @@ public final class SkillManagementNodePeer implements AutoCloseable {
             var report=CostProfileReportJson.readWire(object(request.get("data")).get("pricingProfiles"));
             assertEquals(expectedProfiles,report.profiles().size());
             int before=frames.size();handler.raw(socket,new String(raw,StandardCharsets.UTF_8));
-            var replies=frames.subList(before,frames.size()).stream().filter(frame->
-                    "agent.registered".equals(read(frame.getBytes(StandardCharsets.UTF_8),null).get("messageType"))).toList();
-            assertEquals(1,replies.size());byte[] ack=replies.getFirst().getBytes(StandardCharsets.UTF_8);
-            assertEquals(request.get("messageId"),read(ack,null).get("correlationId"));
+            // The adjacent capability index can carry decimal success rates. It is not an SM-C1 command.
+            var replies=new HashMap<String,String>();
+            for(String frame:frames.subList(before,frames.size())) {
+                var reply=AgentMessageWire.decode(mapper.readValue(frame,new tools.jackson.core.type.TypeReference<Map<String,Object>>(){}));
+                assertEquals(request.get("messageId"),reply.correlationId());
+                assertEquals("E0",reply.code(),reply.messageType());
+                assertNull(replies.put(reply.messageType(),frame));
+            }
+            assertEquals(Set.of("agent.registered","agent.capability.index"),replies.keySet());
+            byte[] ack=replies.get("agent.registered").getBytes(StandardCharsets.UTF_8);
             var observed=costs.read(tenant,client,List.of(target),false).get(target.agent());
             assertNotNull(observed,"registered report must be readable before the next frame");
             stored=CostProfileReportJson.read(observed.canonical());assertEquals(report,stored);
