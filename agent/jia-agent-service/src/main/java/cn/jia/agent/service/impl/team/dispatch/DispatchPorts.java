@@ -12,6 +12,8 @@ public final class DispatchPorts {
 
     public interface Native extends TeamPorts.Provider {
         @Override default TeamPorts.Part part() { return TeamPorts.Part.NATIVE; }
+        /** Called under the canonical identity lock before allocating a new work lease. */
+        boolean busy(Executor actor);
         /** Read-only online, isolation and metering headroom check. Not an admission. */
         boolean eligible(Current c,String nodeId);
         /** Persist the active CLAIMED attempt, child grant and native command; never invoke here. */

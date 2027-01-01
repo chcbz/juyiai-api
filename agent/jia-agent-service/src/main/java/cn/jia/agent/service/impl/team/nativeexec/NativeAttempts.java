@@ -46,8 +46,17 @@ final class NativeAttempts {
                 || !TransactionSynchronizationManager.hasResource(Objects.requireNonNull(db.getDataSource()))) throw unavailable();
     }
     // Exact actor and partition precede LIMIT, including the case of a shared provider account.
-    private static final String ACTOR="tenant_id=? AND client_id=? AND JSON_UNQUOTE(JSON_EXTRACT(binding_json,'$.child.actor.agentId')) COLLATE utf8mb4_0900_bin=? "
+    private static final String AGENT="tenant_id=? AND client_id=? AND JSON_UNQUOTE(JSON_EXTRACT(binding_json,'$.child.actor.agentId')) COLLATE utf8mb4_0900_bin=? ";
+    private static final String ACTOR=AGENT
             +"AND JSON_UNQUOTE(JSON_EXTRACT(binding_json,'$.child.actor.ownerJiacn')) COLLATE utf8mb4_0900_bin=? ";
+    // Capacity follows the partition's canonical Agent across orders and bindings.
+    // Never lock another task's rows or expose its owner, task or command.
+    boolean busy(Executor actor) {
+        transaction();
+        return Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM agent_team_attempt WHERE "+AGENT
+                +"AND active=1 AND phase IN ('CLAIMED','LEASED','RESERVED','STARTED','RECONCILING'))",
+                Boolean.class,actor.tenantId(),actor.clientId(),actor.agentId()));
+    }
     List<Hint> inbox(String t,String c,String agent,String provider,Set<String> templates) {
         if (templates.isEmpty()) return List.of();
         var args=new ArrayList<Object>(List.of(t,c,agent,provider,System.currentTimeMillis()));

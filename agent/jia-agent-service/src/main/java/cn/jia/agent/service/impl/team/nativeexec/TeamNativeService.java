@@ -174,6 +174,7 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
                 || !e.agentId().equals(r.getAgentId()) || !e.ownerJiacn().equals(r.getOwnerJiacn()) || !Objects.equals(e.bindingId(),r.getBindingId())) return null;
         return p;
     }
+    @Override public boolean busy(TeamState.Executor actor) { return rows.busy(actor); }
     @Override public boolean eligible(Current c,String node) {
         return accepting(c.scope(),c.frozen().plan().template(),target(c,node))
                 && usage.getIfUnique().available(c.scope().billing(),last(c,node),reserve());

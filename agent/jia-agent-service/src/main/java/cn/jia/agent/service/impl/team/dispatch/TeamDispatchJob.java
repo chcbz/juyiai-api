@@ -91,7 +91,7 @@ public final class TeamDispatchJob implements ScheduledJobHandler,ApplicationLis
         }
         // Rotate across S before allocating a second slot to any one task.
         var batches=new LinkedHashMap<DispatchStore.Wake,Deque<String>>();
-        var claimed=new HashSet<DispatchStore.Wake>();
+        var claimedOrBusy=new HashSet<DispatchStore.Wake>();
         for (var hint:rows.runs(tenant,client,System.currentTimeMillis(),PAGE)) {
             if (!same(tenant,client,hint.scope())) continue;
             if (!attempt("RUN",()->{
@@ -106,10 +106,13 @@ public final class TeamDispatchJob implements ScheduledJobHandler,ApplicationLis
             while (it.hasNext()) {
                 var entry=it.next(); var hint=entry.getKey(); var queue=entry.getValue();
                 String node=queue.removeFirst();
-                attempt("CLAIM",()->{ if (pump.claim(hint,node)) claimed.add(hint); });
+                attempt("CLAIM",()->{
+                    // An occupied Agent is still eligible. Keep the scheduled wake from prepare().
+                    if (pump.claim(hint,node)!=TeamDispatchPump.ClaimResult.SKIPPED) claimedOrBusy.add(hint);
+                });
                 if (queue.isEmpty()) {
                     it.remove();
-                    if (!claimed.contains(hint)) attempt("WAIT",()->pump.waiting(hint));
+                    if (!claimedOrBusy.contains(hint)) attempt("WAIT",()->pump.waiting(hint));
                 }
             }
         }

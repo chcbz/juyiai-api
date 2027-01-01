@@ -20,6 +20,10 @@ import org.springframework.mock.env.MockEnvironment;
 import org.springframework.transaction.support.TransactionTemplate;
 import java.util.*;
 import java.util.function.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -125,7 +129,37 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         tx.executeWithoutResult(st->{
             inboxPlan(db,s,run,plan.template());
             inboxPlan(db,promo,run,"campaign:1");
-            service.enqueue(current,new DispatchPorts.Claim("base","work",1,"execution","run",until));
+        });
+        // Use an existing fixture row as the shared lock. The contender has
+        // already observed an empty snapshot when the first claimant writes.
+        var lock=new TeamStore(db);
+        var contender=new TransactionTemplate(tx.getTransactionManager());
+        contender.setIsolationLevel(TransactionTemplate.ISOLATION_READ_COMMITTED);
+        for (boolean rollback:List.of(true,false)) {
+            var observed=new CountDownLatch(1);
+            var waiting=new FutureTask<>(()->contender.execute(st->{
+                assertFalse(service.busy(actor));
+                observed.countDown();
+                assertEquals(run,lock.run(promo));
+                return service.busy(actor);
+            }));
+            try (var pool=Executors.newSingleThreadExecutor()) {
+                tx.executeWithoutResult(st->{
+                    assertEquals(run,lock.run(promo));
+                    pool.execute(waiting);
+                    assertDoesNotThrow(()->{ assertTrue(observed.await(10,TimeUnit.SECONDS)); });
+                    service.enqueue(current,new DispatchPorts.Claim("base","work",1,"execution","run",until));
+                    assertTrue(service.busy(actor));
+                    if (rollback) st.setRollbackOnly();
+                });
+                assertEquals(!rollback,waiting.get(10,TimeUnit.SECONDS));
+            }
+        }
+        tx.executeWithoutResult(st->{
+            assertTrue(service.busy(new Executor("tenant","client","other-owner","actor",10L)));
+            assertFalse(service.busy(new Executor("tenant","client","vendor","Actor",9L)));
+            assertFalse(service.busy(new Executor("other","client","vendor","actor",9L)));
+            assertFalse(service.busy(new Executor("tenant","other","vendor","actor",9L)));
         });
         // An older full page for the same actor must not hide the notice after a template downgrade.
         String promoBinding=canonical(Map.of("child",Map.of("actor",actor,"plan",run.planId())));
@@ -153,7 +187,10 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         assertTrue(service.commands(proof,null).isEmpty());
         assertThrows(TeamFailure.class,()->call.apply("lease",claim));
         assertEquals(cmd,service.commands(proof,"notice:1").getFirst());
+        // Retire the synthetic old page before observing this attempt's capacity transitions.
+        assertEquals(16,db.update("UPDATE agent_team_attempt SET active=0 WHERE tenant_id='tenant' AND client_id='client' AND owner_jiacn='buyer' AND task_id='promo'"));
         var lease=call.apply("lease",claim);
+        tx.executeWithoutResult(st->assertTrue(service.busy(actor)));
         Map<String,Object> fence=Map.of("version",lease.get("version"),"token",lease.get("token"));
         stale(()->call.apply("lease",claim));
         assertTrue(service.commands(proof,null).isEmpty());
@@ -188,6 +225,7 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         tx.executeWithoutResult(status->{
             service.reconcile(current,"execution");
             var withdrawn=inbox.lock(s,"execution");
+            assertFalse(service.busy(actor));
             assertEquals("WITHDRAWN",withdrawn.phase());assertEquals("",withdrawn.binding().tokenHash);
             assertEquals("REJECTED",call.apply("receipt",binding).get("disposition"));
             assertTrue(service.commands(proof,"notice:1").isEmpty());
@@ -196,6 +234,7 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
             verify(usage,never()).consume(any(),anyString());
             status.setRollbackOnly();
         });
+        tx.executeWithoutResult(st->assertTrue(service.busy(actor)));
         assertEquals("RESERVED",call.apply("receipt",binding).get("disposition"));
         assertTrue(service.commands(proof,"notice:1").isEmpty());
         for (String epoch:List.of("workEpoch","nativeEpoch")) {
@@ -203,6 +242,7 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
             stale(()->call.apply("consume",changed));
         }
         assertEquals("STARTED",call.apply("consume",consume).get("disposition"));
+        tx.executeWithoutResult(st->assertTrue(service.busy(actor)));
         assertTrue(service.commands(proof,null).isEmpty());
         assertFalse(service.eligible(current,"base"));
         tx.executeWithoutResult(status->service.reconcile(current,"execution"));
@@ -210,6 +250,11 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         assertThrows(TeamFailure.class,()->call.apply("consume",consume)); verify(usage).consume(s.billing(),"execution");
         verify(executions).appendMember(any(),isNull());
         assertEquals("STARTED",call.apply("receipt",binding).get("disposition"));
+        tx.executeWithoutResult(st->{
+            inbox.save(inbox.lock(s,"execution"),"RECONCILING",true,0);
+            assertTrue(service.busy(actor));
+            st.setRollbackOnly();
+        });
         var b=new NativeAttempts.Binding(); b.digest=(String)ctx.get("bindingDigest"); b.admission=(String)permit.get("admissionId");
         var artifacts=new ArrayList<Map<String,String>>();
         BiConsumer<String,String> upload=(name,text)->{
@@ -232,6 +277,7 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         assertEquals(staged,call.apply("receipt",binding));
         tx.executeWithoutResult(st->{
             assertEquals(map(staged).get("receiptId"),service.sealed(current,"execution").receiptId());
+            assertFalse(service.busy(actor));
             service.cancel(current); assertTrue(new NativeAttempts(db).active(s).isEmpty());
         });
         verify(usage).staged(s.billing(),"execution");

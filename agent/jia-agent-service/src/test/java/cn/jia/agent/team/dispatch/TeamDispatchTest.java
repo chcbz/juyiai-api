@@ -94,7 +94,7 @@ class TeamDispatchTest {
         setup("completed","running","pending",3);
         when(rows.active(s)).thenReturn(List.of(new Attempt("social","w-social",1,"e","r",1,"RECONCILING",2,0)));
         assertTrue(pump.prepare(wake).nodes().isEmpty());
-        assertFalse(pump.claim(new Wake(s,"plan",2,0),"merge"));
+        assertEquals(TeamDispatchPump.ClaimResult.SKIPPED,pump.claim(new Wake(s,"plan",2,0),"merge"));
         verifyNoInteractions(gateway);
         when(rows.active(s)).thenReturn(List.of());
         setup("completed","completed","pending",3);
@@ -107,10 +107,26 @@ class TeamDispatchTest {
                 .thenReturn(frozen.target("copy"),target);
         assertThrows(TeamFailure.class,()->pump.claim(wake,"shots"));
         when(gateway.eligible(current,"shots")).thenReturn(false,true);
-        assertFalse(pump.claim(wake,"shots"));
+        assertEquals(TeamDispatchPump.ClaimResult.SKIPPED,pump.claim(wake,"shots"));
         verify(gateway,never()).enqueue(any(),any());
         when(work.claim(eq(s),eq("shots"),any(),anyLong())).thenReturn(new Claim("shots","w-shots",2,"e","r",100));
         assertThrows(TeamFailure.class,()->pump.claim(wake,"shots"));
+        verify(authority,never()).advance(any(),any(),any(),anyString(),anyString());
+    }
+    @Test void occupiedActorWaitsWithoutALeaseOrLossOfEligibility() {
+        setup("ready","failed","pending",3);
+        var target=frozen.target("story");
+        when(authority.requireTarget(s,"plan",1,"shots","w-shots",target.executor(),true)).thenReturn(target);
+        when(gateway.busy(target.executor())).thenReturn(true);
+        when(rows.runs(eq("0"),eq("client"),anyLong(),eq(32))).thenReturn(List.of(wake));
+        job.onApplicationEvent(null);
+        job.executeScheduled(new ScheduledInvocation("0",new ScheduleKey("client",job.getName(),"cron:100",""),1));
+        var order=inOrder(authority,gateway);
+        order.verify(authority).requireTarget(s,"plan",1,"shots","w-shots",target.executor(),true);
+        order.verify(gateway).busy(target.executor());
+        verify(rows).schedule(eq(current),anyLong());
+        verify(work,never()).claim(any(),anyString(),any(),anyLong());
+        verify(gateway,never()).enqueue(any(),any());
         verify(authority,never()).advance(any(),any(),any(),anyString(),anyString());
     }
     @Test void siblingProgressDoesNotInvalidateAClaimButAnUnknownCallConsumesASlot() {
@@ -122,10 +138,10 @@ class TeamDispatchTest {
         when(rows.active(s)).thenReturn(List.of(first)).thenReturn(List.of(first,second));
         when(authority.requireTarget(s,"plan",1,"shots","w-shots",target.executor(),true)).thenReturn(target);
         when(work.claim(eq(s),eq("shots"),any(),anyLong())).thenReturn(claim);
-        assertTrue(pump.claim(wake,"shots"));
+        assertEquals(TeamDispatchPump.ClaimResult.CLAIMED,pump.claim(wake,"shots"));
         verify(gateway).enqueue(current,claim);
         graph.items.get("shots").setStatus("claimed").setAttemptCount(2);
-        assertFalse(pump.claim(wake,"shots"));
+        assertEquals(TeamDispatchPump.ClaimResult.SKIPPED,pump.claim(wake,"shots"));
         verify(gateway,times(1)).enqueue(any(),any());
     }
     @Test void stagedCallbackCannotInventAdoptionOrConsumeAnotherGeneration() {
@@ -170,7 +186,7 @@ class TeamDispatchTest {
         var target=frozen.target("story");
         when(authority.requireTarget(s,"plan",1,"shots","w-shots",target.executor(),true)).thenReturn(target);
         when(gateway.eligible(current,"shots")).thenReturn(false);
-        assertFalse(pump.claim(wake,"shots"));
+        assertEquals(TeamDispatchPump.ClaimResult.SKIPPED,pump.claim(wake,"shots"));
         pump.waiting(wake);
         verify(authority).advance(eq(s),eq(run),any(),eq("BLOCKED"),eq("NOT_ELIGIBLE"));
         verify(work,never()).claim(any(),anyString(),any(),anyLong());
@@ -315,7 +331,7 @@ class TeamDispatchTest {
         assertEquals(List.of("shots"),pump.prepare(wake).nodes());
         env.setProperty("cyf.team.dispatch-enabled","false");
         assertTrue(pump.prepare(wake).nodes().isEmpty());
-        assertFalse(pump.claim(wake,"shots"));
+        assertEquals(TeamDispatchPump.ClaimResult.SKIPPED,pump.claim(wake,"shots"));
         verifyNoInteractions(gateway);
     }
     @Test void recoveryOnlyRestartConsumesSealsAndWithdrawsUnstartedWorkWithoutLaunching() {

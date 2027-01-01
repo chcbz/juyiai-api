@@ -675,7 +675,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         detailService.setHostingWorkAdmission(hosting);
         details=spy(detailService);
         var rows=new DispatchStore(db);var changes=new DispatchWork(work,meta);
-        var pump=new TeamDispatchPump(access,policy,store,rows,changes,60000L);
+        var pump=transactional(new TeamDispatchPump(access,policy,store,rows,changes,60000L),TeamDispatchPump.class);
         var partition=new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT,CLIENT);
         if (resident) {
             queue=new ResidentQueue(services,db,sql,manager,partition,recovery,rows,pump);

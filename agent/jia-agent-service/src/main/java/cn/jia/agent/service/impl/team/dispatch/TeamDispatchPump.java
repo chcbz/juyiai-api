@@ -9,6 +9,8 @@ import cn.jia.agent.team.*;
 import cn.jia.agent.team.TeamState.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 import java.util.*;
 import static cn.jia.agent.team.TeamFailure.*;
 
@@ -107,17 +109,22 @@ public class TeamDispatchPump {
         if (active.size()!=g.items.values().stream().filter(w->Set.of("claimed","running").contains(w.getStatus())).count()) throw unavailable();
         return active;
     }
-    boolean claim(Wake hint,String node) {
+    enum ClaimResult { CLAIMED, BUSY, SKIPPED }
+    // requireTarget locks the canonical identity after the task root. Read the
+    // previous holder's commit after that wait, not the earlier task snapshot.
+    @Transactional(isolation=Isolation.READ_COMMITTED,rollbackFor=Exception.class)
+    public ClaimResult claim(Wake hint,String node) {
         return authority.locked(hint.scope(),(root,c)->{
             var s=c.scope(); var r=c.run();
-            if (!current(hint,c) || !open(root) || !launching(r) || blocked(c).contains(node)) return false;
+            if (!current(hint,c) || !open(root) || !launching(r) || blocked(c).contains(node)) return ClaimResult.SKIPPED;
             authority.active(c);
             var plan=c.frozen().plan(); var ref=c.ref(node); var target=c.frozen().target(plan.node(node).slot());
             var g=work.graph(c); var w=g.items.get(node);
-            if (!"ready".equals(w.getStatus()) || !g.dependenciesMet(node) || active(g).size()>=plan.parallelism()) return false;
+            if (!"ready".equals(w.getStatus()) || !g.dependenciesMet(node) || active(g).size()>=plan.parallelism()) return ClaimResult.SKIPPED;
             if (!target.equals(authority.requireTarget(s,r.planId(),r.generation(),node,ref.workItemId(),target.executor(),true))) throw stale();
             var gateway=policy.provider(Native.class);
-            if (!gateway.eligible(c,node)) return false;
+            if (gateway.busy(target.executor())) return ClaimResult.BUSY;
+            if (!gateway.eligible(c,node)) return ClaimResult.SKIPPED;
             long now=System.currentTimeMillis();
             var claim=work.claim(s,node,w,Math.addExact(now,leaseMs));
             gateway.enqueue(c,claim);
@@ -129,7 +136,7 @@ public class TeamDispatchPump {
                 var reason=blocked(c).isEmpty()?"":"QUESTION";
                 authority.advance(s,r,r.controls(false,true,r.replacementEnabled(),reason,now+2000),"READY",node);
             } else event(c,"READY",node,now+2000);
-            return true;
+            return ClaimResult.CLAIMED;
         });
     }
     void waiting(Wake hint) {
