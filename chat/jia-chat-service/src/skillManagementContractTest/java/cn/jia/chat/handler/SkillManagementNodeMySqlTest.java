@@ -1,6 +1,10 @@
 package cn.jia.chat.handler;
 
 import cn.jia.agent.entity.AgentRawCommandDispatchResult;
+import cn.jia.agent.security.CostProfileReportJson;
+import cn.jia.agent.security.RegisteredPricingProfiles;
+import cn.jia.agent.service.AgentExternalServicePolicyService;
+import cn.jia.agent.skill.quote.MeasuredCostProfile;
 import cn.jia.agent.service.SkillCapabilityLookup;
 import cn.jia.agent.service.impl.AgentCommandCanonicalCodec;
 import org.junit.jupiter.api.Test;
@@ -17,7 +21,7 @@ import static org.mockito.Mockito.*;
 
 /** Real HTTP adapter -> MySQL/outbox -> Node manager/registry -> actual Java WS consumer.
  * Servlet/socket/authenticated identity remain explicit adapters. No browser, model or paid IO.
- * Both tests use ordinary instruction packages; no executable runner readiness is fabricated. */
+ * These tests use ordinary instruction packages; no executable runner readiness is fabricated. */
 public class SkillManagementNodeMySqlTest extends SkillManagementWireMySqlTest {
     @TempDir Path nodeScratch;
 
@@ -34,15 +38,19 @@ public class SkillManagementNodeMySqlTest extends SkillManagementWireMySqlTest {
         final List<String> frames=new ArrayList<>();
         final Set<String> dispatched=new LinkedHashSet<>();
         int results,receipts;
-        NodeSession(boolean executableProbes) throws Exception {
+        final RegisteredPricingProfiles costs;
+        NodeSession(boolean executableProbes) throws Exception {this(executableProbes,null);}
+        NodeSession(boolean executableProbes,RegisteredPricingProfiles costs) throws Exception {
+            this.costs=costs;
             peer=new SkillManagementNodePeer(nodeScratch);handler=wire();var registry=new SkillExecutionSessionRegistry();handler.setSkillExecutionSessions(registry);
             when(capabilities.lookup(any(),any())).thenAnswer(call->registry.lookup(call.getArgument(0),call.getArgument(1)));
             socket=socket(frames);
             try {
+            if(costs!=null)handler.setPricingProfiles(costs);
             register(handler,socket,null,frames);
             var initialized=peer.call(map("op","init","root",nodeScratch.resolve("runtime").toAbsolutePath().toString(),
                 "apiOrigin","http://127.0.0.1","profileId","java-owned-mysql-runtime",
-                "scope",map("tenantId","0","clientId",ACTOR.clientId(),"ownerJiacn",ACTOR.ownerJiacn(),"agentId",AGENT),
+                "scope",map("tenantId",ACTOR.tenantId(),"clientId",ACTOR.clientId(),"ownerJiacn",ACTOR.ownerJiacn(),"agentId",AGENT),
                 "fence",map("installationId",runtime.getRuntimeInstallationId(),"hostId","host-1","runtimeInstanceId","runtime-1","sessionGeneration","1"),
                 "packages",List.of(),"testExecutableReadiness",executableProbes));
             assertEquals(executableProbes?"TEST_PROBES_NO_EXECUTION":"NO_EXECUTABLE_RUNNERS",initialized.getFirst().get("dependencyBoundary"));
@@ -80,11 +88,29 @@ public class SkillManagementNodeMySqlTest extends SkillManagementWireMySqlTest {
                 } else if("catalog".equals(kind)) {
                     var adapter=object(row.get("value"));validate("CapabilityAdapterInput",adapter);
                     assertEquals(AGENT,adapter.get("agentId"));assertEquals(runtime.getRuntimeInstallationId(),adapter.get("runtimeInstallationId"));
-                    register(handler,socket,adapter.get("skillExecution"),frames);
+                    // The cost case must not pre-confirm a new catalog through the Java fixture.
+                    if(costs==null)register(handler,socket,adapter.get("skillExecution"),frames);
                 }
             }
             // Feed the actual durable Java receipts back to the real Runtime journal.
             for(byte[] receipt:committed)consume(peer.receive(receipt));
+        }
+        List<Map<String,Object>> exchangeRegistration(List<Map<String,Object>> rows,int expectedProfiles) throws Exception {
+            assertEquals(List.of("registration","done"),rows.stream().map(row->text(row,"kind")).toList());
+            byte[] raw=Base64.getDecoder().decode(text(rows.getFirst(),"wireBase64"));
+            var request=read(raw,null);assertEquals("agent.register",request.get("messageType"));
+            var report=CostProfileReportJson.readWire(object(request.get("data")).get("pricingProfiles"));
+            assertEquals(expectedProfiles,report.profiles().size());
+            int before=frames.size();handler.raw(socket,new String(raw,StandardCharsets.UTF_8));
+            var replies=frames.subList(before,frames.size()).stream().filter(frame->
+                    "agent.registered".equals(read(frame.getBytes(StandardCharsets.UTF_8),null).get("messageType"))).toList();
+            assertEquals(1,replies.size());byte[] ack=replies.getFirst().getBytes(StandardCharsets.UTF_8);
+            assertEquals(request.get("messageId"),read(ack,null).get("correlationId"));
+            var target=new AgentExternalServicePolicyService.QuoteTarget(AGENT,ACTOR.ownerJiacn(),7,0);
+            var observed=costs.read(ACTOR.tenantId(),ACTOR.clientId(),List.of(target),false).get(AGENT);
+            assertNotNull(observed,"registered report must be readable before the next frame");
+            assertEquals(report,CostProfileReportJson.read(observed.canonical()));
+            return peer.call(map("op","registrationAck","wireBase64",Base64.getEncoder().encodeToString(ack)));
         }
         void supply(Map<String,Object> change) throws Exception {
             String installation=text(object(change.get("target")),"skillInstallationId");
@@ -98,6 +124,29 @@ public class SkillManagementNodeMySqlTest extends SkillManagementWireMySqlTest {
             var completed=current(change);assertEquals("SUCCEEDED",completed.get("status"),()->json(completed));assertEquals(true,completed.get("runtimeSynced"));return completed;
         }
         @Override public void close() throws Exception {try{handler.afterConnectionClosed(socket,CloseStatus.NORMAL);}finally{peer.close();}}
+    }
+    @org.junit.jupiter.api.Tag("fixed-partition") @Test void installedCatalogBeforeCostsOnActualRuntimeWire() throws Exception {
+        var costs=persistentCosts();publishPricedInstruction();
+        try(var node=new NodeSession(false,costs)) {
+            var request=quoteData();request.put("skillKey","pdf-export");request.put("targetProductVersionId","spv_pdf_2");
+            var change=installOverHttp(request);var target=object(change.get("target"));
+            node.supply(change);runSkillSchedules();runSkillSchedules();
+            assertEquals(2,node.receipts);assertEquals("VERIFYING",current(change).get("status"));
+            var catalog=node.peer.call(map("op","registerCosts"));
+            var measured=node.exchangeRegistration(catalog,0);
+            assertEquals("SUCCEEDED",current(change).get("status"));
+            assertExternalPurpose(text(target,"skillInstallationId"),"2.0.0");
+            var done=node.exchangeRegistration(measured,1);
+            assertEquals(List.of("done"),done.stream().map(row->text(row,"kind")).toList());
+            var spec=exportSpec();var stored=CostProfileReportJson.read(jdbc.queryForObject(
+                    "SELECT pricing_profiles_json FROM agent_runtime WHERE agent_id=?",String.class,AGENT));
+            assertEquals(2,stored.sequence());var profile=stored.profiles().getFirst();
+            assertEquals(List.of(new MeasuredCostProfile.Slot(0,spec.capabilityId(),spec.version(),spec.specSha(),List.of(),
+                    "pdf-export","2.0.0",text(target,"packageSha256"),text(target,"skillInstallationId"))),profile.scopePattern());
+            assertEquals("NATIVE_LOCAL_ARTIFACT_TEXT_V1",profile.capturePolicyVersion());
+            assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM economy_skill_order",Integer.class));
+            assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
+        }
     }
     @Test void firstInstallWithRealNodePeer() throws Exception {
         try(var node=new NodeSession(false)) {

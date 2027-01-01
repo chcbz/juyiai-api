@@ -23,7 +23,7 @@ public final class SkillManagementNodePeer implements AutoCloseable {
         Path executable=Path.of(binary),script=Path.of(entry);
         assertTrue(executable.isAbsolute()&&Files.isExecutable(executable));assertTrue(script.isAbsolute()&&Files.isRegularFile(script));
         String entrySha=HexFormat.of().formatHex(AgentCommandCanonicalCodec.sha256(Files.readAllBytes(script)));
-        assertEquals("fc16273caad69d7f3da690519fa3d390ade9c1d9c77dbf8a8976f11000ee337b",entrySha,"Pinned native Runtime peer input changed");
+        assertEquals("553bb40d8231ba6be07034803b99968c074415fd0b506e0665a3ef8f779df18a",entrySha,"Pinned native Runtime peer input changed");
         System.out.println("CYF_SM_NODE_PEER entrySha256="+entrySha);
         diagnostics=nodeScratch.resolve("node-stderr.log");
         process=new ProcessBuilder(executable.toString(),script.toString()).redirectError(diagnostics.toFile()).start();

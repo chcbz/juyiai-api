@@ -85,7 +85,7 @@ public class SkillManagementWireMySqlTest extends SkillManagementTransactionTest
     }
     Map<String,Object> installOverHttp() throws Exception {return installOverHttp(quoteData());}
     private org.springframework.test.web.servlet.MockMvc http;
-    private Map<String,Object> installOverHttp(Map<String,Object> request) throws Exception {
+    protected Map<String,Object> installOverHttp(Map<String,Object> request) throws Exception {
         // MockMvc substitutes servlet transport only; the management service and all SQL,
         // posting, outbox and result consumers are the real fixture objects, not mocks.
         var retired=mock(SkillMarketplaceService.class);
@@ -119,12 +119,15 @@ public class SkillManagementWireMySqlTest extends SkillManagementTransactionTest
         validate("ResultReceipt",receipt);assertEquals(envelope.get("messageId"),receipt.get("correlationId"));
         return receipt;
     }
-    @org.junit.jupiter.api.Tag("fixed-partition") @Test void configuredPartitionPublishesAfterNativeHttpAndLiveCatalog() throws Exception {
+    protected RegisteredPricingProfiles persistentCosts() throws Exception {
         usePersistentAuthentication();
         for(String resource:List.of("db/agent-runtime-pricing-profiles-v1.sql","db/agent-runtime-cost-profiles-v1.sql"))
             new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource(resource))
                     .execute(Objects.requireNonNull(jdbc.getDataSource()));
-        var costs=new RegisteredPricingProfiles(jdbc,service);
+        return new RegisteredPricingProfiles(jdbc,service);
+    }
+    @org.junit.jupiter.api.Tag("fixed-partition") @Test void configuredPartitionPublishesAfterNativeHttpAndLiveCatalog() throws Exception {
+        var costs=persistentCosts();
         var archive=publishPricedInstruction();
         var handler=wire();var registry=new SkillExecutionSessionRegistry();handler.setSkillExecutionSessions(registry);
         when(capabilities.lookup(any(),any())).thenAnswer(call->registry.lookup(call.getArgument(0),call.getArgument(1)));
@@ -157,9 +160,11 @@ public class SkillManagementWireMySqlTest extends SkillManagementTransactionTest
                 "MODEL_RESPONSE","INFERENCE","fixture","fixture-model","RESPONSES_TEXT_TOKENS_V1")));
         var report=new CostProfileReport(2,List.of(profile));
         var live=declaration(change,"2");
-        register(handler,socket,live,report,frames);
+        // As in the Runtime adapter, commit the catalog without consuming the measured revision.
+        register(handler,socket,live,new CostProfileReport(1,List.of()),frames);
         assertEquals("SUCCEEDED",current(change).get("status"));assertExternalPurpose(id,"2.0.0");
         assertEquals(1,service.quoteCapabilities(scope(),runtime.getRuntimeInstallationId(),runtime.getRuntimeHostId()).size());
+        register(handler,socket,live,report,frames);
         var candidate=new AgentExternalServicePolicyService.QuoteTarget(AGENT,ACTOR.ownerJiacn(),7,0);
         Supplier<RegisteredPricingProfiles.Observed> observed=()->costs.read(ACTOR.tenantId(),ACTOR.clientId(),List.of(candidate),false).get(AGENT);
         assertEquals(2L,jdbc.queryForObject("SELECT pricing_sequence FROM agent_runtime WHERE agent_id=?",Long.class,AGENT));
