@@ -347,6 +347,20 @@ public interface EconomyHostingRentMapper {
     EconomyHostingLeaseEntity selectLatestLeaseForUpdate(@Param("tenantId") String tenantId,
             @Param("clientId") String clientId, @Param("agentId") String agentId);
 
+    /** Non-locking discovery, same latest row as selectLatestLeaseForUpdate, including terminal leases. */
+    @Select("""
+            <script>
+            SELECT agent_id,status,paid_through FROM economy_hosting_lease
+            WHERE id IN (
+                SELECT MAX(id) FROM economy_hosting_lease WHERE """ + EXACT_SCOPE + """
+                AND agent_id IN <foreach collection="agents" item="agent" open="(" separator="," close=")">#{agent}</foreach>
+                GROUP BY agent_id
+            )
+            </script>
+            """)
+    java.util.List<EconomyHostingLeaseEntity> selectLatestLeasePeriods(@Param("tenantId") String tenantId,
+            @Param("clientId") String clientId, @Param("agents") java.util.List<String> agents);
+
     @Select("SELECT " + INTENT_COLUMNS + " FROM economy_hosting_provisioning_intent WHERE " + EXACT_SCOPE
             + " AND intent_id=#{intentId} AND OCTET_LENGTH(intent_id)=OCTET_LENGTH(#{intentId}) LIMIT 1")
     EconomyHostingProvisioningIntentEntity selectIntent(@Param("tenantId") String tenantId,

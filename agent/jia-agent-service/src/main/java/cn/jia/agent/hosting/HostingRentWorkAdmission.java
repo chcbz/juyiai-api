@@ -5,6 +5,9 @@ import cn.jia.economy.mapper.EconomyHostingRentMapper;
 import cn.jia.economy.entity.EconomyHostingLeaseEntity;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 @Service
 public final class HostingRentWorkAdmission implements AgentHostingWorkAdmission {
@@ -18,6 +21,21 @@ public final class HostingRentWorkAdmission implements AgentHostingWorkAdmission
     @Override
     public void requireNewWork(String tenantId, String clientId, String agentId) {
         requirePaidPeriod(lease(tenantId, clientId, agentId));
+    }
+
+    /** Preview only. No rent row locks or caller-visible lease details; admission still locks at signing. */
+    public Set<String> unavailableForNewWork(String tenantId, String clientId, List<String> agents) {
+        if (!schemaEnabled || agents.isEmpty()) return Set.of();
+        HostingRentHttp.exact(tenantId, 50); HostingRentHttp.exact(clientId, 50);
+        var denied = new HashSet<String>();
+        long now = System.currentTimeMillis();
+        for (int start = 0; start < agents.size(); start += 128) {
+            var batch = agents.subList(start, Math.min(start + 128, agents.size()));
+            for (var row : mapper.selectLatestLeasePeriods(tenantId, clientId, batch)) {
+                if (denial(row, now) != null) denied.add(row.getAgentId());
+            }
+        }
+        return Set.copyOf(denied);
     }
 
     /** New skill intents only. Accepted operations/recovery do not recheck rental eligibility. */
@@ -49,12 +67,13 @@ public final class HostingRentWorkAdmission implements AgentHostingWorkAdmission
     }
 
     private void requirePaidPeriod(EconomyHostingLeaseEntity lease) {
-        if (lease == null || "REFUNDED".equals(lease.getStatus())) return;
-        if (!"ACTIVE".equals(lease.getStatus()) || lease.getPaidThrough() == null) {
-            throw new HostingRentApplicationException(409, "HOSTING_RENT_NOT_ACTIVE");
-        }
-        if (lease.getPaidThrough() <= System.currentTimeMillis()) {
-            throw new HostingRentApplicationException(409, "HOSTING_RENT_RENEWAL_REQUIRED");
-        }
+        String reason = denial(lease, System.currentTimeMillis());
+        if (reason != null) throw new HostingRentApplicationException(409, reason);
+    }
+
+    private static String denial(EconomyHostingLeaseEntity lease, long now) {
+        if (lease == null || "REFUNDED".equals(lease.getStatus())) return null;
+        if (!"ACTIVE".equals(lease.getStatus()) || lease.getPaidThrough() == null) return "HOSTING_RENT_NOT_ACTIVE";
+        return lease.getPaidThrough() <= now ? "HOSTING_RENT_RENEWAL_REQUIRED" : null;
     }
 }

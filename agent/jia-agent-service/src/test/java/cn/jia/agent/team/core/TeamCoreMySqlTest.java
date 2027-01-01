@@ -114,7 +114,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         });
         policy=mock(TeamPolicy.class);
         when(policy.provider(TeamCandidates.Route.class)).thenReturn((scope,template,target)->!unavailableSlots.contains(target.slot()));
-        var candidates=new TeamCandidates(external,guards,identities,mock(AgentHostingWorkAdmission.class),ready,profiles,store,policy);
+        var candidates=new TeamCandidates(external,guards,identities,mock(cn.jia.agent.hosting.HostingRentWorkAdmission.class),ready,profiles,store,policy);
         when(policy.newOrder(S)).thenAnswer(call->new TeamPolicy.Rules("r1","fee1",memberLimit.get(),2,50,2,600,List.of(2,3),List.of("campaign:1","campaign-trio:1"),true));
         var chat=mock(TeamPorts.Chat.class);
         when(chat.bind(eq(S),anyString(),eq(1L),anyString(),any())).thenAnswer(call->{

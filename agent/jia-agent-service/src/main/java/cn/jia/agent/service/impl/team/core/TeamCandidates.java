@@ -3,6 +3,7 @@ package cn.jia.agent.service.impl.team.core;
 import cn.jia.agent.dao.AgentRuntimeDao;
 import cn.jia.agent.dao.impl.team.TeamStore;
 import cn.jia.agent.hosting.HostingRentApplicationException;
+import cn.jia.agent.hosting.HostingRentWorkAdmission;
 import cn.jia.agent.service.*;
 import cn.jia.agent.service.impl.AgentServiceImpl.AgentBizException;
 import cn.jia.agent.team.*;
@@ -32,13 +33,13 @@ public class TeamCandidates {
     private final AgentExternalServicePolicyService policy;
     private final TaskAssigneeAuthorityService authority;
     private final AgentIdentityService identities;
-    private final AgentHostingWorkAdmission hosting;
+    private final HostingRentWorkAdmission hosting;
     private final TaskDeliberationRuntimeLookup runtime;
     private final AgentRuntimeDao agents;
     private final TeamStore store;
     private final TeamPolicy teamPolicy;
     public TeamCandidates(AgentExternalServicePolicyService policy,TaskAssigneeAuthorityService authority,
-            AgentIdentityService identities,AgentHostingWorkAdmission hosting,TaskDeliberationRuntimeLookup runtime,
+            AgentIdentityService identities,HostingRentWorkAdmission hosting,TaskDeliberationRuntimeLookup runtime,
             AgentRuntimeDao agents,TeamStore store,TeamPolicy teamPolicy) {
         this.policy=policy; this.authority=authority; this.identities=identities; this.hosting=hosting;
         this.runtime=runtime; this.agents=agents; this.store=store; this.teamPolicy=teamPolicy;
@@ -191,6 +192,13 @@ public class TeamCandidates {
                     if (checkRuntime && !(batch?routes.get(e).test(target):route.available(s,template.id(),target))) continue;
                     result.put(new Pick(slot,e.agentId()),new Ranked(target,cap.quality(),cap.queue()));
                 }
+            }
+            // A provider can expire after accepting an offer. Check only the viable executors,
+            // once per agent rather than once per slot, before shortlisting or publishing a price.
+            if (!lock && !result.isEmpty()) {
+                var viable=result.keySet().stream().map(Pick::agentId).distinct().toList();
+                var denied=hosting.unavailableForNewWork(s.tenantId(),s.clientId(),viable);
+                result.keySet().removeIf(pick->denied.contains(pick.agentId()));
             }
             // Discovery uses the latest offer for this exact slot and executor. T1 instead
             // verifies the previously frozen offer in hold; do not reselect or reprice it.

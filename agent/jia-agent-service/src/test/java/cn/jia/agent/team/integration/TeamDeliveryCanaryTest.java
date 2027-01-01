@@ -112,6 +112,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private static final String CREATE="@/agent/tasks/creation-operations/v2";
     private static final String PREVIEW="preview-request-001", CONFIRM="confirm-request-001";
     private JdbcTemplate db;
+    private final AtomicInteger leaseReads=new AtomicInteger();
     private final AtomicInteger capabilityReads=new AtomicInteger(), runtimeReads=new AtomicInteger(), installationReads=new AtomicInteger();
     private TeamTasks tasks;
     private AgentTaskExecutionGrantService assignments;
@@ -363,6 +364,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var config = new MybatisConfiguration(); config.setMapUnderscoreToCamelCase(true);
         if (competingTeams) config.addInterceptor(new InstalledPurposeHttpFixture.CompletedReads(sql->{
             String query=sql.replaceAll("\\s+"," ").toLowerCase(Locale.ROOT);
+            if (query.contains(" from economy_hosting_lease ")) leaseReads.incrementAndGet();
             if (query.contains(" from agent_runtime where ")) runtimeReads.incrementAndGet();
             if (query.contains(" from agent_runtime_v1_installation where ")) installationReads.incrementAndGet();
         }));
@@ -2071,19 +2073,19 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 """,Integer.class,TENANT,CLIENT,OWNER,scope.taskId(),PAYER,offer.get("quoteId"),reserve));
     }
     // Only add a denial to the private rent projection. Do not change the live channel, offer or policy.
-    private void expiredRent(String x) {
+    private void expiredRent(String tenant,String client,String x) {
         String agent="agt_"+x.repeat(32);
         assertEquals(1,db.update("""
                 INSERT INTO economy_hosting_lease(lease_id,principal_type,principal_id,persona_code,agent_id,binding_id,
                   plan_id,plan_version,amount_wen,period_seconds,status,paid_from,paid_through,latest_intent_id,
                   version,tenant_id,client_id,create_time,update_time)
                 VALUES (?,'USER',?,?,?,?,'agent-self-hosted',1,50,60,'ACTIVE',1,60001,?,1,?,?,1,1)
-                ""","expired-"+x,"user-"+provider(agent),"persona-"+x,agent,Long.toString(binding(agent)),"intent-"+x,TENANT,CLIENT));
+                ""","expired-"+x,"user-"+provider(agent),"persona-"+x,agent,Long.toString(binding(agent)),"intent-"+x,tenant,client));
     }
     @Test void ordinaryOrderExpiredRentCannotProvideLastRequiredSlot() throws Exception {
         fresh=true;notice=true;setup("owner-b","owner-a");startHttp();
         var old=manualConfirmation(PREVIEW);
-        expiredRent("a");
+        expiredRent(TENANT,CLIENT,"a");
         rejectStale(old,"expired-rent-confirm");
         for(var draft:List.of(preview(),recommendedPreview())) {
             var result=request("/previews","expired-rent-"+draft.get("mode"),draft,OWNER,PAYER,200);
@@ -2103,9 +2105,13 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var draft=recommendedPreview();
         var prior=confirmation("rent-before-expiry-001",draft);
         assertEquals(preview().get("preferences"),prior.get("assignments"));
-        expiredRent("a");
+        expiredRent(TENANT,CLIENT,"a");
+        expiredRent("other-tenant",CLIENT,"b");
+        expiredRent(TENANT,"other-client","d");
+        leaseReads.set(0);
         var result=request("/previews",PREVIEW,draft,OWNER,PAYER,200);
         var offer=confirmationFields(result);
+        assertEquals(1,leaseReads.get(),"one rent observation for four providers");
         assertEquals(List.of("Agent-b","Agent-c","Agent-d"),((List<Map<String,Object>>)result.get("candidates"))
                 .stream().map(row->(String)row.get("name")).sorted().toList());
         assertEquals(List.of(Map.of("slot","base","agentId","agt_"+"b".repeat(32)),
@@ -2114,7 +2120,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(result,request("/operations/request",PREVIEW,null,OWNER,PAYER,200));
         assertUnsigned();
         confirmOnce(offer);
-        expiredRent("d"); // Already signed: do not break delivery authorization or a buyer's refund.
+        expiredRent(TENANT,CLIENT,"d"); // Already signed: do not break delivery authorization or a buyer's refund.
         cancelOnly=true;finishSignedOrder();
         assertEquals(0,balance("earn-agt_"+"d".repeat(32)));
     }
