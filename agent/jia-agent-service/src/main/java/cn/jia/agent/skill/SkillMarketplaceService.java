@@ -98,8 +98,12 @@ public final class SkillMarketplaceService {
         dto.put("canPurchase",allowed); dto.put("denialReason",allowed?null:positionOnly?"POSITION_MANAGED_SKILL":"SKILL_ADMIN_REQUIRED");
         dto.put("deploymentRestriction",v.getDeploymentRestriction()); return dto;
     }
+    private void legacyOrderEnabled(HostingRentHttp.Actor a) {
+        enabled(a);
+        require(writer.getObject().allowsLegacyOrder(a.tenantId(),a.clientId()),503,"SKILL_MARKETPLACE_DISABLED");
+    }
     public Map<String,Object> quote(HostingRentHttp.Actor a,String key,Map<String,String> body,boolean admin) {
-        enabled(a); byte[] hash=HostingRentHttp.hash("skill-quote-v1",body);
+        legacyOrderEnabled(a); byte[] hash=HostingRentHttp.hash("skill-quote-v1",body);
         var replay = tx.execute(s -> {
             actorLock(a);
             var old = trade.selectPurchaseQuoteByActorKeyForUpdate(a.tenantId(),a.clientId(),"USER",a.actorId(),bytes(key));
@@ -129,7 +133,7 @@ public final class SkillMarketplaceService {
         }));
     }
     public Map<String,Object> purchase(HostingRentHttp.Actor a,String key,Map<String,String> body,boolean admin) {
-        enabled(a); byte[] hash=HostingRentHttp.hash("skill-purchase-v1",body);
+        legacyOrderEnabled(a); byte[] hash=HostingRentHttp.hash("skill-purchase-v1",body);
         var replay = tx.execute(s -> {
             actorLock(a);
             var old = trade.selectOrderReceiptByActorKeyForUpdate(a.tenantId(),a.clientId(),"USER",a.actorId(),bytes(key));

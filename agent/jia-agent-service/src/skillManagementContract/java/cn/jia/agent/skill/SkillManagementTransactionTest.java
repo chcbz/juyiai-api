@@ -117,7 +117,7 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         when(agents.requireApiKeyOwnedAgent(ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT)).thenReturn(dto);
         when(agents.requireOwnedAgentCapabilities(ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT)).thenReturn(dto);
         versions=new SkillAgentVersions(app,runtimes,provider(agents),owner,manager);
-        var commands=new AgentCommandTransportDaoImpl(sql.getMapper(AgentCommandTransportMapper.class));writer=spy(new SkillInstallCommandWriter(commands,provider(schedules),"node-1"));
+        var commands=new AgentCommandTransportDaoImpl(sql.getMapper(AgentCommandTransportMapper.class));writer=spy(new SkillInstallCommandWriter(commands,partition,provider(schedules),"node-1"));
         // Provision this fixture's private store explicitly; production never creates it at startup.
         Path packageRoot=Files.createDirectory(scratch.resolve(database+"-packages"),
                 java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
@@ -467,6 +467,13 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
     }
     @Tag("fixed-partition") @Test void configuredPartitionRejectsOtherTenantAndClientBeforeAnyMarketWrite() {
         var request=quoteData();var before=businessSnapshot();
+        assertTrue(marketplace.available(ACTOR));
+        assertFalse(writer.allowsLegacyOrder(ACTOR.tenantId(),ACTOR.clientId()));
+        assertEquals("SKILL_MARKETPLACE_DISABLED",assertThrows(SkillMarketplaceException.class,
+                ()->marketplace.quote(ACTOR,"legacy-quote",Map.of(),false)).code());
+        assertEquals("SKILL_MARKETPLACE_DISABLED",assertThrows(SkillMarketplaceException.class,
+                ()->marketplace.purchase(ACTOR,"legacy-order",Map.of(),false)).code());
+        assertEquals(before,businessSnapshot());
         for(var other:List.of(new HostingRentHttp.Actor(ACTOR.actorId(),"0",ACTOR.clientId(),ACTOR.ownerJiacn()),
                 new HostingRentHttp.Actor(ACTOR.actorId(),ACTOR.tenantId(),"SM-client",ACTOR.ownerJiacn()))) {
             assertFalse(writer.allows(other.tenantId(),other.clientId()));

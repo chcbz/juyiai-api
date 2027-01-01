@@ -178,7 +178,7 @@ public class SkillMarketplaceRealTransactionTest {
         when(agents.requireOwnedAgentCapabilities(ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT)).thenReturn(dto);
         versions=new SkillAgentVersions(app,runtimes,provider(agents),owner,manager);
         var commands=new AgentCommandTransportDaoImpl(sql.getMapper(AgentCommandTransportMapper.class));
-        var writer=new SkillInstallCommandWriter(commands,scheduleProvider(),"node-1");
+        var writer=new SkillInstallCommandWriter(commands,new cn.jia.core.security.FixedTenantAdmissionPolicy(ACTOR.tenantId(),null),scheduleProvider(),"node-1");
         var packages=new SkillPackages(packageRoot); keys=mock(ApiKeyService.class);
         key=new OauthApiKeyEntity();key.setId("key-1");key.setJiacn(ACTOR.ownerJiacn());key.setClientId(ACTOR.clientId());key.setTenantId(ACTOR.tenantId());key.setStatus(1);
         when(keys.get("key-1")).thenReturn(key);

@@ -5,6 +5,7 @@ import cn.jia.agent.entity.skill.SkillChangeEntity;
 import cn.jia.agent.dao.AgentCommandTransportDao;
 import cn.jia.agent.entity.*;
 import cn.jia.agent.service.impl.AgentCommandCanonicalCodec;
+import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import java.util.*;
@@ -18,11 +19,12 @@ public final class SkillInstallCommandWriter {
     public static final String DESTINATION="agent.skill-install.ws.v1";
     private final AgentCommandTransportDao commands;
     private final String nodeId;
+    private final FixedTenantAdmissionPolicy processScope;
     private final org.springframework.beans.factory.ObjectProvider<cn.jia.task.scheduling.ScheduleService> schedules;
-    public SkillInstallCommandWriter(AgentCommandTransportDao commands,
+    public SkillInstallCommandWriter(AgentCommandTransportDao commands,FixedTenantAdmissionPolicy processScope,
             org.springframework.beans.factory.ObjectProvider<cn.jia.task.scheduling.ScheduleService> schedules,
             @org.springframework.beans.factory.annotation.Value("${cyf.task.scheduling.node-id:}") String nodeId) {
-        this.commands=commands;this.schedules=schedules;this.nodeId=nodeId;
+        this.commands=commands;this.processScope=processScope;this.schedules=schedules;this.nodeId=nodeId;
     }
     /** Under original skill roots, lock the same delivery -> outbox roots as native recovery.
      * Pristine inserted versions prove no claim was ever committed; PENDING alone proves nothing.
@@ -45,10 +47,17 @@ public final class SkillInstallCommandWriter {
                 409,"SKILL_DELIVERY_FENCED");
         return true;
     }
-    public boolean allows(String tenant,String client) { return "0".equals(tenant); }
+    public boolean allows(String tenant,String client) {
+        try { processScope.requireAdmitted(tenant,client); return true; }
+        catch(IllegalArgumentException outsidePartition) { return false; }
+    }
+    // The retired skill-order wire has no result consumer outside its original partition.
+    boolean allowsLegacyOrder(String tenant,String client) {
+        return "0".equals(tenant) && allows(tenant,client);
+    }
     public AgentCommandTransportWriteResult write(AgentCommandDraft draft) {
         require(TransactionSynchronizationManager.isActualTransactionActive(),503,"SKILL_COMMAND_TRANSACTION_REQUIRED");
-        require("SKILL_INSTALL".equals(draft.commandType()) && allows(draft.tenantId(),draft.clientId()),403,"SKILL_DELIVERY_FENCED");
+        require("SKILL_INSTALL".equals(draft.commandType()) && allowsLegacyOrder(draft.tenantId(),draft.clientId()),403,"SKILL_DELIVERY_FENCED");
         byte[] business=AgentCommandCanonicalCodec.businessBytes(draft),hash=AgentCommandCanonicalCodec.sha256(business);
         // An order replay is resolved by the caller's actor/idempotency lock before reaching here.
         // A second command identity is a conflict, not permission to mutate an existing delivery.
