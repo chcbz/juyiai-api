@@ -167,6 +167,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private long firstSkillSweep;
     private AgentTaskDeliberationOperationReadService pointReads;
     private AgentTaskRequirementSnapshotService snapshots;
+    private AgentTaskBountyBootstrapOutboxService bootstrap;
+    private ChatBountyBootstrapAdmissionService discussionEntry;
     private List<Map<String,Object>> installationEscrows=List.of();
     private AgentExternalServicePolicyService external;
     private cn.jia.agent.config.AgentTaskEventsGate events;
@@ -705,6 +707,17 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             skills.setRelationshipAuthorizations(new SkillRelationshipAuthorizations(management,true));
             pricing=new OrdinaryScopePricing(db,sql,TENANT,CLIENT,specs,skills);
             ReflectionTestUtils.setField(catalogue,"pricingProfiles",pricing.profiles);
+            if (managed!=null) {
+                bootstrap=new AgentTaskBountyBootstrapOutboxServiceImpl(bootstrapRows,new ObjectMapper(),manager,requirements,partition);
+                var installed=new cn.jia.agent.skill.InstalledSkillDescriptorService(identities,sql.getMapper(SkillCatalogMapper.class),
+                        sql.getMapper(SkillInstallationMapper.class),trade);
+                installed.setManagement(skills,management);
+                var policies=new TaskSkillPolicyServiceImpl(meta,grants,identities,requirements,auth);
+                policies.setAssigneeAuthority(guards);
+                var caps=new ChatActionCapabilityService(installed,skillSessions,policies);
+                caps.setNativeSessions(ready);caps.setNativeExecutions(ordinaryInbox);
+                discussionEntry=wireDiscussion(sql,tx,guards,executions,caps,new TaskLinkedMaterialReaderImpl(links,storage));
+            }
             var inputs=new RecommendationMaterials(taskLinks,filesService);
             if(indexed) {
                 var observation=new org.springframework.transaction.support.TransactionTemplate(manager);
@@ -2344,6 +2357,86 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         for(String table:List.of("agent_team_run","economy_team_allocation"))
             assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
         System.out.println("POINT_CONFIRM inputs=2,0 heldWen=7,4 grants=2 wrongTask=404 stale=409");
+        admitSignedOrders(client,Map.of(pairId,pairKey,inlineId,inlineKey),Map.of(pairId,first,inlineId,second));
+    }
+
+    private ChatBountyBootstrapAdmissionService wireDiscussion(SqlSessionTemplate sql,AgentTaskMutationTransaction tx,
+            TaskAssigneeAuthorityService guards,PersonalWorkspaceExecutionDao executions,
+            ChatActionCapabilityService caps,TaskLinkedMaterialReader reader) {
+        var schema=new ResourceDatabasePopulator();
+        for(String name:List.of("chat-deliberation-schema","chat-native-execution-v6","chat-typed-deliberation-schema-v1","chat-task-dispatch-origin-v1"))
+            schema.addScript(new org.springframework.core.io.ClassPathResource("db/"+name+".sql"));
+        schema.execute(db.getDataSource());
+        var conversations=wire(new cn.jia.chat.dao.impl.ChatConversationDaoImpl(),sql.getMapper(cn.jia.chat.mapper.ChatConversationMapper.class));
+        var messages=wire(new cn.jia.chat.dao.impl.ChatMessageDaoImpl(),sql.getMapper(cn.jia.chat.mapper.ChatMessageMapper.class));
+        var bindings=new cn.jia.chat.deliberation.ChatBountyBindingStore(db);
+        var discussions=new ChatBountyConversationService(bindings,conversations,assignments);
+        var dao=new cn.jia.chat.deliberation.ChatDeliberationDaoImpl(sql.getMapper(cn.jia.chat.deliberation.ChatDeliberationMapper.class));
+        var dispatch=new ChatDispatchAuthorityService(sql.getMapper(cn.jia.chat.deliberation.ChatDispatchAuthorityMapper.class),dao,guards,assignments,tx);
+        dispatch.setRequirements(snapshots);dispatch.setPricingProfiles(pricing.profiles);
+        var deliberation=new ChatDeliberationService(dao,conversations,messages,details);
+        deliberation.setDispatchAuthority(dispatch);
+        deliberation.setContextHistory(sql.getMapper(cn.jia.chat.deliberation.ChatContextHistoryMapper.class));
+        deliberation.setTaskMembers(new cn.jia.agent.service.usage.TaskDiscussionMembershipService(executions));
+        var context=new ChatTypedDeliberationContextService(db,ready,()->cn.jia.chat.config.ChatTypedDeliberationReadiness.Readiness.READY,caps,true);
+        context.setDispatchAuthority(dispatch);context.setMaterials(reader);
+        var typed=new ChatTypedDiscussionAdmissionService(tx,bindings,conversations,
+                new JuyitingConversationScopeService(new BuiltinHallAgentSupport(details),details),deliberation,dao,context,
+                new ChatTypedDeliberationService(new cn.jia.chat.deliberation.JdbcChatTypedDeliberationStore(db)),mock(ChatActionFinalService.class));
+        typed.setSkillGrants(assignments);typed.setDispatchAuthority(dispatch);
+        var entry=new ChatBountyBootstrapAdmissionService(snapshots,discussions,conversations,messages,dao,
+                new cn.jia.chat.deliberation.ChatInteractionStepStore(db),mock(ChatConversationEventBroker.class),new ObjectMapper(),
+                transactional(typed,ChatTypedDiscussionAdmissionService.class));
+        entry.setDispatchAuthority(dispatch);
+        return transactional(entry,ChatBountyBootstrapAdmissionService.class);
+    }
+
+    // Use only signed intents and committed Chat receipts. Nothing consumes the resulting dispatches.
+    private void admitSignedOrders(PointClient client,Map<String,String> keys,Map<String,String> grants) throws Exception {
+        long now=System.currentTimeMillis();
+        for(String[] other:List.of(new String[]{"0",CLIENT},new String[]{TENANT,"other"}))
+            assertThrows(IllegalArgumentException.class,()->bootstrap.claimNext(
+                    new AgentTaskExecutionGrantService.Scope(other[0],other[1],OWNER),"relay",now));
+        assertNull(bootstrap.claimNext(new AgentTaskExecutionGrantService.Scope(TENANT,CLIENT,"owner-a"),"relay",now));
+        var remaining=new java.util.HashSet<>(keys.keySet());
+        var tx=new org.springframework.transaction.support.TransactionTemplate(transactions);
+        for(int index=0;index<keys.size();index++) {
+            var claim=bootstrap.claimNextAvailable("relay",System.currentTimeMillis());
+            assertNotNull(claim);String task=claim.taskId();assertTrue(remaining.remove(task));
+            assertEquals(grants.get(task),claim.grantId());assertEquals(SKILLED,claim.targetAgentId());
+            int inputs=scope.taskId().equals(task)?2:0;
+            assertEquals(inputs,claim.references().size());
+            discussionEntry.prepare(claim);
+            tx.executeWithoutResult(status->{assertFalse(discussionEntry.admit(claim).replay());status.setRollbackOnly();});
+            assertDiscussionCount(index);
+            var result=discussionEntry.admit(claim);
+            assertFalse(result.replay());assertNull(result.stepId());
+            var replay=discussionEntry.admit(claim);
+            assertTrue(replay.replay());assertEquals(result.conversationId(),replay.conversationId());
+            assertEquals(result.requestId(),replay.requestId());assertEquals(result.userMessageId(),replay.userMessageId());
+            assertDiscussionCount(index+1);
+            assertEquals(inputs,db.queryForObject("""
+                    SELECT JSON_LENGTH(source_catalog_json) FROM chat_typed_admission
+                    WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND task_id=? AND conversation_id=? AND request_id=?
+                    """,Integer.class,TENANT,CLIENT,OWNER,task,result.conversationId(),result.requestId()));
+            var reconciled=bootstrap.reconcile(scope.owner(),new AgentTaskBountyBootstrapReconcileDTO(claim.bootstrapId(),claim.outboxVersion(),
+                    claim.leaseOwner(),claim.claimAttempt(),AgentTaskBountyBootstrapReconcileDTO.Outcome.ADMITTED,
+                    result.conversationId(),result.requestId(),null),System.currentTimeMillis());
+            assertEquals("ADMITTED",reconciled.status());
+            var view=client.call("/agent/tasks/"+task+"/point-and-deliberate/request",keys.get(task),null,OWNER,PAYER,200,"E0");
+            assertEquals("ADMITTED",view.path("bootstrapState").asText());assertEquals(claim.grantId(),view.path("grantId").asText());
+            assertEquals(result.conversationId(),view.path("conversationId").asText());
+            assertEquals(result.requestId(),view.path("initialRequestId").asText());
+        }
+        assertTrue(remaining.isEmpty());assertTrue(bootstrap.isRecoveryIdle());
+        assertEquals(1989,balance("test-wallet"));assertInstallationSettled();
+        assertEquals(4,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
+        System.out.println("POINT_DISCUSSION admitted=2 rollback=2 replay=2 sources=2,0 dispatched=0");
+    }
+    private void assertDiscussionCount(int expected) {
+        for(String table:List.of("chat_bounty_binding","chat_conversation","chat_request","chat_message","chat_turn",
+                "chat_context_snapshot","chat_dispatch_outbox","chat_typed_admission"))
+            assertEquals(expected,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
     }
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
     void residentIndexedOrdinaryConfirmedScope() throws Exception {
