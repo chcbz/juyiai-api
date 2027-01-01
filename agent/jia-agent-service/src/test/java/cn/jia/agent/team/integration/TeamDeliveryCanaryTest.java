@@ -782,14 +782,6 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     search.repairSkill(TENANT,CLIENT,SKILLED,skills,true);
                     search.refresh();
                 }
-                if (managed!=null) {
-                    firstSkillSweep=nextSkillSweep();
-                    var installed=managed.install(pricing,skillPeer,httpDirectory,binding(SKILLED));
-                    pricing.bindInstalledRoute(observation,installed);
-                    assertInstallationSettled();
-                    installationEscrows=db.queryForList("SELECT * FROM economy_escrow");
-                    assertEquals(1,installationEscrows.size());
-                }
             } else single=RecommendationHttpTestWiring.offline(tx,details,skills,inputs);
             var batches=transactional(new TaskQuoteBatchStore(quoteRows,new ObjectMapper()),TaskQuoteBatches.class);
             beans.registerSingleton("catalogue",catalogue);
@@ -1202,6 +1194,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private void assertOrdinaryRecommendation(List<?> candidates,String taskVersion) throws Exception {
         String path="@"+taskPath()+"/recommend";
         var version=Map.<String,Object>of("expectedTaskVersion",taskVersion);
+        int encodes=indexed?search.encodes.get():0;
         var response=request(path,"",version,OWNER,PAYER,200);
         assertEquals(candidates.isEmpty()?"NO_CANDIDATES":"NO_MATCH",response.get("state"));
         assertEquals("NOT_NEEDED",response.get("retrievalMode"));
@@ -1218,9 +1211,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertTrue(expected.isEmpty());
         request(path,"",version,"other","user-other",404);
         if(!indexed)single.verifyReads().run();
-        else assertEquals(candidates.isEmpty()?0:1,search.encodes.get());
+        else assertEquals(encodes,search.encodes.get()); // Empty evidence never requests a query vector.
     }
-    private void assertIndependentQuotes(List<Map<String,Object>> candidates) throws Exception {
+    private Map<String,Object> assertIndependentQuotes(List<Map<String,Object>> candidates) throws Exception {
         String path="@"+taskPath()+"/quotes",key="new-order-quote-01";
         var ids=candidates.stream().map(row->(String)row.get("agentId")).sorted().toList();
         var intent=Map.<String,Object>of("expectedTaskVersion","0","agentIds",ids);
@@ -1255,6 +1248,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(ids.size(),db.queryForObject("SELECT COUNT(*) FROM economy_task_quote",Integer.class));
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge",Integer.class));
         assertUnsigned();
+        return result;
     }
     void exercise()throws Exception { exercise("owner-b","owner-a"); }
     private void exercise(String leadOwner,String workerOwner)throws Exception {
@@ -2129,16 +2123,19 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     // Read the same task version a user sees after confirming scope. Export only synthetic
     // public discovery and budget responses, never HTTP headers, draft contents or files.
     private void verifyHallSelection(String id,String key,Map<String,Object> expected,boolean matched) throws Exception {
+        verifyHallSelection(id,"1",key,expected,matched);
+    }
+    private void verifyHallSelection(String id,String version,String key,Map<String,Object> expected,boolean matched) throws Exception {
         String path="@/agent/tasks/"+id;
         var detail=request(path,"",null,OWNER,PAYER,200);
         assertEquals(id,detail.get("id"));assertEquals("open",detail.get("status"));
-        assertEquals("1",detail.get("taskVersion"));
+        assertEquals(version,detail.get("taskVersion"));
         var candidates=exchange(path+"/assignee-candidates?pageSize=50","",null,OWNER,PAYER,Set.of(200));
         var rows=(List<Map<String,Object>>)candidates.body().get("items");
         assertEquals(2,rows.size());
         for (var row:rows) assertEquals(false,row.get("isMine"));
         var ids=rows.stream().map(row->(String)row.get("agentId")).sorted().toList();
-        var ranked=exchange(path+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,Set.of(200));
+        var ranked=exchange(path+"/recommend","",Map.of("expectedTaskVersion",version),OWNER,PAYER,Set.of(200));
         if (matched) assertRanked(ranked.body(),true);
         else assertEquals("NO_MATCH",ranked.body().get("state"));
         for(var item:(List<Map<String,Object>>)ranked.body().get("recommendations")) {
@@ -2146,10 +2143,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals(false,agent.get("boundToMe"));assertEquals(false,agent.get("canOperate"));
             assertEquals(List.of(),agent.get("abilities"));
         }
-        var priced=exchange(path+"/quotes",key,Map.of("expectedTaskVersion","1","agentIds",ids),OWNER,PAYER,Set.of(200));
+        var priced=exchange(path+"/quotes",key,Map.of("expectedTaskVersion",version,"agentIds",ids),OWNER,PAYER,Set.of(200));
         assertEquals(expected,priced.body());
         for (var reply:List.of(ranked,priced)) {
-            assertEquals(id,reply.body().get("taskId"));assertEquals("1",reply.body().get("taskVersion"));
+            assertEquals(id,reply.body().get("taskId"));assertEquals(version,reply.body().get("taskVersion"));
         }
         exportHallWire(key,Map.of("task",Map.of("id",id,"status",detail.get("status"),"taskVersion",detail.get("taskVersion")),
                 "candidates",candidates.envelope(),"recommend",ranked.envelope(),"quotes",priced.envelope()));
@@ -2374,10 +2371,39 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             return grant;
         }
     }
+    // Reproduce the cold hall on the buyer's own order, before publishing any package or price spec.
+    private Map<String,Object> verifyColdHall() throws Exception {
+        String path="@"+taskPath();
+        var candidates=(List<Map<String,Object>>)request(path+"/assignee-candidates?pageSize=50","",null,OWNER,PAYER,200).get("items");
+        assertEquals(2,candidates.size());
+        assertOrdinaryRecommendation(candidates);
+        var view=request(path+"/requirements/edit?includeScopeOptions=true","",null,OWNER,PAYER,200);
+        assertEquals("0",view.get("taskVersion"));assertEquals("1",view.get("requirementRevision"));
+        assertEquals(List.of(),view.get("scopeOptions"));assertNull(view.get("confirmedScope"));
+        assertEquals(2,((List<?>)view.get("attachments")).size());
+        var cold=assertIndependentQuotes(candidates);
+        verifyHallSelection(scope.taskId(),"0","new-order-quote-01",cold,false);
+        assertEquals(0,search.encodes.get());assertEquals(100,balance("skill-wallet"));assertUnsigned();
+        System.out.println("COLD_HALL external=2 evidence=0 options=0 fallbackWen=1 encodes=0 charges=0");
+        return cold;
+    }
     private void signWithManagedSkill() throws Exception {
         // Install on a running node. Both initial and restored evidence must arrive before any sweep.
         resident=true;indexed=true;fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
+        firstSkillSweep=nextSkillSweep();
+        var cold=verifyColdHall();
+        var installed=managed.install(pricing,skillPeer,httpDirectory,binding(SKILLED));
+        pricing.bindInstalledRoute(new org.springframework.transaction.support.TransactionTemplate(transactions),installed);
+        assertInstallationSettled();
+        installationEscrows=db.queryForList("SELECT * FROM economy_escrow");
+        assertEquals(1,installationEscrows.size());
         var pair=confirmAndPrice();
+        var initial=Map.<String,Object>of("expectedTaskVersion","0","agentIds",List.of("agt_"+"a".repeat(32),SKILLED));
+        assertEquals(cold,request("@"+taskPath()+"/quotes","new-order-quote-01",initial,OWNER,PAYER,200));
+        assertEquals(cold.get("taskId"),pair.result().get("taskId"));
+        assertNotEquals(((Map<?,?>)((List<?>)cold.get("quotes")).getLast()).get("quoteId"),pair.single().get("quoteId"));
+        assertUnsigned();
+        System.out.println("WARM_HALL sameOrder=1 coldReplay=1 pricedWen=7 grants=0");
         var inline=verifyInlineNotice(pair.single().get("quoteId"));
         verifyHallSelection(scope.taskId(),"after-baseline",pair.result(),true);
         var prior=request("@/agent/hall/submissions/request","pair-submit",null,OWNER,PAYER,200);
@@ -2941,6 +2967,14 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var ids=List.of("agt_"+"a".repeat(32),SKILLED);
         var initial=Map.<String,Object>of("expectedTaskVersion","0","agentIds",ids);
         var old=request(quote,"before-confirm",initial,OWNER,PAYER,200);
+        if (managed!=null) {
+            verifyHallSelection(scope.taskId(),"0","before-confirm",old,true);
+            for (var entry:(List<?>)old.get("quotes")) {
+                var row=(Map<?,?>)entry;
+                assertEquals("FIXED_FALLBACK",((Map<?,?>)row.get("estimateSummary")).get("method"));
+                assertEquals("1",((Map<?,?>)row.get("amount")).get("amountMinor"));
+            }
+        }
         request(edit,"",null,"other","user-other",404);
         var current=request(edit+"?includeScopeOptions=true","",null,OWNER,PAYER,200);
         assertEquals("0",current.get("taskVersion"));assertEquals("1",current.get("requirementRevision"));
