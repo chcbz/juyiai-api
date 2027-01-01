@@ -104,7 +104,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private static final Path DDL=Path.of("../jia-agent-mapper/src/main/resources/db");
     private static final String HASH="e0a70f8de85fa579c4bddfb71441496941caa2ae6fd966aee3f22de2a32f7164", PAYER="authenticated-user";
     private TeamScope scope=new TeamScope(TENANT,CLIENT,OWNER,"task");
-    private boolean fresh;
+    private boolean fresh, reversePair;
+    private TeamScope otherOrder;
+    private TaskAssigneeAuthorityServiceImpl signingAuthority;
     private String taskPath() { return "/agent/tasks/" + scope.taskId(); }
     private String initialVersion() { return fresh ? "0" : "7"; }
     private static final String CREATE="@/agent/tasks/creation-operations/v2";
@@ -419,6 +421,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         identities=transactional(new AgentIdentityServiceImpl(registry,aliases,bindings),AgentIdentityService.class);
         var policyDao=new AgentExternalServicePolicyDaoImpl(sql.getMapper(AgentExternalServicePolicyMapper.class));
         var guards=new TaskAssigneeAuthorityServiceImpl(policyDao,identities,grants);
+        if (reversePair) guards=signingAuthority=spy(guards);
         ReflectionTestUtils.setField(guards,"teams",store);
         var policies=new AgentExternalServicePolicyServiceImpl(policyDao,identities,meta,grants,rt);
         policies.setDeliberationRuntime(ready);
@@ -441,6 +444,13 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             row.put("validUntilMs",Long.toString(now+3600000L)); row.put("capabilityUntilMs",Long.toString(now+7200000L));
             row.put("canRecruit",x.equals("b")); row.put("qualityScore",competingTeams && x.equals("c")?9:10); row.put("queueDepth",0);
             approvals.add(row);
+            if (reversePair) {
+                var other=new HashMap<>(row);
+                other.put("approvalId","approved-"+x+"-other");
+                other.put("slot",slot(x.equals("a")?"b":"a"));
+                other.put("canRecruit",x.equals("a"));
+                approvals.add(other);
+            }
         }
         env.setProperty("cyf.team.supply.approvals",TeamJson.canonical(approvals));
         services=new AnnotationConfigApplicationContext();
@@ -765,10 +775,19 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         request(path+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,409);
         request("/options","",null,OWNER,PAYER,403);
         request("/previews",PREVIEW,preview(),OWNER,PAYER,403);
+        if (reversePair) {
+            var next=request(CREATE,"ordinary-create-002",command,OWNER,PAYER,201);
+            String second=(String)next.get("taskId");
+            assertEquals("COMMITTED",next.get("state"));
+            assertTrue(second.matches("[1-9][0-9]{0,18}")); assertNotEquals(id,second);
+            otherOrder=new TeamScope(TENANT,CLIENT,OWNER,second);
+            assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_personal_workspace_task_file_link WHERE task_id=? AND link_role='INPUT' AND link_state='ACTIVE'",Integer.class,second));
+            request("@/agent/tasks/"+second+"/team/previews",PREVIEW,preview(),OWNER,PAYER,403);
+        }
         assertUnsigned();
         stopServer();
-        // Re-register the production filters with precisely the server-issued ID, keeping SQL and storage.
-        ordinaryAdmission(env,id);
+        // Re-register the production filters with precisely the server-issued IDs, keeping SQL and storage.
+        ordinaryAdmission(env,reversePair?id+","+otherOrder.taskId():id);
         clearInvocations(details);
     }
     private void startHttp() throws Exception { startHttp(true); }
@@ -832,10 +851,13 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     }
     private String supplyPath(String x) { return "@/agent/agt_"+x.repeat(32)+"/team-supply/approved-"+x; }
     private Map<String,Object> supply(String x,boolean accepted,int expected,int status) throws Exception {
-        String id="agt_"+x.repeat(32), owner=provider(id), subject="user-"+owner, path=supplyPath(x);
-        String key="supply-request-"+x+"-"+expected;
+        return supply(x,accepted,expected,status,"",slot(x));
+    }
+    private Map<String,Object> supply(String x,boolean accepted,int expected,int status,String suffix,String role) throws Exception {
+        String id="agt_"+x.repeat(32), owner=provider(id), subject="user-"+owner, path=supplyPath(x)+suffix;
+        String key="supply-request-"+x+"-"+expected+suffix;
         var terms=request(path,"",null,owner,subject,200);
-        assertEquals(id,terms.get("agentId")); assertEquals(slot(x),terms.get("slot"));
+        assertEquals(id,terms.get("agentId")); assertEquals(role,terms.get("slot"));
         assertEquals(String.valueOf(expected),terms.get("revision"));
         assertEquals(template(),terms.get("template"));
         assertEquals(Map.of("a","57","b","96","c","38","d","57").get(x),terms.get("netWen"));
@@ -2110,6 +2132,78 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(result,request("/previews",PREVIEW,draft,OWNER,PAYER,200));
         assertUnsigned();
         finishPricedTeam(offer);
+    }
+    @Test void ordinaryOrderReverseRolesBothCommitOnce() throws Exception { reverseRoles(false); }
+    @Test void ordinaryOrderReverseRolesFirstRollbackLeavesSecondIntact() throws Exception { reverseRoles(true); }
+    private void reverseRoles(boolean rollback) throws Exception {
+        fresh=true; notice=true; reversePair=true;
+        setup("owner-b","owner-a"); startHttp();
+        supply("a",true,0,200,"-other","base");
+        supply("b",true,0,200,"-other","change");
+        String a="agt_"+"a".repeat(32), b="agt_"+"b".repeat(32);
+        var reversed=new HashMap<>(preview());
+        reversed.put("preferences",List.of(Map.of("slot","base","agentId",a),Map.of("slot","change","agentId",b)));
+        var first=manualConfirmation(PREVIEW);
+        var second=confirmationFields(request("@/agent/tasks/"+otherOrder.taskId()+"/team/previews","preview-request-002",reversed,OWNER,PAYER,200));
+        assertEquals(preview().get("preferences"),first.get("assignments"));
+        assertEquals(reversed.get("preferences"),second.get("assignments"));
+        for(String field:List.of("planId","quoteId")) assertNotEquals(first.get(field),second.get(field));
+        assertUnsigned();
+
+        var leader=Thread.currentThread();
+        var firstLocks=new ArrayList<String>(); var secondLocks=new ArrayList<String>();
+        var competing=new CountDownLatch(1);
+        String otherKey="confirm-request-002";
+        var contender=new FutureTask<>(()->tasks.post(otherOrder,PAYER,"CONFIRM",otherKey,null,second));
+        try(var pool=Executors.newSingleThreadExecutor()) {
+            doAnswer(call->{
+                boolean leading=Thread.currentThread()==leader;
+                var order=leading?firstLocks:secondLocks;
+                order.add(call.getArgument(3,String.class));
+                if (!leading) competing.countDown();
+                var target=call.callRealMethod();
+                // Start the other transaction while holding the first identity lock, before taking the second.
+                if (leading && order.size()==1) {
+                    pool.execute(contender);
+                    assertTrue(competing.await(10,TimeUnit.SECONDS));
+                }
+                return target;
+            }).when(signingAuthority).lockForAssignment(eq(TENANT),eq(CLIENT),eq(OWNER),anyString());
+            var receipt=new org.springframework.transaction.support.TransactionTemplate(transactions).execute(tx->{
+                var signed=tasks.post(scope,PAYER,"CONFIRM",CONFIRM,null,first);
+                assertFalse(contender.isDone());
+                assertEquals(1840,balance("test-wallet"));
+                if (rollback) tx.setRollbackOnly();
+                return signed;
+            });
+            var otherReceipt=contender.get(15,TimeUnit.SECONDS);
+            assertEquals(List.of(a,b),firstLocks); assertEquals(firstLocks,secondLocks);
+            assertReverseOrder(otherOrder,otherKey,second,otherReceipt,a);
+            if (!rollback) assertReverseOrder(scope,CONFIRM,first,receipt,b);
+        }
+        if (rollback) {
+            assertNull(store.run(scope));
+            assertEquals(0,db.queryForObject("SELECT task_version FROM agent_task_meta WHERE task_id=?",Integer.class,scope.taskId()));
+            for(String table:List.of("agent_task_member","agent_task_work_item","agent_task_execution_grant","economy_task_charge"))
+                assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table+" WHERE task_id=?",Integer.class,scope.taskId()),table);
+        }
+        int signed=rollback?1:2;
+        assertEquals(2000-160*signed,balance("test-wallet"));
+        for(String table:List.of("economy_task_charge","economy_transaction","economy_escrow","economy_team_allocation","agent_task_execution_grant","agent_team_run"))
+            assertEquals(signed,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+        assertEquals(signed,db.queryForObject("SELECT COUNT(*) FROM agent_team_operation WHERE action_name='CONFIRM'",Integer.class));
+    }
+    private void assertReverseOrder(TeamScope order,String key,Map<String,Object> offer,Map<String,Object> receipt,String leadId) {
+        assertEquals(receipt,operations.lookup(order,PAYER,"CONFIRM",key));
+        assertEquals(receipt,tasks.post(order,PAYER,"CONFIRM",key,null,offer));
+        var run=store.run(order);
+        assertEquals(offer.get("planId"),run.planId());
+        String id=order.taskId();
+        assertEquals(leadId,db.queryForObject("SELECT assigned_agent_id FROM agent_task_meta WHERE task_id=? AND task_version=1",String.class,id));
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_task_member WHERE task_id=? AND member_status='accepted'",Integer.class,id));
+        assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM agent_task_work_item WHERE task_id=? AND work_type='team_plan_1'",Integer.class,id));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_task_execution_grant WHERE task_id=? AND state='ACTIVE'",Integer.class,id));
+        assertEquals(run.reserveTransactionId(),db.queryForObject("SELECT reserve_transaction_id FROM economy_task_charge WHERE task_id=? AND quote_id=? AND amount_wen=160 AND state='HELD'",String.class,id,offer.get("quoteId")));
     }
     @Test void ordinaryOrderExpiredPreviewRequiresFreshQuoteButKeepsSignedReceipt() throws Exception {
         fresh=true;notice=true;setup("owner-b","owner-a");startHttp();
