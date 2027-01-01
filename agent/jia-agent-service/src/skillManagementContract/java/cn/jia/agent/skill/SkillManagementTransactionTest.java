@@ -443,17 +443,26 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         assertTrue(specs.requirementOptions("0",client).isEmpty());
         assertTrue(externalSkills(ACTOR.ownerJiacn()).isEmpty());
         var change=packageChange("INSTALL",null,"0","spv_pdf_2");
+        byte[] original=jdbc.queryForObject("SELECT wire_payload FROM agent_outbox_event",byte[].class);
+        runSkillSchedules();
+        verify(sessions).dispatch(eq(tenant),eq(client),eq(AGENT),eq(SkillMarketplaceService.sessionFence(proof())),eq(original));
+        assertEquals("SENT",jdbc.queryForObject("SELECT status FROM agent_command_delivery",String.class));
         var target=object(change.get("target"));String id=text(target,"skillInstallationId");
         var body=new java.io.ByteArrayOutputStream();
         service.writePackage(proof(),id,length->body);
         assertArrayEquals(archive,body.toByteArray());
         assertTrue(indexablePurposes().isEmpty());
         report(change,"PREPARED",null);var activating=current(change);
+        runSkillSchedules();
+        verify(sessions,times(2)).dispatch(eq(tenant),eq(client),eq(AGENT),eq(SkillMarketplaceService.sessionFence(proof())),any());
         var applied=result(activating,evidence(activating,"APPLIED",null));
         var receipt=service.result(proof(),applied);assertEquals(receipt,service.result(proof(),applied));
         assertEquals(1,count("economy_skill_order"));
         assertEquals(100_000_000L-Long.parseLong(text(object(change.get("price")),"amountMinor")),wallet());
-        assertTrue(externalSkills(ACTOR.ownerJiacn()).isEmpty(),"an installation is not a live channel");
+        var offline=externalSkills(ACTOR.ownerJiacn());
+        assertEquals(1,offline.size());assertEquals(id,offline.getFirst().installationId());
+        assertEquals("OFFLINE",offline.getFirst().runtimeState());assertFalse(offline.getFirst().available());
+        assertTrue(indexablePurposes().isEmpty());assertTrue(service.citableSkillPurposes(tenant,client,AGENT).isEmpty());
         catalog(current(change));assertEquals("SUCCEEDED",current(change).get("status"));
         var purpose=assertExternalPurpose(id,"2.0.0");
         assertEquals(List.of(purpose),service.citableSkillPurposes(tenant,client,AGENT));
@@ -1571,7 +1580,7 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
     }
     protected final void runSkillSchedules() {
         for(var work:schedules.claimDue("node-1",100,60000)) {
-            recovery.executeScheduled(new ScheduledInvocation("0",work.key(),work.claim().revision()));
+            recovery.executeScheduled(new ScheduledInvocation(ACTOR.tenantId(),work.key(),work.claim().revision()));
             assertTrue(schedules.succeed(work));
         }
     }
