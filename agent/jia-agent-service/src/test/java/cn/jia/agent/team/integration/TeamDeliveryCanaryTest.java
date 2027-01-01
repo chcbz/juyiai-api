@@ -253,6 +253,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private final cn.jia.chat.handler.TypedDeliberationSessionRegistry ready=new cn.jia.chat.handler.TypedDeliberationSessionRegistry();
     private DataSourceTransactionManager transactions;
     private AgentIdentityService identities;
+    private AgentHostingWorkAdmission hosting;
     private AgentRuntimeDao rt;
     private boolean policyCycle, unbindWorker, raceClose;
     private final java.util.concurrent.atomic.AtomicInteger payoutAttempts = new java.util.concurrent.atomic.AtomicInteger();
@@ -505,7 +506,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             String id="agt_"+x.repeat(32), owner=provider(id);
             addOfflineIdentity(id,owner,binding(id),x);
         }
-        var hosting=new cn.jia.agent.hosting.HostingRentWorkAdmission(sql.getMapper(cn.jia.economy.mapper.EconomyHostingRentMapper.class),true);
+        hosting=new cn.jia.agent.hosting.HostingRentWorkAdmission(sql.getMapper(cn.jia.economy.mapper.EconomyHostingRentMapper.class),true);
         var env=greyEnvironment(true);
         if (fresh) ordinaryAdmission(env, "");
         var approvals=new ArrayList<Map<String,Object>>();
@@ -1955,6 +1956,65 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 """,System.currentTimeMillis(),OWNER,scope.taskId(),TENANT,CLIENT));
         rejectStale(old,"confirm-unlinked-001");
         request("/previews","preview-unlinked-001",preview(),OWNER,PAYER,409);
+    }
+    @Test void differentProvidersCanAcceptFirstOffersConcurrently() throws Exception {
+        concurrentFirstOffers(false);
+    }
+    @Test void oneProvidersEarningsRefusalRollsBackOnlyTheirFirstOffer() throws Exception {
+        concurrentFirstOffers(true);
+    }
+    private void concurrentFirstOffers(boolean rejectFirst) throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
+        // Storage boundary only: the test evidence never goes into the HTTP application or a node.
+        var arrived=new CyclicBarrier(2);
+        var evidence=mock(TeamSupplyService.Evidence.class);
+        when(evidence.verifiedRoute(any(),eq(template()))).thenAnswer(call->{
+            arrived.await(10,TimeUnit.SECONDS);
+            return HASH;
+        });
+        var local=new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+        local.registerSingleton("evidence",evidence);
+        var service=transactional(new TeamSupplyService(db,services.getEnvironment(),identities,hosting,
+                local.getBeanProvider(TeamSupplyService.Evidence.class),
+                services.getBeanProvider(cn.jia.economy.task.TeamOfferPublication.class)),TeamSupplyService.class);
+        String key="provider-first-offer-01";
+        record Consent(AgentTaskExecutionGrantService.Scope owner,String agent,String approval,String digest) {}
+        var consents=new ArrayList<Consent>();
+        for (String x:agents()) {
+            String agent="agt_"+x.repeat(32), approval="approved-"+x;
+            var owner=new AgentTaskExecutionGrantService.Scope(TENANT,CLIENT,provider(agent));
+            var terms=service.terms(owner,agent,approval);
+            assertEquals("0",terms.get("revision"));
+            consents.add(new Consent(owner,agent,approval,(String)terms.get("approvalDigest")));
+        }
+        var first=consents.getFirst();var second=consents.getLast();
+        if (rejectFirst) assertEquals(1,db.update("UPDATE economy_team_eligibility SET funds_class='RESTRICTED' "
+                +"WHERE owner_type='AGENT' AND owner_id=?",first.agent()));
+        try (var pool=Executors.newFixedThreadPool(2)) {
+            var results=consents.stream().map(c->pool.submit(()->service.write(c.owner(),c.agent(),c.approval(),
+                    key,c.digest(),0,true))).toList();
+            for (int i=0;i<results.size();i++) {
+                var c=consents.get(i);var result=results.get(i);
+                if (i==0 && rejectFirst) {
+                    var error=assertThrows(ExecutionException.class,()->result.get(25,TimeUnit.SECONDS));
+                    assertEquals("PLAN_STALE",assertInstanceOf(TeamFailure.class,error.getCause()).code());
+                    assertEquals(404,assertThrows(TeamFailure.class,()->service.receipt(c.owner(),c.agent(),c.approval(),key)).status());
+                    continue;
+                }
+                var saved=result.get(25,TimeUnit.SECONDS);
+                assertEquals("1",saved.get("revision"));assertEquals(true,saved.get("accepted"));
+                assertEquals(saved,service.receipt(c.owner(),c.agent(),c.approval(),key));
+                assertEquals(saved,service.write(c.owner(),c.agent(),c.approval(),key,c.digest(),0,true));
+            }
+        }
+        assertEquals(404,assertThrows(TeamFailure.class,()->service.receipt(first.owner(),second.agent(),second.approval(),key)).status());
+        for (String table:List.of("agent_team_capability","economy_team_offer","agent_team_supply_receipt"))
+            assertEquals(rejectFirst?List.of(second.agent()):List.of(first.agent(),second.agent()),
+                    db.queryForList("SELECT agent_id FROM "+table+" ORDER BY agent_id",String.class),table);
+        var withdrawn=service.write(second.owner(),second.agent(),second.approval(),"provider-withdraw-01",second.digest(),1,false);
+        assertEquals("2",withdrawn.get("revision"));assertEquals(false,withdrawn.get("accepted"));
+        assertEquals(rejectFirst?"0":"1",service.terms(first.owner(),first.agent(),first.approval()).get("revision"));
+        assertUnsigned();
     }
     @Test void invalidEarningsRollBackSupplyBeforeProviderRetriesOriginal() throws Exception {
         setup("owner-b","owner-a"); startHttp(false);
