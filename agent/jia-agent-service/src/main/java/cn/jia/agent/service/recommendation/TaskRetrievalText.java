@@ -17,16 +17,19 @@ final class TaskRetrievalText {
     private static final Pattern SPACE = Pattern.compile("(?U)\\s+");
     private static final int MAX_BYTES = 7500;
     private final String text;
+    private final String lexical;
     private final String sha256;
     private final boolean truncated;
 
     private TaskRetrievalText(Buffer buffer) {
         text = buffer.out.toString();
+        lexical = buffer.words.toString();
         try { sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8))); }
         catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
         truncated = buffer.truncated;
     }
     String text() { return text; }
+    String lexical() { return lexical; }
     String sha256() { return sha256; }
     boolean truncated() { return truncated; }
 
@@ -39,8 +42,11 @@ final class TaskRetrievalText {
         b.field("说明", task.getDescription());
         materials.stream().sorted(Comparator.comparing(RecommendationMaterials.Observation::relationId)).forEach(o -> {
             var m = o.material();
-            b.field("资料用途", m.role()); b.field("资料名", m.name()); b.field("原始文件名", m.originalFilename());
-            b.field("类型", m.contentMimeType()); b.field("摘要", m.summary());
+            b.field("资料用途", m.role(), false);
+            b.field("资料名", m.name());
+            b.field("原始文件名", m.originalFilename());
+            b.field("类型", m.contentMimeType(), false);
+            b.field("摘要", m.summary());
         });
         return new TaskRetrievalText(b);
     }
@@ -49,11 +55,24 @@ final class TaskRetrievalText {
     }
     private static final class Buffer {
         final StringBuilder out = new StringBuilder();
+        final StringBuilder words = new StringBuilder();
         int remaining = MAX_BYTES;
         boolean truncated;
-        void field(String name, String value) {
+        void field(String name, String value) { field(name, value, true); }
+        void field(String name, String value, boolean searchable) {
             if (truncated || value == null || value.isBlank()) return;
-            var line = (out.isEmpty() ? "" : "\n") + name + ": " + normalized(value);
+            append((out.isEmpty() ? "" : "\n") + name + ": ");
+            if (truncated) return;
+            int start = out.length();
+            append(normalized(value));
+            // Copy only the value that fit the shared template budget. Labels and system
+            // metadata inform the encoder but must not create keyword evidence.
+            if (searchable && out.length() > start) {
+                if (!words.isEmpty()) words.append('\n');
+                words.append(out, start, out.length());
+            }
+        }
+        private void append(String line) {
             for (int i = 0; i < line.length();) {
                 int cp = line.codePointAt(i);
                 int bytes = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;

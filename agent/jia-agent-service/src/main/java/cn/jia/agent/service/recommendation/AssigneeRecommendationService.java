@@ -52,7 +52,7 @@ public final class AssigneeRecommendationService {
         }
         else {
             var text = TaskRetrievalText.from(task,inputs);
-            found=search.retrieve(observed.keySet(),docs,text.text(),()->{
+            found=search.retrieve(observed.keySet(),docs,text.lexical(),()->{
                 try { return new CapabilitySearch.QueryVector(vectors.encode(actor,text).block(),"QUERY_VECTOR_UNAVAILABLE"); }
                 catch(TaskFeatureEncoder.Unavailable e) { return new CapabilitySearch.QueryVector(null,"QUERY_VECTOR_UNAVAILABLE"); }
                 catch(TaskFeatureEncoder.InvalidResult e) { return new CapabilitySearch.QueryVector(null,"QUERY_VECTOR_INVALID"); }

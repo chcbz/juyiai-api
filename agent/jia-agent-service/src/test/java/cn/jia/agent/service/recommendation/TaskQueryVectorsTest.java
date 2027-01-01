@@ -428,11 +428,31 @@ class TaskQueryVectorsTest {
             assertEquals(2, calls.get());
         } finally { release.countDown(); }
     }
+    @Test void keywordValuesExcludeGeneratedContextButPreserveUserWordsAndQuoteDigest() {
+        var task = new AgentTaskDTO();
+        task.setTitle("核对  活动通知"); task.setRequiredAbilities(List.of("B", "A", " B "));
+        task.setDescription("说明: INPUT");
+        var file = new RecommendationMaterials.Material("流程", "议程.pdf", "application/pdf", 1, "REFERENCE", "ACTIVE", null);
+        var text = TaskRetrievalText.from(task, List.of(new RecommendationMaterials.Observation("link", 1, "id", 1, "hash", 1, file)));
+        assertEquals("核对 活动通知\nA\nB\n说明: INPUT\n流程\n议程.pdf", text.lexical());
+        assertEquals("事项: 核对 活动通知\n要求: A\n要求: B\n说明: 说明: INPUT\n资料用途: REFERENCE\n资料名: 流程\n原始文件名: 议程.pdf\n类型: application/pdf", text.text());
+        assertEquals("66a0841d967435798db543d19fd76624eb171176598ef87f9d0c29819e727cb1", text.sha256());
+        assertFalse(text.truncated());
+    }
+    @Test void noKeywordFromPartialLabelOrBeyondTheTemplateBudget() {
+        var task = new AgentTaskDTO();
+        task.setTitle("a".repeat(7490)); task.setDescription("unseen");
+        var text = TaskRetrievalText.from(task, List.of());
+        assertTrue(text.truncated());
+        assertEquals(task.getTitle(), text.lexical());
+        assertTrue(text.text().endsWith("\n"));
+    }
     @Test void textIsNormalizedAndTruncatedOnUnicodeBoundaries() {
         assertEquals(input("é  文").sha256(), input("e\u0301\n文").sha256());
         var longInput = input("😀".repeat(3000));
         assertTrue(longInput.truncated()); assertFalse(input("😀").truncated());
         assertTrue(longInput.text().getBytes(StandardCharsets.UTF_8).length <= 7500);
         assertTrue(longInput.text().endsWith("😀"));
+        assertEquals("事项: " + longInput.lexical(), longInput.text());
     }
 }

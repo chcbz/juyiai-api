@@ -26,7 +26,7 @@
     ],
     "candidateSetComplete": true,
     "retrievalMode": "HYBRID",
-    "rankingVersion": "candidate-rrf-k60-v1",
+    "rankingVersion": "candidate-rrf-k60-v2",
     "degradedReasons": []
   }
 }
