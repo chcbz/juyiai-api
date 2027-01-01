@@ -1563,6 +1563,33 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         assignment.setAssigneeAuthority(rebound);
     }
 
+    @Test void pointHttpExternalPolicyClosedRejectsQuoteBeforeAnyReservation() throws Exception {
+        var policies = mock(AgentExternalServicePolicyDao.class);
+        var external = new AgentIdentityRegistryEntity().setCanonicalAgentId(AGENT).setCanonicalType("OPAQUE")
+                .setLifecycleStatus("ACTIVE").setOwnerJiacn("provider").setBindingId(2L);
+        external.setTenantId(TENANT); external.setClientId(CLIENT);
+        when(policies.identity(TENANT, CLIENT, AGENT)).thenReturn(external);
+        when(policies.latestForUpdate(TENANT, CLIENT, AGENT, 2L)).thenReturn(
+                new AgentExternalServicePolicyEntity().setEnabled(false).setRevision(2L));
+        assignment.setAssigneeAuthority(new TaskAssigneeAuthorityServiceImpl(policies,
+                mock(AgentIdentityService.class), mock(AgentTaskExecutionGrantDao.class)));
+        startHttp();
+        pointExchange("closed", false, 409, "TASK_QUOTE_UNAVAILABLE");
+        pointExchange("closed", true, 404, "ASSIGNMENT_OPERATION_UNAVAILABLE");
+        verify(policies).latestForUpdate(TENANT, CLIENT, AGENT, 2L);
+        assertAssignmentAbsent();
+    }
+
+    @Test void pointHttpOtherConflictDoesNotInvalidateQuote() throws Exception {
+        var busy = mock(TaskAssigneeAuthorityService.class);
+        when(busy.lockForAssignment(TENANT, CLIENT, OWNER, AGENT)).thenThrow(
+                new AgentTaskExecutionGrantException(AgentTaskExecutionGrantException.Reason.CONFLICT, "Identity busy"));
+        assignment.setAssigneeAuthority(busy);
+        startHttp();
+        pointExchange("busy", false, 409, "AGENT_GRANT_CONFLICT");
+        assertAssignmentAbsent();
+    }
+
     @Test void pointHttpBindingChangeBeforeConfirmationRequiresFreshQuote() throws Exception {
         changeAssignmentBinding();
         startHttp();
@@ -1632,7 +1659,7 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
             assertEquals(code, envelope.path("code").asText());
             assertEquals(1, envelope.path("protocolVersion").asInt());
             assertEquals("point-lease", envelope.path("requestId").asText());
-            if (status == 409) {
+            if ("TASK_QUOTE_UNAVAILABLE".equals(code)) {
                 try (var fixture = getClass().getResourceAsStream("/billing/point-quote-rejected.json")) {
                     assertEquals(json.readTree(fixture), envelope);
                 }
