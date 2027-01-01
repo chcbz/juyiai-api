@@ -76,16 +76,10 @@ public class TeamAuthority implements TeamAccess {
             active(c);
             var ref=c.refs().stream().filter(n->n.nodeId().equals(nodeId) && n.workItemId().equals(workItemId)).findFirst().orElseThrow(TeamFailure::stale);
             var plan=c.frozen().plan(); var node=plan.node(nodeId); var target=c.frozen().target(node.slot());
-            if (!target.executor().equals(actor) || !canonical(target).equals(store.target(s,planId,target))
-                    || ref.reusedFromGeneration()!=0 || !ref.adoptedVersion().isEmpty()) throw stale();
-            candidates.inFlight(s,plan.template(),target);
-            var member=members.findByTaskAndAgentForUpdate(s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),actor.agentId());
+            if (!target.executor().equals(actor) || ref.reusedFromGeneration()!=0 || !ref.adoptedVersion().isEmpty()) throw stale();
+            requireParticipants(c,node);
             var item=work.findByTaskAndWorkItemId(s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),workItemId);
-            String role=plan.lead().slot().equals(node.slot())?"coordinator":"worker";
-            if (member==null || !role.equals(member.getMemberRole()) || !actor.agentId().equals(member.getAgentId())
-                    || !s.taskId().equals(member.getTaskId()) || !s.ownerJiacn().equals(member.getOwnerJiacn())
-                    || !s.clientId().equals(member.getClientId()) || !s.tenantId().equals(member.getTenantId())
-                    || !Set.of("accepted","working").contains(member.getMemberStatus()) || item==null
+            if (item==null
                     || !s.taskId().equals(item.getTaskId()) || !s.ownerJiacn().equals(item.getOwnerJiacn()) || !workItemId.equals(item.getWorkItemId())
                     || !s.clientId().equals(item.getClientId()) || !s.tenantId().equals(item.getTenantId())
                     || !TeamState.WORK_TYPE.equals(item.getWorkType()) || !actor.agentId().equals(item.getAssigneeAgentId())
@@ -97,6 +91,30 @@ public class TeamAuthority implements TeamAccess {
             materials.requireInputs(s,plan,nodeId);
             return target;
         });
+    }
+    /** Adoption proves completion, not continuing authority. Lock only this branch, in signing order. */
+    private void requireParticipants(Current c,TeamPlan.Node node) {
+        var s=c.scope(); var plan=c.frozen().plan();
+        var slots=new HashSet<String>(); var seen=new HashSet<String>();
+        var pending=new ArrayDeque<TeamPlan.Node>(); pending.add(node);
+        while (!pending.isEmpty()) {
+            var source=pending.remove();
+            if (!seen.add(source.nodeId())) continue;
+            slots.add(source.slot());
+            for (var edge:source.upstream()) pending.add(plan.node(edge.nodeId()));
+        }
+        var targets=slots.stream().map(c.frozen()::target).sorted(Comparator.comparing(t->t.executor().agentId(),UTF8)).toList();
+        for (var target:targets) {
+            if (!canonical(target).equals(store.target(s,c.run().planId(),target))) throw stale();
+            candidates.inFlight(s,plan.template(),target);
+            var id=target.executor().agentId();
+            var member=members.findByTaskAndAgentForUpdate(s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),id);
+            String role=plan.lead().slot().equals(target.slot())?"coordinator":"worker";
+            if (member==null || !role.equals(member.getMemberRole()) || !id.equals(member.getAgentId())
+                    || !s.taskId().equals(member.getTaskId()) || !s.ownerJiacn().equals(member.getOwnerJiacn())
+                    || !s.clientId().equals(member.getClientId()) || !s.tenantId().equals(member.getTenantId())
+                    || !Set.of("accepted","working").contains(member.getMemberStatus())) throw stale();
+        }
     }
     private void requireUpstream(Current c,TeamPlan.Node node) {
         var s=c.scope();

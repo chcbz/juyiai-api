@@ -637,21 +637,29 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         }
         assertEquals(1,count("HELD")); assertEquals(3,count("work"));
     }
-    @Test void answeringWhilePausedDoesNotResumeOrAuthorizeAnotherParticipant() {
-        var signed=tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",confirmBody());
-        String plan=(String)signed.get("planId");
+    private AgentTaskMemberEntity working(String agent,String role) {
+        var member=new AgentTaskMemberEntity().setTaskId("task").setOwnerJiacn("buyer").setAgentId(agent)
+                .setMemberRole(role).setMemberStatus("working");
+        member.setTenantId("0"); member.setClientId("client");
+        when(members.findByTaskAndAgentForUpdate("0","client","buyer","task",agent)).thenReturn(member);
+        return member;
+    }
+    private TeamState.Current startWork() {
+        tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",confirmBody());
         recovery.process(recovery.due("0","client",TeamWakeups.Kind.INIT,1).getFirst());
         when(policy.dispatchEnabled()).thenReturn(true);
-        var lead=new AgentTaskMemberEntity().setTaskId("task").setOwnerJiacn("buyer").setAgentId("b")
-                .setMemberRole("coordinator").setMemberStatus("working");
-        lead.setTenantId("0");lead.setClientId("client");
-        when(members.findByTaskAndAgentForUpdate("0","client","buyer","task","b")).thenReturn(lead);
         var version=new PersonalWorkspaceVersionEntity().setOwnerJiacn("buyer").setFileId("file").setVersion(1)
                 .setContentHash(HASH).setByteLength(7L).setContentMimeType("text/plain");
         version.setTenantId("0");version.setClientId("client");
         when(workspace.findVersion("0","client","buyer","file",1)).thenReturn(version);
         when(links.hasActiveExecutionInputLink("0","client","buyer","task","file",1)).thenReturn(true);
-        var c=access.locked(S,(root,current)->{
+        return access.locked(S,(root,c)->{
+            for (var ref:c.refs()) if (!ref.nodeId().equals("merge")) items.get(ref.workItemId()).setStatus("ready");
+            return c;
+        });
+    }
+    private void adoptDrafts() {
+        access.locked(S,(root,current)->{
             for (var ref:current.refs()) {
                 if (ref.nodeId().equals("merge")) items.get(ref.workItemId()).setStatus("ready");
                 else {
@@ -661,6 +669,56 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
             }
             return current;
         });
+    }
+    @Test void removedMemberCannotContinueButIndependentBranchRemainsAuthorized() {
+        var c=startWork(); var plan=c.run().planId();
+        working("b","coordinator"); var story=working("a","worker");
+        var copy=c.frozen().target("copy");
+        String shots=c.ref("shots").workItemId(),social=c.ref("social").workItemId();
+        assertEquals(c.frozen().target("story"),access.requireTarget(S,plan,1,"shots",shots,executor("a"),true));
+        story.setMemberStatus("removed");
+        assertThrows(TeamFailure.class,()->access.requireTarget(S,plan,1,"shots",shots,executor("a"),false));
+        assertEquals(copy,access.requireTarget(S,plan,1,"social",social,executor("b"),true));
+    }
+    @Test void revokedContributorStopsMergeButNotOwnerLookup() {
+        var c=startWork(); var plan=c.run().planId();
+        working("b","coordinator"); var story=working("a","worker"); adoptDrafts();
+        var copy=c.frozen().target("copy"); String merge=c.ref("merge").workItemId();
+        // A changed new-order policy or a disconnected producer does not invalidate a signed draft.
+        policyRevision.incrementAndGet(); offlineAgents.add("a");
+        capabilityReads.clear();
+        assertEquals(copy,access.requireTarget(S,plan,1,"merge",merge,executor("b"),true));
+        assertEquals(2,capabilityReads.size());
+        story.setMemberStatus("removed"); clearInvocations(workspace,links);
+        for (boolean start:List.of(true,false))
+            assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->access.requireTarget(S,plan,1,"merge",merge,executor("b"),start)).code());
+        verifyNoInteractions(workspace,links);
+        assertEquals(plan,operations.lookup(S,PAYER,"CONFIRM",CONFIRM).get("planId"));
+        assertTrue(((List<?>)tasks.snapshot(S,PAYER).get("allowedActions")).contains("CANCEL"));
+        assertEquals(1,count("HELD"));
+    }
+    @Test void priorAdoptionDoesNotTransferAuthorityToNewBinding() {
+        var c=startWork(); var plan=c.run().planId();
+        working("b","coordinator"); working("a","worker"); adoptDrafts();
+        String merge=c.ref("merge").workItemId();
+        assertEquals(c.frozen().target("copy"),access.requireTarget(S,plan,1,"merge",merge,executor("b"),false));
+        rebindings.put("a",new TeamState.Executor("0","client","owner-a","a",99));
+        assertThrows(TeamFailure.class,()->access.requireTarget(S,plan,1,"merge",merge,executor("b"),false));
+    }
+    @Test void revokedParentStopsMergeBeforeMemberAndInputReadsButPreservesOwnerLookup() {
+        var c=startWork(); var plan=c.run().planId();
+        working("b","coordinator"); working("a","worker"); adoptDrafts();
+        String merge=c.ref("merge").workItemId();
+        assertEquals(c.frozen().target("copy"),access.requireTarget(S,plan,1,"merge",merge,executor("b"),false));
+        parent.get().setState("REVOKED"); clearInvocations(members,workspace,links);
+        assertThrows(TeamFailure.class,()->access.requireTarget(S,plan,1,"merge",merge,executor("b"),false));
+        verifyNoInteractions(members,workspace,links);
+        assertEquals(plan,operations.lookup(S,PAYER,"CONFIRM",CONFIRM).get("planId"));
+        assertTrue(((List<?>)tasks.snapshot(S,PAYER).get("allowedActions")).contains("CANCEL"));
+    }
+    @Test void answeringWhilePausedDoesNotResumeOrAuthorizeAnotherParticipant() {
+        var c=startWork(); var plan=c.run().planId();
+        var lead=working("b","coordinator"); working("a","worker"); adoptDrafts();
         String merge=c.ref("merge").workItemId();
         var target=c.frozen().target("copy");
         assertEquals(target,access.requireTarget(S,plan,1,"merge",merge,executor("b"),true));
