@@ -430,6 +430,23 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         verify(money).quoteBest(any(),anyString(),anyString(),anyList(),anyLong(),anyLong());
         assertEquals(0,count("HELD"));
     }
+    @Test void mandatePreviewWithoutBothVersionProofsRequiresAFreshPreview() {
+        var consent=authorize(160);
+        var original=store.operation(S,PAYER,"MANDATE_PREVIEW","mandate-preview-160");
+        var body=TeamJson.object(store.mandate(S,(String)consent.get("mandateId")).request());
+        for(String field:List.of("taskVersion","requirementRevision")) {
+            String key="old-mandate-preview-"+field;
+            operations.post(S,PAYER,"MANDATE_PREVIEW",key,body,(root,op)->{
+                var preview=mandates.preview(S,PAYER,root,body);
+                var guard=new HashMap<>(preview.guard()); guard.remove(field);
+                return new TeamOperations.Result(preview.data(),guard);
+            });
+            assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->operations.lookup(S,PAYER,"MANDATE_PREVIEW",key)).code());
+        }
+        assertEquals(TeamJson.object(original.response()),operations.lookup(S,PAYER,"MANDATE_PREVIEW","mandate-preview-160"));
+        assertEquals(consent.get("mandateId"),tasks.options(S,PAYER).get("activeMandateId"));
+        assertEquals(0,count("HELD"));
+    }
     @Test void unquotedAndSignedReceiptsDoNotRequireAPreviewQuote() {
         unavailableSlots.add("story");
         var refused=tasks.post(S,PAYER,"PREVIEW",PREVIEW,"",preview());

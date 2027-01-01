@@ -2139,6 +2139,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         String id=(String)receipt.get("mandateId"),edit="@"+taskPath()+"/requirements/edit";
         var hint=recovery.due(TENANT,CLIENT,TeamWakeups.Kind.RECRUIT,1).getFirst();
         assertEquals(id,request("/options","",null,OWNER,PAYER,200).get("activeMandateId"));
+        var original=operations.lookup(scope,PAYER,"MANDATE_PREVIEW","mandate-preview-original");
+        assertEquals(original,request("/mandate-previews","mandate-preview-original",body,OWNER,PAYER,200));
+        assertFalse(original.containsKey("taskVersion") || original.containsKey("requirementRevision"));
         var current=request(edit,"",null,OWNER,PAYER,200);
         var saved=request(edit,"revise-notice-text",Map.of("title",current.get("title"),"description","请逐项列出时间和地点的变化",
                 "expectedTaskVersion","0","expectedRequirementRevision","1","attachments",current.get("attachments")),OWNER,PAYER,200);
@@ -2184,6 +2187,70 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         detach(a);
         assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->mandates.recruit(scope,id,1)).code());
         assertNoRecruitment();
+    }
+    @Test void mandateCompetingProposalsCommitOnlyFirstRoster() throws Exception { raceProposals(false); }
+    @Test void mandateCompetingProposalsRollbackLeavesOtherRosterFreeToSign() throws Exception { raceProposals(true); }
+    private void raceProposals(boolean rollback) throws Exception {
+        fresh=true;notice=true;competingTeams=true;
+        var meta=spy(new AgentTaskMetaDaoImpl()); setup("owner-b","owner-a",meta); startHttp();
+        var consent=authorizeMandate("proposals",mandateBody(160,List.of("b","a","d"),600000));
+        String id=(String)consent.get("mandateId"),b="agt_"+"b".repeat(32),a="agt_"+"a".repeat(32),d="agt_"+"d".repeat(32);
+        var actor=new TeamState.Executor(TENANT,CLIENT,lead,b,binding(b));
+        var first=new TeamPorts.Recruitment.Proposal(id,1,template(),Map.of("base",b,"change",a));
+        var second=new TeamPorts.Recruitment.Proposal(id,1,template(),Map.of("base",b,"change",d));
+        var winner=raceSigning(meta,()->mandates.propose(scope,actor,first),()->mandates.propose(scope,actor,second),rollback,"KEY_REUSED");
+        assertEquals(winner,mandates.propose(scope,actor,rollback?second:first));
+        assertEquals("KEY_REUSED",assertThrows(TeamFailure.class,()->mandates.propose(scope,actor,rollback?first:second)).code());
+        assertEquals(rollback?d:a,db.queryForObject("SELECT agent_id FROM agent_team_target WHERE plan_id=? AND slot='change'",String.class,winner.get("planId")));
+        assertOneTeamSigning(id,winner,true,1);
+        cancelOnly=rollback;
+        finishSignedOrder("DELEGATED");
+        for(String x:List.of("c","d")) assertEquals(0,balance("earn-agt_"+x.repeat(32)));
+    }
+    @Test void mandateDirectConfirmationCommitsBeforeRecruitment() throws Exception { raceDirect(true,false); }
+    @Test void mandateRecruitmentCommitsBeforeDirectConfirmation() throws Exception { raceDirect(false,false); }
+    @Test void mandateDirectConfirmationRollsBackBeforeRecruitment() throws Exception { raceDirect(true,true); }
+    @Test void mandateRecruitmentRollsBackBeforeDirectConfirmation() throws Exception { raceDirect(false,true); }
+    private void raceDirect(boolean directFirst,boolean rollback) throws Exception {
+        fresh=true;
+        var meta=spy(new AgentTaskMetaDaoImpl()); setup("owner-b","owner-a",meta); startHttp();
+        var offer=confirmation("direct-preview-001",recommendedPreview());
+        String id=authorizePair(160);
+        java.util.function.Supplier<Map<String,Object>> direct=()->tasks.post(scope,PAYER,"CONFIRM",CONFIRM,"",offer);
+        java.util.function.Supplier<Map<String,Object>> recruit=()->mandates.recruit(scope,id,1);
+        boolean delegated=directFirst==rollback;
+        var winner=raceSigning(meta,directFirst?direct:recruit,directFirst?recruit:direct,rollback,directFirst?"MANDATE_STALE":"PLAN_STALE");
+        assertEquals(winner,(delegated?recruit:direct).get());
+        assertEquals(delegated?"PLAN_STALE":"MANDATE_STALE",assertThrows(TeamFailure.class,(delegated?direct:recruit)::get).code());
+        if(delegated) assertNotEquals(offer.get("planId"),winner.get("planId"));
+        else assertEquals(winner,operations.lookup(scope,PAYER,"CONFIRM",CONFIRM));
+        // The direct preview is durable even when recruitment wins. Only the signed plan gets funds.
+        assertOneTeamSigning(id,winner,delegated,delegated?2:1);
+    }
+    private Map<String,Object> raceSigning(AgentTaskMetaDaoImpl meta,java.util.function.Supplier<Map<String,Object>> first,
+            java.util.function.Supplier<Map<String,Object>> second,boolean rollback,String rejection) throws Exception {
+        try(var pool=Executors.newSingleThreadExecutor()) {
+            var contender=new FutureTask<Map<String,Object>>(second::get);
+            var receipt=holdRootUntilContender(meta,first,1840,pool,contender,rollback);
+            if(rollback) return contender.get(15,TimeUnit.SECONDS);
+            var failure=assertThrows(ExecutionException.class,()->contender.get(15,TimeUnit.SECONDS)).getCause();
+            assertEquals(rejection,assertInstanceOf(TeamFailure.class,failure).code());
+            return receipt;
+        }
+    }
+    private void assertOneTeamSigning(String id,Map<String,Object> winner,boolean delegated,int previews) throws Exception {
+        var result=request("/mandates/"+id,"",null,OWNER,PAYER,200);
+        assertEquals(delegated?"CONSUMED":"SUPERSEDED",result.get("status"));
+        assertEquals("2",result.get("mandateVersion"));
+        if(delegated) assertEquals(winner.get("operationId"),result.get("operationId"));
+        assertEquals(winner.get("planId"),request("","",null,OWNER,PAYER,200).get("planId"));
+        assertEquals(1840,balance("test-wallet"));
+        for(String table:List.of("economy_task_charge","economy_transaction","economy_escrow","economy_team_allocation","agent_task_execution_grant","agent_team_run"))
+            assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+        for(String table:List.of("economy_task_quote","agent_team_plan"))
+            assertEquals(previews,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+        assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM agent_task_work_item",Integer.class));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_team_operation WHERE action_name IN ('PROPOSE','CONFIRM')",Integer.class));
     }
     @Test void mandateRevocationCommitsBeforeRecruitment() throws Exception { raceMandate(true,false); }
     @Test void mandateRecruitmentCommitsBeforeRevocation() throws Exception { raceMandate(false,false); }

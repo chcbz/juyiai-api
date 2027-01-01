@@ -36,14 +36,14 @@ public class TeamTasks {
             case "CONFIRM" -> previews.confirm(s,payer,root,m,key,id);
             case "MANDATE_PREVIEW" -> mandates.preview(s,payer,root,m);
             case "MANDATE" -> mandates.authorize(s,payer,root,m);
-            case "REVOKE" -> new Result(mandates.get(s,payer,mandateId,true,decimal(m,"mandateVersion")));
+            case "REVOKE" -> new Result(mandates.get(s,payer,root,mandateId,decimal(m,"mandateVersion")));
             case "CONTROL", "ANSWER" -> control(s,payer,root,m,op,id);
             default -> throw invalid();
         });
     }
     public Map<String,Object> mandate(TeamScope s,String payer,String mandateId) {
         require(TeamPlan.id(mandateId));
-        return authority.root(s,root->response(s,mandates.get(s,payer,mandateId,false,0)));
+        return authority.root(s,root->response(s,mandates.get(s,payer,root,mandateId,null)));
     }
     public Map<String,Object> options(TeamScope s,String payer) {
         return authority.root(s,root->{
@@ -62,7 +62,7 @@ public class TeamTasks {
             out.put("templates",TeamTemplates.ALL.stream().filter(t->rules.templates().contains(t.id()) && t.slots().size()<=rules.maxMembers())
                     .map(t->Map.of("template",t.id(),"goals",t.goals(),"slots",t.slots(),"sourceSlots",t.sourceSlots())).toList());
             var active=store.mandate(s,null);
-            if (active!=null && active.payer().equals(payer) && active.expiresAt()>System.currentTimeMillis()) out.put("activeMandateId",active.id());
+            if (active!=null && active.payer().equals(payer) && "ACTIVE".equals(TeamMandates.status(active,root))) out.put("activeMandateId",active.id());
             return out;
         });
     }

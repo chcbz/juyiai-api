@@ -31,8 +31,10 @@ public class TeamRecovery implements TeamWakeups {
                 if (hint.at()>now || !store.pending(hint)) return Outcome.SUPERSEDED;
                 if (hint.kind()==Kind.RECRUIT) {
                     var m=store.mandate(s,hint.ref());
-                    if (m.expiresAt()<=now) {
-                        store.finish(s,m,"EXPIRED","",""); return Outcome.EXPIRED;
+                    String status=TeamMandates.status(m,root);
+                    if (!"ACTIVE".equals(status)) {
+                        store.finish(s,m,status,"","");
+                        return "EXPIRED".equals(status)?Outcome.EXPIRED:Outcome.SUPERSEDED;
                     }
                     var result=mandates.recruit(s,m.id(),m.version());
                     var signed=store.mandate(s,m.id());

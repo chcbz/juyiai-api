@@ -74,12 +74,15 @@ public class TeamOperations {
         var guard=object(receipt.guard());
         var data=object(receipt.response());
         boolean pricedPreview="PREVIEW".equals(op) && Boolean.TRUE.equals(data.get("available"));
+        boolean mandatePreview="MANDATE_PREVIEW".equals(op);
+        if (mandatePreview && (guard.isEmpty() || decimal(data,"expiresAtMs")<=System.currentTimeMillis())) throw stale();
         if (!guard.isEmpty()) {
             try {
                 var facts=materials.facts(s,root);
-                // A scope or text edit can keep the same files and roster while invalidating this price.
-                if (pricedPreview && (!Long.toString(facts.version()).equals(data.get("taskVersion"))
-                        || !Long.toString(facts.revision()).equals(data.get("requirementRevision")))) throw stale();
+                // A text edit can keep the same files and roster. Older mandate guards lack version proof.
+                var versions=mandatePreview?guard:data;
+                if ((pricedPreview || mandatePreview) && (!Long.toString(facts.version()).equals(versions.get("taskVersion"))
+                        || !Long.toString(facts.revision()).equals(versions.get("requirementRevision")))) throw stale();
                 if (!facts.catalogue().equals(guard.get("catalogue"))) throw stale();
                 for (var source:items(guard,"sources")) if (facts.inputs().stream().noneMatch(i->i.fileId().equals(source.get("fileId"))
                         && i.contentHash().equals(source.get("sha256")) && Integer.toString(i.version()).equals(source.get("version"))

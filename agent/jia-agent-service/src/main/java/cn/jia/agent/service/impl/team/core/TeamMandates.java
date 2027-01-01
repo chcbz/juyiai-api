@@ -69,9 +69,11 @@ public class TeamMandates implements TeamPorts.Recruitment {
         var all=new ArrayList<>(scope.allowed()); all.addAll(scope.alternates());
         var views=views(s,scope.example(),all,true).stream().sorted(Comparator.comparing((Map<String,Object> row)->text(row,"slot"))
                 .thenComparing(row->text(row,"agentId"),UTF8)).toList();
+        var guard=new LinkedHashMap<>(TeamOperations.guard(scope.example(),all,scope.facts().catalogue()));
+        guard.put("taskVersion",m.get("taskVersion"));
+        guard.put("requirementRevision",m.get("requirementRevision"));
         return new TeamOperations.Result(Map.of("scopeDigest",scope.digest(),"policyRevision",rules.revision(),"feeRevision",rules.feeRevision(),
-                "candidateViews",views,"maxTotalWen",m.get("maxTotalWen"),"maxMembers",m.get("maxMembers"),"expiresAtMs",m.get("expiresAtMs")),
-                TeamOperations.guard(scope.example(),all,scope.facts().catalogue()));
+                "candidateViews",views,"maxTotalWen",m.get("maxTotalWen"),"maxMembers",m.get("maxMembers"),"expiresAtMs",m.get("expiresAtMs")),guard);
     }
     public TeamOperations.Result authorize(TeamScope s,String payer,AgentTaskMetaEntity root,Map<String,Object> m) {
         var rules=policy.newOrder(s);
@@ -82,22 +84,33 @@ public class TeamMandates implements TeamPorts.Recruitment {
         if (old!=null) store.finish(s,old,old.expiresAt()<=System.currentTimeMillis()?"EXPIRED":"SUPERSEDED","","");
         var mandate=new Mandate(id("mandate_"),1,"ACTIVE",payer,scope.digest(),canonical(body),decimal(body,"expiresAtMs"),"","");
         store.authorize(s,mandate);
-        return new TeamOperations.Result(view(mandate));
+        return new TeamOperations.Result(view(mandate,mandate.status()));
     }
-    public Map<String,Object> get(TeamScope s,String payer,String id,boolean revoke,long version) {
+    // A requirement edit advances the locked task version even when its material catalogue is unchanged.
+    static String status(Mandate m,AgentTaskMetaEntity root) {
+        if (!"ACTIVE".equals(m.status())) return m.status();
+        if (m.expiresAt()<=System.currentTimeMillis()) return "EXPIRED";
+        return matchesTask(root,object(m.request())) ? "ACTIVE" : "SUPERSEDED";
+    }
+    private static boolean matchesTask(AgentTaskMetaEntity root,Map<String,Object> body) {
+        return root.getTaskVersion().toString().equals(body.get("taskVersion"));
+    }
+    public Map<String,Object> get(TeamScope s,String payer,AgentTaskMetaEntity root,String id,Long revokeVersion) {
         var m=store.mandate(s,id);
         if (m==null || !m.payer().equals(payer)) throw missing();
-        if (revoke && "ACTIVE".equals(m.status())) {
-            if (m.version()!=version) throw expired();
-            store.finish(s,m,m.expiresAt()<=System.currentTimeMillis()?"EXPIRED":"REVOKED","","");
+        String current=status(m,root);
+        if (revokeVersion!=null && "ACTIVE".equals(m.status())) {
+            if (m.version()!=revokeVersion) throw expired();
+            store.finish(s,m,"ACTIVE".equals(current)?"REVOKED":current,"","");
             m=store.mandate(s,id);
+            current=m.status();
         }
-        return view(m);
+        return view(m,current);
     }
-    private static Map<String,Object> view(Mandate m) {
+    private static Map<String,Object> view(Mandate m,String status) {
         var data=new LinkedHashMap<String,Object>();
         data.put("mandateId",m.id()); data.put("mandateVersion",Long.toString(m.version()));
-        data.put("status","ACTIVE".equals(m.status()) && m.expiresAt()<=System.currentTimeMillis()?"EXPIRED":m.status());
+        data.put("status",status);
         data.put("expiresAtMs",Long.toString(m.expiresAt()));
         if (m.status().equals("CONSUMED")) { data.put("planId",m.planId()); data.put("operationId",m.operationId()); }
         return data;
@@ -122,9 +135,9 @@ public class TeamMandates implements TeamPorts.Recruitment {
                 return object(old.response());
             }
             if (!m.status().equals("ACTIVE") || m.version()!=version || m.expiresAt()<=System.currentTimeMillis()) throw expired();
-            var rules=policy.newOrder(s);
             var body=object(m.request());
-            if (m.expiresAt()!=decimal(body,"expiresAtMs")) throw expired();
+            if (!matchesTask(root,body) || m.expiresAt()!=decimal(body,"expiresAtMs")) throw expired();
+            var rules=policy.newOrder(s);
             var scope=resolve(s,m.payer(),root,body,rules,Phase.CONSUME);
             if (!m.digest().equals(scope.digest()) || proposal!=null && (!actor.equals(scope.lead().executor())
                     || !proposal.template().equals(scope.template().id()))) throw expired();
