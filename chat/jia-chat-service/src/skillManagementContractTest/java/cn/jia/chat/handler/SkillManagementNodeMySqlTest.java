@@ -8,7 +8,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.WebSocketSession;
-import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
@@ -28,55 +27,15 @@ public class SkillManagementNodeMySqlTest extends SkillManagementWireMySqlTest {
         return map("action","INSTALL","agentId",AGENT,"skillKey","pdf-export","sourceSkillInstallationId",null,"targetProductVersionId","spv_pdf_1",
             "expectedAgentVersion",Long.toString(versions.readOwned(ACTOR,AGENT)),"expectedSkillRevision","0","approvedPermissions",List.of());
     }
-    private final class Peer implements AutoCloseable {
-        final Process process;
-        final BufferedWriter input;
-        final BufferedReader output;
-        final Path diagnostics;
-        int sequence;
-        Peer() throws Exception {
-            String binary=System.getenv("CYF_SM_NODE_BIN"),entry=System.getenv("CYF_SM_NODE_PEER");
-            assertNotNull(binary,"Required absolute CYF_SM_NODE_BIN; no skipped Node evidence");
-            assertNotNull(entry,"Required absolute CYF_SM_NODE_PEER at pinned Runtime source");
-            Path executable=Path.of(binary),script=Path.of(entry);
-            assertTrue(executable.isAbsolute()&&Files.isExecutable(executable));assertTrue(script.isAbsolute()&&Files.isRegularFile(script));
-            String entrySha=HexFormat.of().formatHex(AgentCommandCanonicalCodec.sha256(Files.readAllBytes(script)));
-            assertEquals("0e41d4029785ba5cd014d48b2df2a7dfb7c1b7b2a8b845e964d2ddbc94d8d7c3",entrySha,"Pinned native Runtime peer input changed");
-            System.out.println("CYF_SM_NODE_PEER runtimeCommit=c3f973c2e5ca2990dd3e775b42f6bf02f7e0a060 entrySha256="+entrySha);
-            diagnostics=nodeScratch.resolve("node-stderr.log");
-            process=new ProcessBuilder(executable.toString(),script.toString()).redirectError(diagnostics.toFile()).start();
-            input=new BufferedWriter(new OutputStreamWriter(process.getOutputStream(),StandardCharsets.UTF_8));
-            output=new BufferedReader(new InputStreamReader(process.getInputStream(),StandardCharsets.UTF_8));
-        }
-        List<Map<String,Object>> call(Map<String,Object> operation) throws Exception {
-            var request=new LinkedHashMap<>(operation);String id="java-control-"+(++sequence);request.put("id",id);
-            input.write(json(request));input.newLine();input.flush();var rows=new ArrayList<Map<String,Object>>();
-            while(true) {
-                String line=output.readLine();assertNotNull(line,"Node peer exited; diagnostics="+diagnostics);
-                var row=read(line.getBytes(StandardCharsets.UTF_8),null);rows.add(row);
-                assertNotEquals("error",row.get("kind"),()->"Node rejected control: "+row);
-                if("done".equals(row.get("kind"))){assertEquals(id,row.get("id"));return rows;}
-            }
-        }
-        List<Map<String,Object>> receive(byte[] wire) throws Exception {
-            return call(map("op","receive","wireBase64",Base64.getEncoder().encodeToString(wire)));
-        }
-        @Override public void close() throws Exception {
-            try {input.close();} finally {
-                // Only our own child process is controlled. EOF normally terminates the bridge.
-                if(process.isAlive())process.destroy();process.waitFor();output.close();
-            }
-        }
-    }
     private final class NodeSession implements AutoCloseable {
-        final Peer peer;
+        final SkillManagementNodePeer peer;
         final Wire handler;
         final WebSocketSession socket;
         final List<String> frames=new ArrayList<>();
         final Set<String> dispatched=new LinkedHashSet<>();
         int results,receipts;
         NodeSession(boolean executableProbes) throws Exception {
-            peer=new Peer();handler=wire();var registry=new SkillExecutionSessionRegistry();handler.setSkillExecutionSessions(registry);
+            peer=new SkillManagementNodePeer(nodeScratch);handler=wire();var registry=new SkillExecutionSessionRegistry();handler.setSkillExecutionSessions(registry);
             when(capabilities.lookup(any(),any())).thenAnswer(call->registry.lookup(call.getArgument(0),call.getArgument(1)));
             socket=socket(frames);
             try {

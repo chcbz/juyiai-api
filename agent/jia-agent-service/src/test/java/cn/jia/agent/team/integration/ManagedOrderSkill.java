@@ -16,6 +16,7 @@ import cn.jia.agent.service.*;
 import cn.jia.agent.skill.*;
 import cn.jia.agent.skill.quote.CapabilityQuoteSpec;
 import cn.jia.chat.handler.SkillExecutionSessionRegistry;
+import cn.jia.chat.handler.SkillManagementNodePeer;
 import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import cn.jia.economy.service.skill.SkillTradeService;
 import cn.jia.task.mapper.ScheduledWorkMapper;
@@ -36,8 +37,8 @@ import static cn.jia.agent.skill.SkillManagementCodec.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-/** Ordinary order supply through SM-C1. Only the publication role, socket and instruction peer
- * are synthetic here. Both phases consume the actual scheduled bytes for the authenticated channel. */
+/** Ordinary order supply through SM-C1. Publication authority and socket are test adapters;
+ * installation results and declarations come from the external Runtime. Both phases consume the actual scheduled bytes for the authenticated channel. */
 final class ManagedOrderSkill implements AgentManagedSessionLookup {
     private static final String NODE="skill-test-node";
     private final Queue<byte[]> sent=new ArrayDeque<>();
@@ -98,28 +99,49 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
     @Override public AgentRawCommandDispatchResult dispatch(String tenant,String client,String agent,SessionFence fence,byte[] wire) {
         assertTrue(isReady(tenant,client,agent,fence));sent.add(wire);return AgentRawCommandDispatchResult.sent(1,1);
     }
-    private Map<String,Object> next(String phase,String change) {
+    private byte[] next(String phase,String change) {
         for(var work:schedules.claimDue(NODE,100,60000)) {
             delivery.executeScheduled(new ScheduledInvocation(actor.tenantId(),work.key(),work.claim().revision()));
             assertTrue(schedules.succeed(work));
         }
-        assertEquals(1,sent.size());var cmd=object(read(sent.remove(),"Command").get("data"));
+        assertEquals(1,sent.size());byte[] wire=sent.remove();var cmd=object(read(wire,"Command").get("data"));
         assertEquals(change,cmd.get("skillChangeId"));assertEquals(phase,cmd.get("phase"));
         assertEquals(receipt.installationId(),cmd.get("runtimeInstallationId"));assertEquals(receipt.agentId(),cmd.get("agentId"));
-        return cmd;
+        return wire;
     }
-    private Map<String,Object> result(Map<String,Object> cmd,String prepared) {
-        boolean staged=prepared!=null;
-        var evidence=map("observedCommandId",cmd.get("commandId"),"phase",cmd.get("phase"),"outcome",staged?"PREPARED":"APPLIED",
-                "actual",staged?null:cmd.get("target"),"appliedRevision",staged?"0":cmd.get("skillRevision"),"preparedSha256",prepared,
-                "readiness","NOT_EXECUTABLE","reasonCode",null,"observedAt",System.currentTimeMillis());
-        var data=map("schemaVersion",2,"resultType","SKILL_CHANGE_RESULT","executionRuntimeInstanceId",receipt.runtimeInstanceId(),"evidence",evidence);
-        for(String key:List.of("skillChangeId","commandId","agentId","runtimeInstallationId","attempt","fencingToken","deliveryEpoch","skillRevision"))
-            data.put(key,cmd.get(key));
-        data.put("resultSha256",hash("cyf.skill.result.v2",data));
-        return map("protocolVersion",1,"requestId","req-result","messageType","work.result","messageId","result_"+UUID.randomUUID(),"data",data);
+    private SkillCapabilityLookup.Catalog declaration(List<Map<String,Object>> frames) {
+        var reports=frames.stream().filter(row->"catalog".equals(row.get("kind"))).toList();
+        assertEquals(1,reports.size());var report=object(reports.getFirst().get("value"));
+        assertEquals(receipt.agentId(),report.get("agentId"));assertEquals(receipt.installationId(),report.get("runtimeInstallationId"));
+        assertEquals(receipt.runtimeInstanceId(),report.get("runtimeInstanceId"));
+        assertEquals(Long.toString(receipt.sessionGeneration()),report.get("sessionGeneration"));
+        return SkillManagementNodePeer.catalog(report);
     }
-    SkillCapabilityLookup.RuntimeSkill install(CapabilityQuoteSpec spec) throws Exception {
+    private SkillCapabilityLookup.Catalog deliver(SkillManagementNodePeer peer,byte[] wire,String outcome,
+            AgentRuntimeAuthenticationService.Proof proof) throws Exception {
+        var rows=peer.receive(wire);
+        assertEquals(List.of("ack","result","catalog","done"),rows.stream().map(row->text(row,"kind")).toList());
+        var ack=read(Base64.getDecoder().decode(text(rows.getFirst(),"wireBase64")),"CommandAck");
+        skills.acknowledge(proof,ack);
+        var result=read(Base64.getDecoder().decode(text(rows.get(1),"wireBase64")),"Result");
+        var evidence=object(object(result.get("data")).get("evidence"));
+        assertEquals(outcome,evidence.get("outcome"),()->"Runtime reason: "+evidence.get("reasonCode"));
+        var accepted=skills.result(proof,result);assertEquals(accepted,skills.result(proof,result));
+        assertEquals(result.get("messageId"),accepted.get("correlationId"));
+        assertEquals("ACCEPTED",object(accepted.get("data")).get("receiptStatus"));
+        var observed=declaration(rows);
+        assertTrue(observed.sameExecutionFacts(declaration(peer.receive(bytes(accepted)))));
+        return observed;
+    }
+    SkillCapabilityLookup.RuntimeSkill install(CapabilityQuoteSpec spec,SkillManagementNodePeer peer,Path root) throws Exception {
+        var initial=peer.call(map("op","init","root",root.resolve("runtime").toAbsolutePath().toString(),
+                "apiOrigin","http://127.0.0.1","profileId","ordinary-notice",
+                "scope",map("tenantId",actor.tenantId(),"clientId",actor.clientId(),"ownerJiacn",actor.ownerJiacn(),"agentId",receipt.agentId()),
+                "fence",map("installationId",receipt.installationId(),"hostId",receipt.hostId(),"runtimeInstanceId",receipt.runtimeInstanceId(),
+                        "sessionGeneration",Long.toString(receipt.sessionGeneration())),"packages",List.of()));
+        assertEquals("NO_EXECUTABLE_RUNNERS",initial.getFirst().get("dependencyBoundary"));
+        var empty=declaration(initial);assertTrue(empty.skills().isEmpty());
+        InstalledPurposeHttpFixture.register(catalog,auth,socket,receipt,empty);
         var bytes=new ByteArrayOutputStream();
         try(var zip=new ZipOutputStream(bytes)) {
             zip.putNextEntry(new ZipEntry("SKILL.md"));
@@ -137,20 +159,19 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
         var quote=skills.quote(actor,"install-quote",data,false);
         var create=new LinkedHashMap<>(data);create.remove("agentId");create.put("quoteId",quote.get("quoteId"));create.put("expectedPrice",quote.get("price"));
         var change=skills.create(actor,agent,"install-order","request-create",create,false);
-        String id=text(change,"skillChangeId");var cmd=next("PREPARE",id);var target=object(cmd.get("target"));
+        String id=text(change,"skillChangeId");var prepare=next("PREPARE",id);
+        var target=object(object(read(prepare,"Command").get("data")).get("target"));
         String installation=text(target,"skillInstallationId");var downloaded=new ByteArrayOutputStream();
         skills.writePackage(proof,installation,length->downloaded);assertArrayEquals(archive,downloaded.toByteArray());
         assertEquals(digest,target.get("packageSha256"));assertEquals(offer.productVersionId(),target.get("productVersionId"));
-        String prepared=hash("cyf.skill.prepared.v1",map("skillChangeId",id,"attempt",cmd.get("attempt"),"source",cmd.get("source"),
-                "target",target,"approvedPermissionsSha256",cmd.get("approvedPermissionsSha256")));
-        skills.result(proof,result(cmd,prepared));var activate=next("ACTIVATE",id);
-        assertEquals(prepared,activate.get("preparedSha256"));assertEquals(target,activate.get("target"));
-        var applied=result(activate,null);var reply=skills.result(proof,applied);assertEquals(reply,skills.result(proof,applied));
+        peer.call(map("op","putPackage","skillInstallationId",installation,"base64",Base64.getEncoder().encodeToString(downloaded.toByteArray())));
+        assertTrue(deliver(peer,prepare,"PREPARED",proof).skills().isEmpty());
+        var live=deliver(peer,next("ACTIVATE",id),"APPLIED",proof);
         assertTrue(skills.citableSkillPurposes(actor.tenantId(),actor.clientId(),agent).isEmpty());
-        var fact=new SkillCapabilityLookup.RuntimeSkill(text(activate,"skillKey"),text(target,"skillVersion"),digest,text(target,"manifestSha256"),
-                null,SkillCapabilityLookup.Readiness.NOT_EXECUTABLE,null,null,null,installation,text(target,"productVersionId"),
-                text(target,"kind"),text(activate,"skillRevision"),Boolean.TRUE.equals(activate.get("desiredEnabled")),System.currentTimeMillis());
-        InstalledPurposeHttpFixture.register(catalog,auth,socket,receipt,fact);skills.capabilitiesChanged(proof);
+        assertEquals(1,live.skills().size());var fact=live.skills().getFirst();
+        assertEquals(installation,fact.skillInstallationId());assertEquals(digest,fact.packageSha256());
+        assertEquals(offer.productVersionId(),fact.productVersionId());assertTrue(fact.enabled());
+        InstalledPurposeHttpFixture.register(catalog,auth,socket,receipt,live);skills.capabilitiesChanged(proof);
         assertEquals("SUCCEEDED",skills.change(actor,agent,id).get("status"));
         var capability=new SkillManagementService.QuoteCapability(spec.capabilityId(),spec.version(),spec.specSha(),
                 fact.skillKey(),fact.skillVersion(),digest,installation);

@@ -158,7 +158,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private AnnotationConfigApplicationContext services;
     private AgentService details;
     private SkillAgentVersions skillVersions;
-    private Path managedRoot;
+    private cn.jia.chat.handler.SkillManagementNodePeer skillPeer;
     private AgentRuntimeAuthenticationService.Receipt managedReceipt;
     private String managedSocket;
     private List<Map<String,Object>> installationEscrows=List.of();
@@ -282,7 +282,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals(proof,auth.currentRegisteredProof(TENANT,CLIENT,id));
             registerDiscussion("channel-"+x,id,own,receipt);
             if(indexed && id.equals(SKILLED)) {
-                if (managedRoot==null) InstalledPurposeHttpFixture.register(skillSessions,auth,"channel-"+x,receipt);
+                if (skillPeer==null) InstalledPurposeHttpFixture.register(skillSessions,auth,"channel-"+x,receipt);
                 else { managedReceipt=receipt;managedSocket="channel-"+x; }
             }
             sessions.add(Map.of("session",sess,"receipt",receipt));
@@ -379,7 +379,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     new FileSystemResource("../../task/jia-task-mapper/src/test/resources/db/schema.sql"),
                     new org.springframework.core.io.ClassPathResource("db/task-scheduled-work-v1.sql"),
                     new org.springframework.core.io.ClassPathResource("db/task-cron-schedule-v1.sql")).execute(source);
-            if (managedRoot!=null) new ResourceDatabasePopulator(
+            if (skillPeer!=null) new ResourceDatabasePopulator(
                     new FileSystemResource(DDL.resolve("agent-command-transport-schema.sql"))).execute(source);
             OrdinaryScopePricing.schema(source);
         } else db.update("insert into agent_task_meta(task_id,owner_jiacn,tenant_id,client_id,task_version) values('task','buyer',?,?,7)",TENANT,CLIENT);
@@ -402,7 +402,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         if (fresh) {
             config.addMapper(AgentTaskCreationOperationMapper.class);
             config.addMapper(SkillManagementMapper.class);
-            if (managedRoot!=null) {
+            if (skillPeer!=null) {
                 config.addMapper(AgentCommandTransportMapper.class);
                 config.addMapper(AgentCommandRecoveryMapper.class);
                 config.addMapper(AgentSkillInstallRecoveryMapper.class);
@@ -531,7 +531,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         db.update("INSERT INTO economy_team_control VALUES (?,?,1,1,1,'fee1',1000000,20000000,1000000,200000000,0)",t,c);
         String account="INSERT INTO economy_account(account_id,owner_type,owner_id,purpose,currency,balance_wen,allow_negative,status,version,tenant_id,client_id,create_time,update_time) VALUES(?,?,?,?,'WEN',?,0,'ACTIVE',0,?,?,1,1)";
         db.update(account,"test-wallet","USER",payer,"AVAILABLE",2000,t,c);
-        if (managedRoot!=null) db.update(account,"skill-wallet","USER","user-"+provider(SKILLED),"AVAILABLE",100,t,c);
+        if (skillPeer!=null) db.update(account,"skill-wallet","USER","user-"+provider(SKILLED),"AVAILABLE",100,t,c);
         db.update("INSERT INTO economy_team_eligibility VALUES (?,?,'USER',?,?,0,'test-wallet','SYNTHETIC_UNRESTRICTED')",t,c,payer,buyer);
         for(String x:agents()) {
             String agent="agt_"+x.repeat(32),provider=provider(agent);
@@ -652,7 +652,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             beans.registerSingleton("agentService",details);
             skillVersions=new SkillAgentVersions(sql.getMapper(SkillInstallationMapper.class),rt,
                     beans.getBeanProvider(AgentService.class),owners,manager);
-            var managed=managedRoot==null?null:new ManagedOrderSkill(managedRoot,sql,manager,partition,rt,installs,identities,
+            var managed=skillPeer==null?null:new ManagedOrderSkill(httpDirectory,sql,manager,partition,rt,installs,identities,
                     hosting,trade,specs,skillVersions,auth,skillSessions,managedSocket,managedReceipt);
             var skills=managed!=null?managed.skills:InstalledPurposeHttpFixture.reader(management,manager,partition,auth,skillSessions,
                     sql.getMapper(SkillCatalogMapper.class),sql.getMapper(SkillInstallationMapper.class),trade,specs);
@@ -664,7 +664,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 var observation=new org.springframework.transaction.support.TransactionTemplate(manager);
                 if (managed==null) pricing.install(observation,provider(SKILLED),SKILLED);
                 else {
-                    var installed=managed.install(pricing.spec);
+                    var installed=managed.install(pricing.spec,skillPeer,httpDirectory);
                     pricing.observeInstalled(observation,provider(SKILLED),SKILLED,installed);
                     assertInstallationSettled();
                     installationEscrows=db.queryForList("SELECT * FROM economy_escrow");
@@ -1927,8 +1927,16 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     void indexedOrdinaryConfirmedScope() throws Exception { indexed=true;confirmedScopeRepricing(); }
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
     void indexedOrdinaryManagedInstallToSignedQuote(@org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+        try(var peer=new cn.jia.chat.handler.SkillManagementNodePeer(root)) {
+            skillPeer=peer;
+            signWithManagedSkill();
+            assertTrue(peer.call(Map.of("op","replay")).stream().noneMatch(row->"result".equals(row.get("kind"))),
+                    "Both committed receipts must retire the Runtime journal entries");
+        }
+    }
+    private void signWithManagedSkill() throws Exception {
         // Do not repair or refresh the index here: the resident node must discover the observed installation.
-        managedRoot=root;resident=true;indexed=true;fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
+        resident=true;indexed=true;fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
         var price=confirmAndPrice().single();
         assertUnsigned();assertInstallationSettled();
         assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));

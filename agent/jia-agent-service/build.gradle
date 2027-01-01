@@ -1121,6 +1121,8 @@ def taskQuoteRegressionSourceSet = sourceSets.create('taskQuoteRegression') {
             srcDir rootProject.file('oauth/jia-oauth-resource/src/test/java')
             include 'cn/jia/oauth/filter/MinimalGreyTenantRouteFilterTest.java'
             include 'cn/jia/agent/team/**/*.java'
+            srcDir rootProject.file('chat/jia-chat-service/src/skillManagementContractTest/java')
+            include 'cn/jia/chat/handler/SkillManagementNodePeer.java'
             include 'cn/jia/economy/team/**/*.java'
             srcDir rootProject.file('chat/jia-chat-service/src/test/java')
             include 'cn/jia/chat/service/TeamChatServiceTest.java'

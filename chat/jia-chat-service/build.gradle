@@ -571,6 +571,7 @@ def skillManagementWireSourceSet = sourceSets.create('skillManagementWire') {
     java.include 'cn/jia/chat/service/WorkspaceProjectionQueryMySqlTest.java'
     java.include 'cn/jia/chat/service/ChatMaterialsFenceTest.java'
     java.include 'cn/jia/chat/handler/SkillManagementNodeMySqlTest.java'
+    java.include 'cn/jia/chat/handler/SkillManagementNodePeer.java'
     java.include 'cn/jia/agent/skill/SkillManagementTransactionTest.java'
     java.include 'cn/jia/agent/skill/SkillManagementMySqlFixture.java'
     java.include 'cn/jia/agent/skill/SkillTransportStorageAssertions.java'
