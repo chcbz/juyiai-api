@@ -324,7 +324,7 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
                 TaskBenchmarkAdmission.class);
         decisions = proxy(new AgentTaskFormalDeliveryDecisionServiceImpl(
                 new AgentTaskFormalDeliveryDaoImpl(sql.getMapper(AgentTaskFormalDeliveryMapper.class)),
-                meta, members, work, roots, events, billing, benchmarks, executionRows), AgentTaskFormalDeliveryDecisionService.class);
+                meta, members, work, roots, events, billing, benchmarks, executionRows, fixed), AgentTaskFormalDeliveryDecisionService.class);
         var cancelDao = spy(new AgentTaskCancellationDaoImpl(sql.getMapper(AgentTaskCancellationMapper.class)));
         doAnswer(call -> {
             Object changed = call.callRealMethod();

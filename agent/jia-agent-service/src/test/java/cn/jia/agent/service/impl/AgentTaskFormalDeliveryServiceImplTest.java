@@ -36,6 +36,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class AgentTaskFormalDeliveryServiceImplTest {
@@ -60,6 +61,8 @@ class AgentTaskFormalDeliveryServiceImplTest {
     private AgentTaskEventWriter eventWriter;
     private AgentTaskFormalDeliveryServiceImpl service;
 
+    private final cn.jia.core.security.FixedTenantAdmissionPolicy partition = new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT, CLIENT);
+
     @BeforeEach
     void setUp() {
         leaseService = mock(AgentWorkItemLeaseService.class);
@@ -75,7 +78,14 @@ class AgentTaskFormalDeliveryServiceImplTest {
                     return mutation.apply(root());
                 });
         service = new AgentTaskFormalDeliveryServiceImpl(leaseService, artifactDao, deliveryDao,
-                workItemDao, taskMetaDao, transaction, eventWriter, () -> 1_000L);
+                workItemDao, taskMetaDao, transaction, eventWriter, partition, () -> 1_000L);
+    }
+
+    @Test
+    void wrongPartitionCannotLockTheTaskOrConsumeALease() {
+        assertThrows(AgentTaskCollaborationException.class, () -> service.submit("0", CLIENT, OWNER, TASK, AGENT, command()));
+        assertThrows(AgentTaskCollaborationException.class, () -> service.submit(TENANT, "other", OWNER, TASK, AGENT, command()));
+        verifyNoInteractions(transaction, leaseService, artifactDao, deliveryDao, eventWriter);
     }
 
     @Test

@@ -37,6 +37,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class AgentTaskFormalDeliveryDecisionServiceImplTest {
@@ -61,6 +62,8 @@ class AgentTaskFormalDeliveryDecisionServiceImplTest {
     private final TaskBenchmarkAdmission benchmarks = mock(TaskBenchmarkAdmission.class);
     private boolean rootLocked;
 
+    private final cn.jia.core.security.FixedTenantAdmissionPolicy partition = new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT, CLIENT);
+
     @BeforeEach
     void setUp() {
         deliveryDao = mock(AgentTaskFormalDeliveryDao.class);
@@ -77,7 +80,7 @@ class AgentTaskFormalDeliveryDecisionServiceImplTest {
                     try { return mutation.apply(root()); } finally { rootLocked = false; }
                 });
         service = new AgentTaskFormalDeliveryDecisionServiceImpl(deliveryDao, taskMetaDao,
-                memberDao, workItemDao, transaction, eventWriter, billing, benchmarks, closure, () -> 2_000L);
+                memberDao, workItemDao, transaction, eventWriter, billing, benchmarks, closure, partition, () -> 2_000L);
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -220,6 +223,15 @@ class AgentTaskFormalDeliveryDecisionServiceImplTest {
         assertThrows(AgentTaskCollaborationException.class,
                 () -> service.acceptForHostingExpiry(TENANT, CLIENT, TASK, OWNER, changesRequested()));
         org.mockito.Mockito.verifyNoInteractions(transaction, billing, deliveryDao, eventWriter);
+    }
+
+    @Test
+    void wrongPartitionCannotDecideOrAutoAcceptAndCaptureFunds() {
+        assertThrows(AgentTaskCollaborationException.class, () -> service.decide("0", CLIENT, TASK, OWNER, accepted()));
+        assertThrows(AgentTaskCollaborationException.class, () -> service.decide(TENANT, "other", TASK, OWNER, accepted()));
+        assertThrows(AgentTaskCollaborationException.class, () -> service.acceptForHostingExpiry("0", CLIENT, TASK, OWNER, accepted()));
+        assertThrows(AgentTaskCollaborationException.class, () -> service.acceptForHostingExpiry(TENANT, "other", TASK, OWNER, accepted()));
+        verifyNoInteractions(transaction, deliveryDao, benchmarks, billing, closure, eventWriter);
     }
 
     @Test

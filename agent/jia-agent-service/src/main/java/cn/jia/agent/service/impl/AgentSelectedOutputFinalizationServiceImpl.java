@@ -22,6 +22,7 @@ import cn.jia.agent.service.AgentTaskMutationTransaction;
 import cn.jia.agent.service.AgentTaskStateService;
 import cn.jia.agent.service.AgentWorkItemLeaseService;
 import cn.jia.agent.service.SelectedOutputFinalizationDigest;
+import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -68,13 +69,16 @@ public final class AgentSelectedOutputFinalizationServiceImpl implements AgentSe
     private final ObjectMapper json;
     private final AgentTaskArtifactContentService contents;
 
+    private final FixedTenantAdmissionPolicy partition;
+
     @Inject
     public AgentSelectedOutputFinalizationServiceImpl(JdbcTemplate jdbc,
             AgentTaskMutationTransaction transactions, AgentTaskExecutionGrantService grants,
             AgentWorkItemLeaseService leases, AgentTaskStateService taskStates,
             AgentTaskArtifactService artifacts, AgentTaskFormalDeliveryService submissions,
             AgentTaskFormalDeliveryReadService reads,
-            ObjectMapper json,AgentTaskArtifactContentService contents) {
+            ObjectMapper json,AgentTaskArtifactContentService contents,FixedTenantAdmissionPolicy partition) {
+        this.partition=Objects.requireNonNull(partition);
         this.jdbc=Objects.requireNonNull(jdbc); this.transactions=Objects.requireNonNull(transactions);
         this.grants=Objects.requireNonNull(grants); this.leases=Objects.requireNonNull(leases);
         this.taskStates=Objects.requireNonNull(taskStates); this.artifacts=Objects.requireNonNull(artifacts);
@@ -727,13 +731,15 @@ public final class AgentSelectedOutputFinalizationServiceImpl implements AgentSe
                     "Trusted finalization dependency rejected persisted authority",failure);
         };
     }
-    private static void validateLookup(Scope scope,String taskId,String operationId,String digest) {
+    private void validateLookup(Scope scope,String taskId,String operationId,String digest) {
         validScope(scope);id(taskId,100);id(operationId,100);
         if(digest==null||!digest.matches("[0-9a-f]{64}"))throw bad("Invalid digest");
     }
-    private static void validScope(Scope s) {
-        if(s==null||!"0".equals(s.tenantId()))throw notFound();
-        id(s.clientId(),50);id(s.ownerJiacn(),50);if("0".equals(s.ownerJiacn()))throw notFound();
+    private void validScope(Scope s) {
+        if(s==null||"0".equals(s.clientId())||"0".equals(s.ownerJiacn()))throw notFound();
+        try { partition.requireAdmitted(s.tenantId(),s.clientId()); }
+        catch(IllegalArgumentException outsidePartition) { throw notFound(); }
+        id(s.clientId(),50);id(s.ownerJiacn(),50);
     }
     private static void id(String v,int max) {
         if(v==null||!v.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,"+(max-1)+"}"))throw bad("Invalid identifier");

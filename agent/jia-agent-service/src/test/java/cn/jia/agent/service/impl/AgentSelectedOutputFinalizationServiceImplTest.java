@@ -36,6 +36,20 @@ class AgentSelectedOutputFinalizationServiceImplTest {
     private static final String TENANT="t22grey";
     private record TestPublication(cn.jia.agent.entity.AgentTaskArtifactPublishDTO command)
             implements AgentTaskArtifactService.PreparedPublication { }
+    @Test void anotherPartitionCannotStartResumeOrSubmitAnExistingPromotion() {
+        Fixture f=new Fixture();
+        f.service.prepare(f.scope,f.command("run-1"));
+        int writes=f.jdbc.writes;
+        clearInvocations(f.grants,f.leases,f.artifacts,f.submissions,f.reads,f.decisions);
+        for(var foreign:List.of(new AgentSelectedOutputFinalizationService.Scope("0","client-1","owner-1"),
+                new AgentSelectedOutputFinalizationService.Scope(TENANT,"other","owner-1"))) {
+            assertThrows(AgentSelectedOutputFinalizationException.class,()->f.service.prepare(foreign,f.command("run-1")));
+            assertThrows(AgentSelectedOutputFinalizationException.class,()->f.service.reconcile(foreign,"task-1","op-1",f.digest));
+            assertThrows(AgentSelectedOutputFinalizationException.class,()->f.service.submit(foreign,"task-1","op-1",f.digest));
+        }
+        assertEquals(writes,f.jdbc.writes);
+        verifyNoInteractions(f.grants,f.leases,f.artifacts,f.submissions,f.reads,f.decisions);
+    }
     @Test
     void actualHappyPathClaimsStartsPublishesAndSubmitsWithoutAcceptingOrLeakingToken() {
         Fixture f=new Fixture();
@@ -377,7 +391,8 @@ class AgentSelectedOutputFinalizationServiceImplTest {
                 AgentTaskFormalDeliveryViewDTO v=formal(jdbc.deliveryId,"accepted",10,1);delivery.set(v);
                 jdbc.taskState="completed";jdbc.taskVersion=10;return v;});
             service=new AgentSelectedOutputFinalizationServiceImpl(jdbc,transactions,grants,leases,states,
-                    artifacts,submissions,reads,new ObjectMapper(),contents);
+                    artifacts,submissions,reads,new ObjectMapper(),contents,
+                    new cn.jia.core.security.FixedTenantAdmissionPolicy(scope.tenantId(),scope.clientId()));
             service.setDecisions(decisions);
         }
         AgentSelectedOutputFinalizationService.PrepareCommand command(String runId){

@@ -27,6 +27,7 @@ import cn.jia.agent.state.AgentTaskFormalDeliveryState;
 import cn.jia.agent.state.AgentTaskMemberStatus;
 import cn.jia.economy.service.EconomyScope;
 import cn.jia.economy.task.TaskBillingService;
+import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import org.springframework.transaction.annotation.Transactional;
@@ -67,19 +68,23 @@ public class AgentTaskFormalDeliveryDecisionServiceImpl implements AgentTaskForm
     private final cn.jia.agent.dao.TaskExecutionClosureDao closure;
     private final LongSupplier clock;
 
+    private final FixedTenantAdmissionPolicy partition;
+
     @Inject
     public AgentTaskFormalDeliveryDecisionServiceImpl(AgentTaskFormalDeliveryDao deliveryDao,
             AgentTaskMetaDao taskMetaDao, AgentTaskMemberDao memberDao,
             AgentTaskWorkItemDao workItemDao, AgentTaskMutationTransaction mutationTransaction,
-            AgentTaskEventWriter eventWriter, TaskBillingService billing, TaskBenchmarkAdmission benchmarks, cn.jia.agent.dao.TaskExecutionClosureDao closure) {
+            AgentTaskEventWriter eventWriter, TaskBillingService billing, TaskBenchmarkAdmission benchmarks, cn.jia.agent.dao.TaskExecutionClosureDao closure,
+            FixedTenantAdmissionPolicy partition) {
         this(deliveryDao, taskMetaDao, memberDao, workItemDao, mutationTransaction, eventWriter, billing, benchmarks, closure,
-                System::currentTimeMillis);
+                partition, System::currentTimeMillis);
     }
 
     AgentTaskFormalDeliveryDecisionServiceImpl(AgentTaskFormalDeliveryDao deliveryDao,
             AgentTaskMetaDao taskMetaDao, AgentTaskMemberDao memberDao,
             AgentTaskWorkItemDao workItemDao, AgentTaskMutationTransaction mutationTransaction,
-            AgentTaskEventWriter eventWriter, TaskBillingService billing, TaskBenchmarkAdmission benchmarks, cn.jia.agent.dao.TaskExecutionClosureDao closure, LongSupplier clock) {
+            AgentTaskEventWriter eventWriter, TaskBillingService billing, TaskBenchmarkAdmission benchmarks, cn.jia.agent.dao.TaskExecutionClosureDao closure,
+            FixedTenantAdmissionPolicy partition, LongSupplier clock) {
         this.deliveryDao = Objects.requireNonNull(deliveryDao, "deliveryDao");
         this.taskMetaDao = Objects.requireNonNull(taskMetaDao, "taskMetaDao");
         this.memberDao = Objects.requireNonNull(memberDao, "memberDao");
@@ -89,6 +94,7 @@ public class AgentTaskFormalDeliveryDecisionServiceImpl implements AgentTaskForm
         this.benchmarks = Objects.requireNonNull(benchmarks);
         this.billing = Objects.requireNonNull(billing, "billing");
         this.closure=Objects.requireNonNull(closure);
+        this.partition = Objects.requireNonNull(partition, "partition");
         this.clock = Objects.requireNonNull(clock, "clock");
     }
 
@@ -451,11 +457,16 @@ public class AgentTaskFormalDeliveryDecisionServiceImpl implements AgentTaskForm
     }
 
     private long now() { long value = clock.getAsLong(); if (value <= 0) throw invalidPersisted("Clock is invalid"); return value; }
-    private static void requireScope(String tenant, String client, String task, String owner) {
+    private void requireScope(String tenant, String client, String task, String owner) {
         requireId(tenant, "tenantId", 50); requireId(client, "clientId", 50); requireId(task, "taskId", 100);
         requireId(owner, "ownerJiacn", 50);
-        if (!"0".equals(tenant) || "0".equals(client) || "0".equals(owner)) {
-            throw forbidden("Strict tenant-zero client and owner scope is required");
+        try {
+            partition.requireAdmitted(tenant, client);
+        } catch (IllegalArgumentException outsidePartition) {
+            throw forbidden("Business partition is not admitted");
+        }
+        if ("0".equals(client) || "0".equals(owner)) {
+            throw forbidden("Client and owner scope is required");
         }
     }
     private static void requireId(String value, String name, int max) { if (value == null || value.isBlank() || value.length() > max || !value.equals(value.strip()) || value.codePoints().anyMatch(Character::isISOControl)) throw invalid(name + " is invalid"); }

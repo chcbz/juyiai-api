@@ -25,6 +25,7 @@ import cn.jia.agent.service.AgentTaskFormalDeliveryService;
 import cn.jia.agent.service.AgentTaskMutationTransaction;
 import cn.jia.agent.service.AgentWorkItemLeaseService;
 import cn.jia.agent.state.AgentTaskFormalDeliveryState;
+import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import org.springframework.transaction.annotation.Transactional;
@@ -64,6 +65,8 @@ public class AgentTaskFormalDeliveryServiceImpl implements AgentTaskFormalDelive
     private final AgentTaskEventWriter eventWriter;
     private final LongSupplier clock;
 
+    private final FixedTenantAdmissionPolicy partition;
+
     @Inject
     public AgentTaskFormalDeliveryServiceImpl(
             AgentWorkItemLeaseService leaseService,
@@ -72,9 +75,9 @@ public class AgentTaskFormalDeliveryServiceImpl implements AgentTaskFormalDelive
             AgentTaskWorkItemDao workItemDao,
             AgentTaskMetaDao taskMetaDao,
             AgentTaskMutationTransaction mutationTransaction,
-            AgentTaskEventWriter eventWriter) {
+            AgentTaskEventWriter eventWriter, FixedTenantAdmissionPolicy partition) {
         this(leaseService, artifactDao, deliveryDao, workItemDao, taskMetaDao,
-                mutationTransaction, eventWriter, System::currentTimeMillis);
+                mutationTransaction, eventWriter, partition, System::currentTimeMillis);
     }
 
     AgentTaskFormalDeliveryServiceImpl(
@@ -84,7 +87,7 @@ public class AgentTaskFormalDeliveryServiceImpl implements AgentTaskFormalDelive
             AgentTaskWorkItemDao workItemDao,
             AgentTaskMetaDao taskMetaDao,
             AgentTaskMutationTransaction mutationTransaction,
-            AgentTaskEventWriter eventWriter,
+            AgentTaskEventWriter eventWriter, FixedTenantAdmissionPolicy partition,
             LongSupplier clock) {
         this.leaseService = Objects.requireNonNull(leaseService, "leaseService");
         this.artifactDao = Objects.requireNonNull(artifactDao, "artifactDao");
@@ -93,6 +96,7 @@ public class AgentTaskFormalDeliveryServiceImpl implements AgentTaskFormalDelive
         this.taskMetaDao = Objects.requireNonNull(taskMetaDao, "taskMetaDao");
         this.mutationTransaction = Objects.requireNonNull(mutationTransaction, "mutationTransaction");
         this.eventWriter = Objects.requireNonNull(eventWriter, "eventWriter");
+        this.partition = Objects.requireNonNull(partition, "partition");
         this.clock = Objects.requireNonNull(clock, "clock");
     }
 
@@ -538,16 +542,18 @@ public class AgentTaskFormalDeliveryServiceImpl implements AgentTaskFormalDelive
         return value;
     }
 
-    private static void requireScope(String tenantId, String clientId, String ownerJiacn,
+    private void requireScope(String tenantId, String clientId, String ownerJiacn,
             String taskId, String actorAgentId) {
-        requireId(tenantId, "tenantId");
-        requireId(clientId, "clientId");
+        try {
+            partition.requireAdmitted(tenantId, clientId);
+        } catch (IllegalArgumentException outsidePartition) {
+            throw invalidStatic("Business partition is not admitted");
+        }
         requireId(ownerJiacn, "ownerJiacn");
         requireId(taskId, "taskId");
         requireId(actorAgentId, "actorAgentId");
-        if (!"0".equals(tenantId) || "0".equals(clientId) || "0".equals(ownerJiacn)
-                || tenantId.length() > 50 || clientId.length() > 50 || ownerJiacn.length() > 50) {
-            throw invalidStatic("strict tenant-zero client, owner and task scope is required");
+        if ("0".equals(clientId) || "0".equals(ownerJiacn) || ownerJiacn.length() > 50) {
+            throw invalidStatic("Client and owner scope is required");
         }
     }
 
