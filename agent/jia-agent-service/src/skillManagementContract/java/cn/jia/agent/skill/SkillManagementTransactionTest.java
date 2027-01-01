@@ -172,22 +172,23 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         org.springframework.test.util.ReflectionTestUtils.setField(rows,"baseMapper",sql.getMapper(AgentRuntimeMapper.class));
         var installs=new AgentRuntimeV1InstallationDaoImpl();
         org.springframework.test.util.ReflectionTestUtils.setField(installs,"baseMapper",sql.getMapper(AgentRuntimeV1InstallationMapper.class));
-        jdbc.update("INSERT INTO agent_runtime(agent_id,name,owner_jiacn,binding_id,token_hash,status,tenant_id,client_id,runtime_installation_id,runtime_host_id,runtime_instance_id,runtime_session_generation) VALUES (?,? ,?,7,?,'online','0',?,?,?,'runtime-1',1)",
-            AGENT,AGENT,ACTOR.ownerJiacn(),"urs1:"+proof().tokenDigest()+":1:1",ACTOR.clientId(),runtime.getRuntimeInstallationId(),"host-1");
-        jdbc.update("INSERT INTO agent_runtime_v1_installation(installation_id,canonical_agent_id,manifest_version,manifest_sha256,enrollment_secret_hash,enrollment_expires_at,status,version,tenant_id,client_id) VALUES (?,?,'1',?,?,1,'ACTIVE',0,'0',?)",
-            runtime.getRuntimeInstallationId(),AGENT,"a".repeat(64),new byte[32],ACTOR.clientId());
+        jdbc.update("INSERT INTO agent_runtime(agent_id,name,owner_jiacn,binding_id,token_hash,status,tenant_id,client_id,runtime_installation_id,runtime_host_id,runtime_instance_id,runtime_session_generation) VALUES (?,? ,?,7,?,'online',?,?,?,?,'runtime-1',1)",
+            AGENT,AGENT,ACTOR.ownerJiacn(),"urs1:"+proof().tokenDigest()+":1:1",ACTOR.tenantId(),ACTOR.clientId(),runtime.getRuntimeInstallationId(),"host-1");
+        jdbc.update("INSERT INTO agent_runtime_v1_installation(installation_id,canonical_agent_id,manifest_version,manifest_sha256,enrollment_secret_hash,enrollment_expires_at,status,version,tenant_id,client_id) VALUES (?,?,'1',?,?,1,'ACTIVE',0,?,?)",
+            runtime.getRuntimeInstallationId(),AGENT,"a".repeat(64),new byte[32],ACTOR.tenantId(),ACTOR.clientId());
         var identities=mock(AgentIdentityService.class);
         var identity=new AgentIdentityRegistryEntity().setCanonicalAgentId(AGENT).setOwnerJiacn(ACTOR.ownerJiacn()).setBindingId(7L).setLifecycleStatus("ACTIVE");
-        identity.setTenantId("0");identity.setClientId(ACTOR.clientId());
-        when(identities.requireRegistrationIdentityInScope("0",ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT)).thenReturn(identity);
-        when(identities.requireActiveIdentityForBinding("0",ACTOR.clientId(),ACTOR.ownerJiacn(),7L,AGENT)).thenReturn(identity);
+        identity.setTenantId(ACTOR.tenantId());identity.setClientId(ACTOR.clientId());
+        when(identities.requireRegistrationIdentityInScope(ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT)).thenReturn(identity);
+        when(identities.requireActiveIdentityForBinding(ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn(),7L,AGENT)).thenReturn(identity);
         when(identities.requireActiveBinding(identity,null)).thenReturn(new AgentPersonaBindingEntity().setId(7L));
         when(identities.activateForFirstRegistration(identity)).thenReturn(identity);
         var accounts=mock(cn.jia.user.security.AccountSecurityService.class);
         when(accounts.findUniqueByExactJiacn(ACTOR.ownerJiacn())).thenReturn(Optional.of(new cn.jia.user.security.AccountSecuritySnapshot(1,ACTOR.ownerJiacn(),cn.jia.user.security.AccountState.ACTIVE,1)));
+        var partition=new FixedTenantAdmissionPolicy(ACTOR.tenantId(),ACTOR.clientId());
         var authority=new AgentRuntimeAuthenticationService(rows,installs,mock(AgentIdentityRegistryDao.class),identities,accounts,
-            new cn.jia.agent.config.AgentTaskEventsGate(new cn.jia.agent.config.AgentTaskEventsProperties(true,List.of(new cn.jia.agent.config.AgentTaskEventsProperties.AllowedScope("0",ACTOR.clientId())))),
-                new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null));
+            new cn.jia.agent.config.AgentTaskEventsGate(new cn.jia.agent.config.AgentTaskEventsProperties(true,List.of(new cn.jia.agent.config.AgentTaskEventsProperties.AllowedScope(ACTOR.tenantId(),ACTOR.clientId())))),
+                partition);
         var advice=new org.springframework.transaction.interceptor.TransactionInterceptor();
         advice.setTransactionManager(manager);
         advice.setTransactionAttributeSource(new org.springframework.transaction.annotation.AnnotationTransactionAttributeSource());
@@ -200,7 +201,7 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         when(agents.requireApiKeyOwnedAgent(ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT)).thenReturn(dto);
         when(agents.requireOwnedAgentCapabilities(ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT)).thenReturn(dto);
         versions=new SkillAgentVersions(app,rows,provider(agents),owner,manager);
-        service=new SkillManagementService(db,market,app,marketplace,trade,versions,rows,installs,authentication,identities,provider(packages),provider(writer),provider(sessions),provider(capabilities),manager,rentalAdmission,new PublishedCapabilityQuoteSpecs(sql.getMapper(CapabilityQuoteSpecMapper.class)),new FixedTenantAdmissionPolicy("0",null));
+        service=new SkillManagementService(db,market,app,marketplace,trade,versions,rows,installs,authentication,identities,provider(packages),provider(writer),provider(sessions),provider(capabilities),manager,rentalAdmission,new PublishedCapabilityQuoteSpecs(sql.getMapper(CapabilityQuoteSpecMapper.class)),partition);
     }
     /** Immutable snapshot of ALL relevant SQL business rows, including versions and transport leases. */
     protected Map<String,Object> businessSnapshot() {
@@ -422,7 +423,7 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
                         ((java.util.function.Supplier<?>)invocation.getArgument(2)).get()));
         return new SkillPackagePublicationService(market,packageProvider,authority,new CapabilityQuotePublication(sql.getMapper(CapabilityQuoteSpecMapper.class)));
     }
-    private cn.jia.agent.skill.quote.CapabilityQuoteSpec exportSpec() {
+    protected cn.jia.agent.skill.quote.CapabilityQuoteSpec exportSpec() {
         return new cn.jia.agent.skill.quote.CapabilityQuoteSpec("CAPABILITY_QUOTE_SPEC_V1","document.export","1",Map.of(),
                 List.of(new cn.jia.agent.skill.quote.CapabilityQuoteSpec.CostDimension("inputs",cn.jia.agent.skill.quote.CapabilityQuoteSpec.Source.INPUT_COUNT,
                         null,cn.jia.agent.requirement.ConfirmedScope.ValueType.INTEGER,"unit/items",null,Set.of())),

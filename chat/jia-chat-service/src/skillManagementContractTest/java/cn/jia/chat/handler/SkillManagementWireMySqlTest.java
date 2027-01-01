@@ -1,6 +1,9 @@
 package cn.jia.chat.handler;
 
 import cn.jia.agent.skill.SkillManagementTransactionTest;
+import cn.jia.agent.skill.quote.CostProfileReport;
+import cn.jia.agent.skill.quote.MeasuredCostProfile;
+import cn.jia.economy.pricing.CostRouteReference;
 import cn.jia.agent.api.SkillMarketplaceController;
 import cn.jia.agent.skill.SkillMarketplaceService;
 import cn.jia.core.config.*;
@@ -66,8 +69,12 @@ public class SkillManagementWireMySqlTest extends SkillManagementTransactionTest
             "manifestSha256",null,"kind","INSTRUCTION","policyRevision",c.get("skillRevision"),"enabled",c.get("desiredEnabled"),"runner",null,"readiness","NOT_EXECUTABLE", "reasonCode",null,"toolchainDigest",null,"bindingRevision",null,"observedAt",System.currentTimeMillis())));
     }
     void register(Wire handler,WebSocketSession session,Object report,List<String> frames) {
+        register(handler,session,report,null,frames);
+    }
+    private void register(Wire handler,WebSocketSession session,Object report,CostProfileReport costs,List<String> frames) {
         var data=map("agentId",AGENT,"runtimeInstanceId","runtime-1","runtimeInstallationId",runtime.getRuntimeInstallationId(),"hostId","host-1","sessionGeneration","1",
             "name","SM fixture","durableStateHealthy",true,"readyCommandTypes",List.of());if(report!=null)data.put("skillExecution",report);
+        if(costs!=null)data.put("pricingProfiles",costs.wire());
         var envelope=map("protocolVersion",1,"requestId","req-register","messageType","agent.register","messageId","reg-sm","data",data);
         int before=frames.size();handler.accept(session,envelope);
         var replies=frames.subList(before,frames.size());
@@ -113,11 +120,17 @@ public class SkillManagementWireMySqlTest extends SkillManagementTransactionTest
         return receipt;
     }
     @org.junit.jupiter.api.Tag("fixed-partition") @Test void configuredPartitionPublishesAfterNativeHttpAndLiveCatalog() throws Exception {
+        usePersistentAuthentication();
+        for(String resource:List.of("db/agent-runtime-pricing-profiles-v1.sql","db/agent-runtime-cost-profiles-v1.sql"))
+            new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource(resource))
+                    .execute(Objects.requireNonNull(jdbc.getDataSource()));
+        var costs=new RegisteredPricingProfiles(jdbc,service);
         var archive=publishPricedInstruction();
         var handler=wire();var registry=new SkillExecutionSessionRegistry();handler.setSkillExecutionSessions(registry);
         when(capabilities.lookup(any(),any())).thenAnswer(call->registry.lookup(call.getArgument(0),call.getArgument(1)));
         var frames=new ArrayList<String>();var socket=socket(frames);handler.afterConnectionEstablished(socket);
-        register(handler,socket,null,frames);
+        handler.setPricingProfiles(costs);
+        register(handler,socket,null,new CostProfileReport(1,List.of()),frames);
         doAnswer(call->handler.isManagedSkillSessionReady(call.getArgument(0),call.getArgument(1),call.getArgument(2),call.getArgument(3)))
                 .when(sessions).isReady(anyString(),anyString(),anyString(),any());
         doAnswer(call->handler.dispatchManagedSkill(call.getArgument(0),call.getArgument(1),call.getArgument(2),call.getArgument(3),call.getArgument(4)))
@@ -136,9 +149,33 @@ public class SkillManagementWireMySqlTest extends SkillManagementTransactionTest
         var applied=result(change,evidence(change,"APPLIED",null));var receipt=submitResult(principal,applied);
         assertEquals(receipt,submitResult(principal,applied));assertEquals("VERIFYING",current(change).get("status"));
         assertTrue(service.indexableSkillPurposes(ACTOR.tenantId(),ACTOR.clientId(),AGENT).isEmpty());
-        register(handler,socket,declaration(change,"2"),frames);
+        var spec=exportSpec();
+        var slot=new MeasuredCostProfile.Slot(0,spec.capabilityId(),spec.version(),spec.specSha(),List.of(),
+                "pdf-export","2.0.0",text(object(change.get("target")),"packageSha256"),id);
+        var profile=new MeasuredCostProfile("installed",1,0,List.of(slot),"fixture-execution-1","fixture-context",
+                "a".repeat(64),"b".repeat(64),"fixture-capture-1",List.of(new CostRouteReference(
+                "MODEL_RESPONSE","INFERENCE","fixture","fixture-model","RESPONSES_TEXT_TOKENS_V1")));
+        var report=new CostProfileReport(2,List.of(profile));
+        var live=declaration(change,"2");
+        register(handler,socket,live,report,frames);
         assertEquals("SUCCEEDED",current(change).get("status"));assertExternalPurpose(id,"2.0.0");
         assertEquals(1,service.quoteCapabilities(scope(),runtime.getRuntimeInstallationId(),runtime.getRuntimeHostId()).size());
+        var candidate=new AgentExternalServicePolicyService.QuoteTarget(AGENT,ACTOR.ownerJiacn(),7,0);
+        Supplier<RegisteredPricingProfiles.Observed> observed=()->costs.read(ACTOR.tenantId(),ACTOR.clientId(),List.of(candidate),false).get(AGENT);
+        assertEquals(2L,jdbc.queryForObject("SELECT pricing_sequence FROM agent_runtime WHERE agent_id=?",Long.class,AGENT));
+        var first=observed.get();
+        register(handler,socket,live,report,frames);
+        assertAll(()->assertNotNull(first,"first confirmed catalog must retain its matching cost report"),
+                ()->assertNotNull(observed.get(),"identical refresh must retain the report"));
+        assertEquals(report,CostProfileReportJson.read(observed.get().canonical()));
+        register(handler,socket,live,new CostProfileReport(2,List.of()),frames);
+        assertNull(observed.get(),"contradictory sequence must withdraw");
+        register(handler,socket,live,report,frames);
+        assertNull(observed.get(),"same sequence cannot revive a contradiction");
+        register(handler,socket,live,new CostProfileReport(3,List.of(profile)),frames);
+        assertEquals(3L,observed.get().seq());
+        register(handler,socket,live,new CostProfileReport(4,List.of()),frames);
+        assertTrue(CostProfileReportJson.read(observed.get().canonical()).profiles().isEmpty());
         handler.afterConnectionClosed(socket,CloseStatus.NORMAL);
         assertTrue(service.indexableSkillPurposes(ACTOR.tenantId(),ACTOR.clientId(),AGENT).isEmpty());
     }
