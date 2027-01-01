@@ -2099,17 +2099,75 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             return receipt;
         });
     }
-    private String authorizePair(int ceiling) throws Exception {
-        var body=new HashMap<>(preview()); body.remove("mode"); body.remove("preferences");
+    private Map<String,Object> mandateBody(int ceiling,List<String> allowed,long durationMs) {
+        var body=new HashMap<>(preview()); body.remove("mode"); body.remove("preferences"); body.remove("template");
         body.put("templateIds",List.of(template())); body.put("maxTotalWen",String.valueOf(ceiling));
         body.put("leadId","agt_"+"b".repeat(32)); body.put("feeRevision","fee1"); body.put("maxMembers",2);
-        body.put("expiresAtMs",String.valueOf(System.currentTimeMillis()+600000));
-        body.put("allowedCandidates",List.of("b","a").stream().map(x->Map.of("template",template(),"slot",slot(x),"agentId","agt_"+x.repeat(32))).toList());
-        var preview=request("/mandate-previews","mandate-preview-"+ceiling,body,OWNER,PAYER,200);
-        body.put("scopeDigest",preview.get("scopeDigest"));
-        var receipt=request("/mandates","mandate-consent-"+ceiling,body,OWNER,PAYER,200);
+        body.put("expiresAtMs",String.valueOf(System.currentTimeMillis()+durationMs));
+        body.put("allowedCandidates",allowed.stream().map(x->Map.of("template",template(),"slot",slot(x),"agentId","agt_"+x.repeat(32))).toList());
+        return body;
+    }
+    private Map<String,Object> authorizeMandate(String key,Map<String,Object> body) throws Exception {
+        var preview=request("/mandate-previews","mandate-preview-"+key,body,OWNER,PAYER,200);
+        var consent=new HashMap<>(body); consent.put("scopeDigest",preview.get("scopeDigest"));
+        var receipt=request("/mandates","mandate-consent-"+key,consent,OWNER,PAYER,200);
         assertEquals("ACTIVE",receipt.get("status")); assertUnsigned();
-        return (String)receipt.get("mandateId");
+        return receipt;
+    }
+    private String authorizePair(int ceiling) throws Exception {
+        return (String)authorizeMandate(String.valueOf(ceiling),mandateBody(ceiling,List.of("b","a"),600000)).get("mandateId");
+    }
+    private void assertNoRecruitment() {
+        assertUnsigned();
+        for(String table:List.of("economy_task_charge","economy_transaction","economy_task_quote","agent_team_plan","agent_task_work_item","agent_team_attempt"))
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+    }
+    private void assertInactiveMandate(String id,String status,String key,Map<String,Object> body) {
+        String previewKey="mandate-preview-"+key;
+        assertAll(
+            ()->assertFalse(tasks.options(scope,PAYER).containsKey("activeMandateId")),
+            ()->assertEquals(status,tasks.mandate(scope,PAYER,id).get("status")),
+            ()->assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->operations.lookup(scope,PAYER,"MANDATE_PREVIEW",previewKey)).code()),
+            ()->assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->tasks.post(scope,PAYER,"MANDATE_PREVIEW",previewKey,"",body)).code()),
+            ()->assertEquals("MANDATE_STALE",assertThrows(TeamFailure.class,()->mandates.recruit(scope,id,1)).code()),
+            this::assertNoRecruitment);
+    }
+    @Test void mandateTextEditInvalidatesRecruitmentWithoutChangingMaterials() throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a");startHttp();
+        var body=mandateBody(160,List.of("b","a"),600000);
+        var receipt=authorizeMandate("original",body);
+        String id=(String)receipt.get("mandateId"),edit="@"+taskPath()+"/requirements/edit";
+        var hint=recovery.due(TENANT,CLIENT,TeamWakeups.Kind.RECRUIT,1).getFirst();
+        assertEquals(id,request("/options","",null,OWNER,PAYER,200).get("activeMandateId"));
+        var current=request(edit,"",null,OWNER,PAYER,200);
+        var saved=request(edit,"revise-notice-text",Map.of("title",current.get("title"),"description","请逐项列出时间和地点的变化",
+                "expectedTaskVersion","0","expectedRequirementRevision","1","attachments",current.get("attachments")),OWNER,PAYER,200);
+        assertEquals("1",saved.get("taskVersion"));assertEquals("2",saved.get("requirementRevision"));
+        assertEquals(current.get("attachments"),request(edit,"",null,OWNER,PAYER,200).get("attachments"));
+        assertInactiveMandate(id,"SUPERSEDED","original",body);
+        assertEquals(receipt,operations.lookup(scope,PAYER,"MANDATE","mandate-consent-original"));
+        assertEquals(TeamWakeups.Outcome.SUPERSEDED,recovery.process(hint));
+        assertEquals("2",tasks.mandate(scope,PAYER,id).get("mandateVersion"));
+        var revised=new HashMap<>(body); revised.put("taskVersion","1"); revised.put("requirementRevision","2");
+        var next=authorizeMandate("revised",revised);
+        assertNotEquals(id,next.get("mandateId"));
+        assertEquals(TeamWakeups.Outcome.SUPERSEDED,recovery.process(hint));
+        assertEquals(next.get("mandateId"),request("/options","",null,OWNER,PAYER,200).get("activeMandateId"));
+        assertNoRecruitment();
+    }
+    @Test void mandateDeadlineInvalidatesPreviewWithoutConsumingConsent() throws Exception {
+        fresh=true;setup("owner-b","owner-a");startHttp();
+        var body=mandateBody(160,List.of("b","a"),3000);
+        var receipt=authorizeMandate("deadline",body);
+        String id=(String)receipt.get("mandateId");
+        var hint=recovery.due(TENANT,CLIENT,TeamWakeups.Kind.RECRUIT,1).getFirst();
+        awaitQuoteExpiry(receipt);
+        assertInactiveMandate(id,"EXPIRED","deadline",body);
+        assertEquals(TeamWakeups.Outcome.EXPIRED,recovery.process(hint));
+        assertEquals(TeamWakeups.Outcome.SUPERSEDED,recovery.process(hint));
+        assertEquals(receipt,operations.lookup(scope,PAYER,"MANDATE","mandate-consent-deadline"));
+        assertEquals("2",tasks.mandate(scope,PAYER,id).get("mandateVersion"));
+        assertNoRecruitment();
     }
     @Test void mandateRejectsBudgetScopeAndBindingLossOnFreshOrder() throws Exception {
         fresh=true; setup("owner-b","owner-a"); startHttp();
@@ -2125,9 +2183,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals("MANDATE_STALE",assertThrows(TeamFailure.class,()->mandates.propose(scope,leadActor,expanded)).code());
         detach(a);
         assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->mandates.recruit(scope,id,1)).code());
-        assertUnsigned();
-        for(String table:List.of("economy_task_charge","economy_transaction","economy_task_quote","agent_team_plan","agent_task_work_item","agent_team_attempt"))
-            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+        assertNoRecruitment();
     }
     @Test void mandateRevocationCommitsBeforeRecruitment() throws Exception { raceMandate(true,false); }
     @Test void mandateRecruitmentCommitsBeforeRevocation() throws Exception { raceMandate(false,false); }
