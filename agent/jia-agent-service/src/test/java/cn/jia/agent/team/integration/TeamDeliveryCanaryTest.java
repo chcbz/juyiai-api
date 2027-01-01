@@ -1963,8 +1963,36 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     @Test void oneProvidersEarningsRefusalRollsBackOnlyTheirFirstOffer() throws Exception {
         concurrentFirstOffers(true);
     }
-    private void concurrentFirstOffers(boolean rejectFirst) throws Exception {
-        fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
+    @Test void oneOwnerCannotPublishTwoFirstOffersWithOneKey() throws Exception {
+        fresh=true;notice=true;setup("owner-a","owner-a");startHttp(false);
+        var service=simultaneousPublication();
+        var pending=firstConsents(service);
+        String winner=null;
+        try (var pool=Executors.newFixedThreadPool(2)) {
+            var results=pending.stream().map(c->pool.submit(()->c.publish(service))).toList();
+            for (int i=0;i<results.size();i++) {
+                var c=pending.get(i);
+                try {
+                    var saved=results.get(i).get(25,TimeUnit.SECONDS);
+                    assertNull(winner);winner=c.agent();
+                    assertEquals(saved,c.receipt(service));
+                } catch (ExecutionException conflict) {
+                    // Both passed the absence check. The receipt PK must roll back the losing append.
+                    assertInstanceOf(org.springframework.dao.DuplicateKeyException.class,conflict.getCause());
+                    assertEquals(404,assertThrows(TeamFailure.class,()->c.receipt(service)).status());
+                    assertEquals("KEY_REUSED",assertThrows(TeamFailure.class,()->c.publish(service)).code());
+                }
+            }
+        }
+        assertNotNull(winner);
+        assertPublishedBy(List.of(winner));
+        assertUnsigned();
+    }
+    private void assertPublishedBy(List<String> agents) {
+        for (String table:List.of("agent_team_capability","economy_team_offer","agent_team_supply_receipt"))
+            assertEquals(agents,db.queryForList("SELECT agent_id FROM "+table+" ORDER BY agent_id",String.class),table);
+    }
+    private TeamSupplyService simultaneousPublication() {
         // Storage boundary only: the test evidence never goes into the HTTP application or a node.
         var arrived=new CyclicBarrier(2);
         var evidence=mock(TeamSupplyService.Evidence.class);
@@ -1974,11 +2002,20 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         });
         var local=new org.springframework.beans.factory.support.DefaultListableBeanFactory();
         local.registerSingleton("evidence",evidence);
-        var service=transactional(new TeamSupplyService(db,services.getEnvironment(),identities,hosting,
+        return transactional(new TeamSupplyService(db,services.getEnvironment(),identities,hosting,
                 local.getBeanProvider(TeamSupplyService.Evidence.class),
                 services.getBeanProvider(cn.jia.economy.task.TeamOfferPublication.class)),TeamSupplyService.class);
-        String key="provider-first-offer-01";
-        record Consent(AgentTaskExecutionGrantService.Scope owner,String agent,String approval,String digest) {}
+    }
+    private static final String FIRST_OFFER_KEY="provider-first-offer-01";
+    private record Consent(AgentTaskExecutionGrantService.Scope owner,String agent,String approval,String digest) {
+        Map<String,Object> publish(TeamSupplyService service) {
+            return service.write(owner,agent,approval,FIRST_OFFER_KEY,digest,0,true);
+        }
+        Map<String,Object> receipt(TeamSupplyService service) {
+            return service.receipt(owner,agent,approval,FIRST_OFFER_KEY);
+        }
+    }
+    private List<Consent> firstConsents(TeamSupplyService service) {
         var consents=new ArrayList<Consent>();
         for (String x:agents()) {
             String agent="agt_"+x.repeat(32), approval="approved-"+x;
@@ -1987,32 +2024,46 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals("0",terms.get("revision"));
             consents.add(new Consent(owner,agent,approval,(String)terms.get("approvalDigest")));
         }
+        return consents;
+    }
+    private void concurrentFirstOffers(boolean rejectFirst) throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
+        var service=simultaneousPublication();
+        var consents=firstConsents(service);
         var first=consents.getFirst();var second=consents.getLast();
         if (rejectFirst) assertEquals(1,db.update("UPDATE economy_team_eligibility SET funds_class='RESTRICTED' "
                 +"WHERE owner_type='AGENT' AND owner_id=?",first.agent()));
         try (var pool=Executors.newFixedThreadPool(2)) {
-            var results=consents.stream().map(c->pool.submit(()->service.write(c.owner(),c.agent(),c.approval(),
-                    key,c.digest(),0,true))).toList();
+            var results=consents.stream().map(c->pool.submit(()->c.publish(service))).toList();
             for (int i=0;i<results.size();i++) {
                 var c=consents.get(i);var result=results.get(i);
                 if (i==0 && rejectFirst) {
                     var error=assertThrows(ExecutionException.class,()->result.get(25,TimeUnit.SECONDS));
                     assertEquals("PLAN_STALE",assertInstanceOf(TeamFailure.class,error.getCause()).code());
-                    assertEquals(404,assertThrows(TeamFailure.class,()->service.receipt(c.owner(),c.agent(),c.approval(),key)).status());
+                    assertEquals(404,assertThrows(TeamFailure.class,()->c.receipt(service)).status());
                     continue;
                 }
                 var saved=result.get(25,TimeUnit.SECONDS);
                 assertEquals("1",saved.get("revision"));assertEquals(true,saved.get("accepted"));
-                assertEquals(saved,service.receipt(c.owner(),c.agent(),c.approval(),key));
-                assertEquals(saved,service.write(c.owner(),c.agent(),c.approval(),key,c.digest(),0,true));
+                assertEquals(saved,c.receipt(service));
+                assertEquals(saved,c.publish(service));
             }
         }
-        assertEquals(404,assertThrows(TeamFailure.class,()->service.receipt(first.owner(),second.agent(),second.approval(),key)).status());
-        for (String table:List.of("agent_team_capability","economy_team_offer","agent_team_supply_receipt"))
-            assertEquals(rejectFirst?List.of(second.agent()):List.of(first.agent(),second.agent()),
-                    db.queryForList("SELECT agent_id FROM "+table+" ORDER BY agent_id",String.class),table);
-        var withdrawn=service.write(second.owner(),second.agent(),second.approval(),"provider-withdraw-01",second.digest(),1,false);
-        assertEquals("2",withdrawn.get("revision"));assertEquals(false,withdrawn.get("accepted"));
+        assertEquals(404,assertThrows(TeamFailure.class,()->service.receipt(first.owner(),second.agent(),second.approval(),FIRST_OFFER_KEY)).status());
+        assertPublishedBy(rejectFirst?List.of(second.agent()):List.of(first.agent(),second.agent()));
+        try (var pool=Executors.newFixedThreadPool(2)) {
+            var start=new CyclicBarrier(2);
+            Callable<Map<String,Object>> withdraw=()->{
+                start.await(10,TimeUnit.SECONDS);
+                return service.write(second.owner(),second.agent(),second.approval(),"provider-withdraw-01",second.digest(),1,false);
+            };
+            var a=pool.submit(withdraw);var b=pool.submit(withdraw);
+            var withdrawn=a.get(25,TimeUnit.SECONDS);
+            assertEquals(withdrawn,b.get(25,TimeUnit.SECONDS));
+            assertEquals("2",withdrawn.get("revision"));assertEquals(false,withdrawn.get("accepted"));
+        }
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM economy_team_offer WHERE agent_id=?",Integer.class,second.agent()));
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_team_supply_receipt WHERE agent_id=?",Integer.class,second.agent()));
         assertEquals(rejectFirst?"0":"1",service.terms(first.owner(),first.agent(),first.approval()).get("revision"));
         assertUnsigned();
     }
