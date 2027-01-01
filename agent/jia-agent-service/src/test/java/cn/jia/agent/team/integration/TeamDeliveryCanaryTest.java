@@ -2089,7 +2089,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private Map<String,Object> verifyInlineNotice(Object originalQuote) throws Exception {
         String id=submitHallTask("inline",INLINE_NOTICE,List.of()),path="@/agent/tasks/"+id;
         assertNotEquals(scope.taskId(),id);
-        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_task_meta",Integer.class));
+        assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM agent_task_meta",Integer.class));
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_personal_workspace_task_file_link WHERE task_id=?",Integer.class,id));
         request(path+"/team/options","",null,OWNER,PAYER,403);
         assertRanked(request(path+"/recommend","",Map.of("expectedTaskVersion","0"),OWNER,PAYER,200),true);
@@ -2443,6 +2443,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         resident=true;indexed=true;fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
         firstSkillSweep=nextSkillSweep();
         var cold=verifyColdHall();
+        var quick=createColdQuickRequest(QUICK_NOTICE);
         var installed=managed.install(pricing,skillPeer,httpDirectory,binding(SKILLED));
         pricing.bindInstalledRoute(new org.springframework.transaction.support.TransactionTemplate(transactions),installed);
         assertInstallationSettled();
@@ -2496,7 +2497,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(4,discussionOutbox.discover(System.currentTimeMillis(),10).size());
         System.out.println("POINT_RELAY backlog=1 live=1 admitted=4 attempts=4 heldWen=19");
         deliverDiscussions();
-        String accepted=deliverFormattedText(client);
+        String accepted=deliverFormattedText(client,quick);
         cancelAnsweredOrders(client,accepted,List.of(pairId,inlineId,backlogId,liveId));
     }
 
@@ -2657,7 +2658,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
 
     // The overview quick form uses the atomic v2 endpoint, not HallDraftEditor. Only
     // public recommendation/quote envelopes leave this test, never the creation or edit receipt.
-    private String quickRequest(PointClient client,String text) throws Exception {
+    private Map<String,Object> createColdQuickRequest(String text) throws Exception {
         var body=new HashMap<String,Object>();
         body.put("title",text);body.put("description",text);body.put("attachments",List.of());
         body.put("requiredAbilities",null);body.put("reward",null);
@@ -2672,17 +2673,38 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(text,task.get("title"));assertEquals(text,task.get("description"));
         assertEquals(receipt.get("operationId"),request(CREATE+"/request",key,null,OWNER,PAYER,200).get("operationId"));
         request(CREATE+"/request",key,null,lead,"user-"+lead,404);
-        assertEquals(5,db.queryForObject("SELECT COUNT(*) FROM agent_task_meta",Integer.class));
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_task_meta",Integer.class));
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_personal_workspace_task_file_link WHERE task_id=?",Integer.class,id));
         inlineQueryTitles.add("事项: "+text);
         var ids=List.of("agt_"+"a".repeat(32),SKILLED);
-        var before=request(path+"/quotes","quick-before-scope",Map.of("expectedTaskVersion","0","agentIds",ids),OWNER,PAYER,200);
-        verifyHallSelection(id,"0","quick-before-scope",before,true);
-        for (var row:(List<Map<String,Object>>)before.get("quotes")) {
+        request(path+"/team/options","",null,OWNER,PAYER,403);
+        var view=request(path+"/requirements/edit?includeScopeOptions=true","",null,OWNER,PAYER,200);
+        assertEquals(List.of(),view.get("scopeOptions"));assertNull(view.get("confirmedScope"));
+        var cold=request(path+"/quotes","quick-cold",Map.of("expectedTaskVersion","0","agentIds",ids),OWNER,PAYER,200);
+        verifyHallSelection(id,"0","quick-cold",cold,false);
+        assertQuickFallback(cold);
+        assertEquals(0,search.encodes.get());assertUnsigned();
+        System.out.println("QUICK_COLD external=2 evidence=0 options=0 encodes=0 charges=0");
+        return cold;
+    }
+    private void assertQuickFallback(Map<String,Object> result) {
+        var rows=(List<Map<String,Object>>)result.get("quotes");
+        assertEquals(2,rows.size());
+        for (var row:rows) {
             assertEquals("FIXED_FALLBACK",((Map<?,?>)row.get("estimateSummary")).get("method"));
             assertEquals("1",((Map<?,?>)row.get("amount")).get("amountMinor"));
         }
-        confirmInline(path,"quick",text);
+    }
+    private String confirmQuickRequest(PointClient client,Map<String,Object> cold) throws Exception {
+        String id=(String)cold.get("taskId"),path="@/agent/tasks/"+id;
+        assertEquals(5,db.queryForObject("SELECT COUNT(*) FROM agent_task_meta",Integer.class));
+        var ids=List.of("agt_"+"a".repeat(32),SKILLED);
+        var original=Map.<String,Object>of("expectedTaskVersion","0","agentIds",ids);
+        var before=request(path+"/quotes","quick-before-scope",original,OWNER,PAYER,200);
+        verifyHallSelection(id,"0","quick-before-scope",before,true);
+        assertQuickFallback(before);
+        assertEquals(cold,request(path+"/quotes","quick-cold",original,OWNER,PAYER,200));
+        confirmInline(path,"quick",QUICK_NOTICE);
         var after=request(path+"/quotes","quick-after-scope",Map.of("expectedTaskVersion","1","agentIds",ids),OWNER,PAYER,200);
         verifyHallSelection(id,"quick-after-scope",after,true);
         var price=assertScopedPrice(after,id,4);
@@ -2693,11 +2715,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         return verifyAutomaticDiscussion(client,"format",id,price,5,4);
     }
 
-    // New home order, same installed external provider. Only the offline engine changes its output.
-    private String deliverFormattedText(PointClient client) throws Exception {
+    // Fulfil the very same home order created before the external provider installed the skill.
+    private String deliverFormattedText(PointClient client,Map<String,Object> cold) throws Exception {
         String text=QUICK_NOTICE;
         int start=managed.frameCount();
-        String task=quickRequest(client,text);
+        String task=confirmQuickRequest(client,cold);
         assertEquals(1977,balance("test-wallet"));
         ResidentQueue.await("fifth dispatch",()->1==db.queryForObject(
                 "SELECT COUNT(*) FROM chat_dispatch_outbox WHERE status='AWAITING_ACK'",Integer.class));
