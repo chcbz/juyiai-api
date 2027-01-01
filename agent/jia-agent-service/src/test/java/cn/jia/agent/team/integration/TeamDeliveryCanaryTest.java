@@ -2292,6 +2292,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         verifyHallSelection(id,"1",key,expected,matched);
     }
     private void verifyHallSelection(String id,String version,String key,Map<String,Object> expected,boolean matched) throws Exception {
+        verifyHallSelection(id,version,key,expected,matched?1:0);
+    }
+    private void verifyHallSelection(String id,String version,String key,Map<String,Object> expected,int matches) throws Exception {
         String path="@/agent/tasks/"+id;
         var detail=request(path,"",null,OWNER,PAYER,200);
         assertEquals(id,detail.get("id"));assertEquals("open",detail.get("status"));
@@ -2309,7 +2312,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(2,sharedRootReads.get()-shared,"initial and final locked task snapshots");
         assertEquals(2,fullRootReads.get()-roots,"no extra full task read for discovery");
         System.out.println("HALL_AUTHORITY picker=1 ranking=2 shared=2 extraFull=0");
-        if (matched) assertRanked(ranked.body(),true);
+        if (matches==2) assertBothInstalled(ranked.body(),ids);
+        else if (matches==1) assertRanked(ranked.body(),true);
         else assertEquals("NO_MATCH",ranked.body().get("state"));
         for(var item:(List<Map<String,Object>>)ranked.body().get("recommendations")) {
             var agent=(Map<?,?>)item.get("agent");
@@ -2557,7 +2561,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals("SCOPED",current.path("source").asText());assertEquals("2",current.path("requirementRevision").asText());
             var detail=request("@"+path,"",null,OWNER,PAYER,200);
             assertEquals("open",detail.get("status"));assertEquals(detail.get("taskVersion"),current.path("taskVersion").asText());
-            return Map.of("targetAgentId",SKILLED,"expectedTaskVersion",detail.get("taskVersion"),
+            return Map.of("targetAgentId",price.get("agentId"),"expectedTaskVersion",detail.get("taskVersion"),
                     "requirementRevision",current.path("requirementRevision").asText(),"quoteId",price.get("quoteId"),"recommendationId",price.get("recommendationId"));
         }
         void assertAbsent(String id,String key) throws Exception {
@@ -2700,6 +2704,58 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         System.out.println("DUAL_ADMISSION priced=2 prior="+confirmed.size()+" admitted="+admitted+" runs=0 allocations=0");
     }
 
+    private void assertBothInstalled(Map<String,Object> ranking,List<String> ids) {
+        assertEquals("READY",ranking.get("state"));assertEquals(true,ranking.get("candidateSetComplete"));
+        var rows=(List<Map<String,Object>>)ranking.get("recommendations");
+        assertEquals(ids,rows.stream().map(row->(String)((Map<?,?>)row.get("agent")).get("agentId")).sorted().toList());
+        for(var row:rows) {
+            var evidence=(List<Map<String,Object>>)row.get("evidence");assertEquals(1,evidence.size());
+            assertEquals("INSTALLED_SKILL",evidence.getFirst().get("kind"));
+        }
+    }
+
+    // Leave A's submitted work awaiting the buyer while B handles a different order.
+    private tools.jackson.databind.JsonNode submitOtherDelivery(PointClient client,Map<String,Object> intent) throws Exception {
+        String text="读书会通知：周日上午九点在一楼集合。";
+        String task=submitHallTask("parallel",text,List.of()),path="/agent/tasks/"+task;
+        confirmInline("@"+path,"parallel",text);
+        var prices=(List<Map<String,Object>>)request("@"+path+"/quotes","both-ready",intent,OWNER,PAYER,200).get("quotes");
+        assertEquals(2,prices.size());var price=prices.getFirst();
+        assertPublishedPrice(price,SECOND_AGENT,task,4);assertPublishedPrice(prices.getLast(),SKILLED,task,4);
+        int start=secondProvider.frameCount(),other=managed.frameCount();
+        String point=path+"/point-and-deliberate",key="select-second";
+        var body=client.command(task,price);
+        var initial=client.call(point,key,body,OWNER,PAYER,200,"E0");
+        assertEquals(task,initial.path("taskId").asText());assertEquals(SECOND_AGENT,initial.path("targetAgentId").asText());
+        verifyAdmittedDiscussion(client,task,price,point,key,body,initial);
+        var submitted=readSubmittedText(client,task,text,SECOND_AGENT,secondProvider,start);
+        assertEquals(task,submitted.path("taskId").asText());assertEquals(other,managed.frameCount());
+        assertEquals(1992,balance("test-wallet"));
+        return submitted;
+    }
+
+    private void acceptOtherDelivery(PointClient client,tools.jackson.databind.JsonNode submitted,String cancelled) throws Exception {
+        String task=submitted.path("taskId").asText(),path="/agent/tasks/"+task+"/delivery-review-";
+        assertNotEquals(cancelled,task);
+        var current=client.call(path+"context",null,null,OWNER,PAYER,200,"E0");
+        assertEquals(submitted.path("currentDelivery"),current.path("currentDelivery"));
+        assertEquals("REVIEWING",current.path("taskState").asText());
+        var command=ChatDeliveryReviewContract.body(acceptance(submitted));
+        var receipt=client.call(path+"operations","accept-other",command,OWNER,PAYER,200,"E0");
+        assertEquals("ACCEPTED",receipt.path("deliveryState").asText());assertEquals("COMPLETED",receipt.path("taskState").asText());
+        assertEquals(submitted.path("currentDelivery").path("deliveryId"),receipt.path("deliveryId"));
+        assertEquals(receipt,client.call(path+"operations","accept-other",command,OWNER,PAYER,200,"E0"));
+        assertEquals(receipt,client.call(path+"operations/request","accept-other",null,OWNER,PAYER,200,"E0"));
+        assertEquals("CAPTURED",db.queryForObject("SELECT state FROM economy_task_charge WHERE task_id=?",String.class,task));
+        assertEquals("RELEASED",db.queryForObject("SELECT state FROM economy_task_charge WHERE task_id=?",String.class,cancelled));
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge WHERE state='CAPTURED' AND amount_wen=4",Integer.class));
+        assertEquals(5,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge WHERE state='RELEASED'",Integer.class));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge WHERE state='HELD'",Integer.class));
+        assertEquals(1992,balance("test-wallet"));
+        assertSkillPayment(SKILLED,"skill-wallet");assertSkillPayment(SECOND_AGENT,"second-wallet");
+        System.out.println("DUAL_DELIVERY providers=2 orders=7 accepted=2 released=5 capturedWen=8 balance=1992 otherFrames=0");
+    }
+
     // Same product and tariff, independent buyers, installations, registrations and signed quotes.
     private void compareInstalledProviders(PointClient client,ManagedOrderSkill.Published product,String firstInstall,Set<String> confirmed) throws Exception {
         Path root=Files.createTempDirectory(httpDirectory,"second-provider");
@@ -2715,13 +2771,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             String id=submitHallTask("compare",QUICK_NOTICE,List.of()),path="@/agent/tasks/"+id;
             var ids=List.of(SECOND_AGENT,SKILLED);
             var ranking=request(path+"/recommend","",Map.of("expectedTaskVersion","0"),OWNER,PAYER,200);
-            assertEquals("READY",ranking.get("state"));assertEquals(true,ranking.get("candidateSetComplete"));
-            var rows=(List<Map<String,Object>>)ranking.get("recommendations");
-            assertEquals(ids,rows.stream().map(row->(String)((Map<?,?>)row.get("agent")).get("agentId")).sorted().toList());
-            for(var row:rows) {
-                var evidence=(List<Map<String,Object>>)row.get("evidence");assertEquals(1,evidence.size());
-                assertEquals("INSTALLED_SKILL",evidence.getFirst().get("kind"));
-            }
+            assertBothInstalled(ranking,ids);
             confirmInline(path,"compare",QUICK_NOTICE);
             var intent=Map.<String,Object>of("expectedTaskVersion","1","agentIds",ids);
             var batch=request(path+"/quotes","two-installed",intent,OWNER,PAYER,200);
@@ -2729,9 +2779,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             for(int i=0;i<ids.size();i++) assertPublishedPrice(prices.get(i),ids.get(i),id,4);
             var a=prices.getFirst();var b=prices.getLast();
             assertNotEquals(a.get("quoteId"),b.get("quoteId"));assertEquals(a.get("recommendationId"),b.get("recommendationId"));
+            verifyHallSelection(id,"1","two-installed",batch,2);
             verifyInstalledSupply(confirmed);
             assertEquals(1996,balance("test-wallet"));
             assertEquals(batch,request(path+"/quotes","two-installed",intent,OWNER,PAYER,200));
+            var submitted=submitOtherDelivery(client,intent);
             var old=new AgentTaskExecutionGrantService.Payment(PAYER,(String)a.get("quoteId"),(String)a.get("recommendationId"));
             secondProvider.setEnabled(false,()->{
                 var denied=assertThrows(AgentTaskExecutionGrantException.class,()->assignments.assignForDeliberation(
@@ -2740,7 +2792,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             });
             assertRanked(request(path+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,200),true);
             assertEquals(batch,request(path+"/quotes","two-installed",intent,OWNER,PAYER,200));
-            var fresh=assertScopedPrice(request(path+"/quotes","one-remaining",intent,OWNER,PAYER,200),id,4);
+            var remaining=request(path+"/quotes","one-remaining",intent,OWNER,PAYER,200);
+            verifyHallSelection(id,"one-remaining",remaining,true);
+            var fresh=assertScopedPrice(remaining,id,4);
+            client.call("/agent/tasks/"+id+"/point-and-deliberate","withdrawn-price",client.command(id,a),OWNER,PAYER,409,"TASK_QUOTE_UNAVAILABLE");
+            client.assertAbsent(id,"withdrawn-price");
             assertNotEquals(b.get("quoteId"),fresh.get("quoteId"));
             for(String table:List.of("economy_task_charge","agent_task_execution_grant"))
                 assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table+" WHERE task_id=?",Integer.class,id));
@@ -2751,18 +2807,19 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             var initial=client.call(point,action,body,OWNER,PAYER,200,"E0");
             assertEquals(SKILLED,initial.path("targetAgentId").asText());assertEquals(id,initial.path("taskId").asText());
             verifyAdmittedDiscussion(client,id,b,point,action,body,initial);
-            receiveDiscussion(id,start,false);
+            receiveDiscussion(id,SKILLED,managed,start,false);
             assertEquals(otherStart,secondProvider.frameCount());
-            assertEquals(1992,balance("test-wallet"));
+            assertEquals(1988,balance("test-wallet"));
             var version=request(path,"",null,OWNER,PAYER,200).get("taskVersion");
             var command=Map.<String,Object>of("expectedTaskVersion",version);
             String cancel="/agent/tasks/"+id+"/cancel";
             var receipt=client.call(cancel,null,command,OWNER,PAYER,200,"E0");
             assertEquals("cancelled",receipt.path("status").asText());
             assertEquals(receipt,client.call(cancel,null,command,OWNER,PAYER,200,"E0"));
-            assertEquals(1996,balance("test-wallet"));
+            assertEquals(1992,balance("test-wallet"));
             assertEquals("RELEASED",db.queryForObject("SELECT state FROM economy_task_charge WHERE task_id=?",String.class,id));
             assertTrue(peer.call(Map.of("op","replay")).stream().noneMatch(row->"result".equals(row.get("kind"))));
+            acceptOtherDelivery(client,submitted,id);
             System.out.println("DUAL_SUPPLY installs=2 matched=2 scopedWen=4,4 disabledRejected=1 originalSigned=1 replied=1 otherFrames=0 releasedWen=4");
         }
     }
@@ -2981,7 +3038,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         return verifyAutomaticDiscussion(client,"format",id,price,5,4);
     }
 
-    private Map<String,Object> receiveDiscussion(String task,int start,boolean formatText) throws Exception {
+    private Map<String,Object> receiveDiscussion(String task,String agent,ManagedOrderSkill.Provider channel,int start,boolean formatText) throws Exception {
         ResidentQueue.await("single dispatch",()->1==db.queryForObject(
                 "SELECT COUNT(*) FROM chat_dispatch_outbox WHERE status='AWAITING_ACK'",Integer.class));
         var event=db.queryForMap("""
@@ -2990,30 +3047,28 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 JOIN agent_task_bounty_bootstrap_outbox b ON b.admitted_request_id=t.request_id
                 WHERE o.tenant_id=? AND o.owner_jiacn=? AND o.client_id=? AND b.task_id=? AND t.target_agent_id=?
                 AND o.status='AWAITING_ACK' AND o.attempt_count=1
-                """,TENANT,OWNER,CLIENT,task,SKILLED);
+                """,TENANT,OWNER,CLIENT,task,agent);
         String dispatch=(String)event.get("dispatch_id"),request=(String)event.get("admitted_request_id");
-        managed.exchangeDiscussion(start,Map.of((String)event.get("event_id"),dispatch));
-        var replies=managed.replyToDiscussions(List.of(dispatch),formatText);
+        String other=agent.equals(SKILLED)?SECOND_AGENT:SKILLED;
+        assertEquals(ChatDeliberationException.Reason.NOT_FOUND_OR_FORBIDDEN,assertThrows(ChatDeliberationException.class,
+                ()->discussionAuthority.incoming(TENANT,CLIENT,provider(other),other,dispatch)).reason());
+        channel.exchangeDiscussion(start,Map.of((String)event.get("event_id"),dispatch));
+        var replies=channel.replyToDiscussions(List.of(dispatch),formatText);
         var turn=discussionTurns.getRequest(TENANT,OWNER,CLIENT,request).turns().getFirst();
         assertEquals(dispatch,turn.dispatchId());assertEquals(replies.get(dispatch),turn.finalMessageId());
         return event;
     }
 
-    // Fulfil the very same home order created before the external provider installed the skill.
-    private String deliverFormattedText(PointClient client,Map<String,Object> cold) throws Exception {
-        String text=QUICK_NOTICE;
-        int start=managed.frameCount();
-        String task=confirmQuickRequest(client,cold);
-        assertEquals(1977,balance("test-wallet"));
-        var event=receiveDiscussion(task,start,true);
+    private tools.jackson.databind.JsonNode readSubmittedText(PointClient client,String task,String text,String agent,
+            ManagedOrderSkill.Provider channel,int start) throws Exception {
+        var event=receiveDiscussion(task,agent,channel,start,true);
         String request=(String)event.get("admitted_request_id");
         var turn=discussionTurns.getRequest(TENANT,OWNER,CLIENT,request).turns().getFirst();
         String result="# 通知\n\n"+text+"\n";
         assertEquals(result,db.queryForObject("""
                 SELECT m.content FROM chat_message m JOIN chat_typed_outcome o ON o.assistant_message_id=m.id
                 WHERE o.task_id=? AND o.turn_id=? AND o.delivery_target_agent_id=? AND o.kind='ANSWER' AND m.id=?
-                """,String.class,task,turn.turnId(),SKILLED,turn.finalMessageId()));
-        System.out.println("POINT_TEXT confirmed=1 duplicates=1 typed=1 heldWen=23");
+                """,String.class,task,turn.turnId(),agent,turn.finalMessageId()));
         ResidentQueue.await("formal delivery",()->{
             var row=db.queryForMap("SELECT status,last_error FROM chat_dispatch_outbox WHERE event_type='DELIVERY_REQUESTED' AND turn_id=?",turn.turnId());
             assertNull(row.get("last_error"),"formal delivery relay");
@@ -3021,7 +3076,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         });
         for(String table:List.of("chat_selected_output_finalization","agent_selected_output_finalization","agent_task_formal_delivery"))
             assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM "+table+" WHERE task_id=?",Integer.class,task),table);
-        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM chat_task_delivery_review_operation",Integer.class));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM chat_task_delivery_review_operation WHERE task_id=?",Integer.class,task));
         String path="/agent/tasks/"+task+"/delivery-review-";
         var view=client.call(path+"context",null,null,OWNER,PAYER,200,"E0");
         assertEquals("REVIEWING",view.path("taskState").asText());
@@ -3041,10 +3096,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals(output.path("contentHash").asText(),content.sha256());
             assertArrayEquals(result.getBytes(StandardCharsets.UTF_8),content.content().readAllBytes());
         }
-        System.out.println("POINT_SUBMITTED batches=1 manifest=1 result=1 exactBytes=1 decisions=0");
-        var accept=new ChatDeliveryReviewContract.Accept(batch.path("deliveryId").asText(),view.path("taskVersion").asLong(),
-                batch.path("deliveryVersion").asLong(),view.path("assignmentRevision").asLong(),batch.path("batchSha256").asText());
-        var command=ChatDeliveryReviewContract.body(accept);
+        var command=ChatDeliveryReviewContract.body(acceptance(view));
         for(String actor:List.of("owner-a","owner-b")) {
             client.call(path+"context",null,null,actor,"user-"+actor,404,"DELIVERY_REVIEW_NOT_FOUND");
             client.call(path+"operations","other-review",command,actor,"user-"+actor,404,"DELIVERY_REVIEW_NOT_FOUND");
@@ -3052,6 +3104,28 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     cn.jia.agent.exception.AgentTaskCollaborationException.class,
                     ()->artifactContents.openContentForTaskOwner(TENANT,CLIENT,actor,task,artifact,version)).getReason());
         }
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM chat_task_delivery_review_operation WHERE task_id=?",Integer.class,task));
+        return view;
+    }
+
+    private ChatDeliveryReviewContract.Accept acceptance(tools.jackson.databind.JsonNode view) {
+        var batch=view.path("currentDelivery");
+        return new ChatDeliveryReviewContract.Accept(batch.path("deliveryId").asText(),view.path("taskVersion").asLong(),
+                batch.path("deliveryVersion").asLong(),view.path("assignmentRevision").asLong(),batch.path("batchSha256").asText());
+    }
+
+    // Fulfil the very same home order created before the external provider installed the skill.
+    private String deliverFormattedText(PointClient client,Map<String,Object> cold) throws Exception {
+        String text=QUICK_NOTICE;
+        int start=managed.frameCount();
+        String task=confirmQuickRequest(client,cold);
+        assertEquals(1977,balance("test-wallet"));
+        var view=readSubmittedText(client,task,text,SKILLED,managed,start);
+        var batch=view.path("currentDelivery");String path="/agent/tasks/"+task+"/delivery-review-";
+        System.out.println("POINT_TEXT confirmed=1 duplicates=1 typed=1 heldWen=23");
+        System.out.println("POINT_SUBMITTED batches=1 manifest=1 result=1 exactBytes=1 decisions=0");
+        var accept=acceptance(view);
+        var command=ChatDeliveryReviewContract.body(accept);
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM chat_task_delivery_review_operation",Integer.class));
         var changed=new HashMap<>(command);changed.put("batchSha256","0".repeat(64));
         client.call(path+"operations","wrong-digest",changed,OWNER,PAYER,409,"DELIVERY_REVIEW_CONFLICT");
