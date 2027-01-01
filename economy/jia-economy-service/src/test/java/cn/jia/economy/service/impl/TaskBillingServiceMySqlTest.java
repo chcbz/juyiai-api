@@ -61,7 +61,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class TaskBillingServiceMySqlTest {
     private static final EconomyScope SCOPE = new EconomyScope("Tenant-A", "Client-A");
     private static final Task TASK = new Task(SCOPE, "owner-1", "task-1");
-    private static final Binding BINDING = new Binding(1, "requirement-sha", "input-sha", "agent-1", "recommendation-1");
+    private static final String EXECUTOR = Binding.executorDigest("provider", 7, 1L);
+    private static final Binding BINDING = new Binding(1, "requirement-sha", "input-sha", "agent-1", "recommendation-1", EXECUTOR);
     private final EconomyMySqlTestFixture fixture = new EconomyMySqlTestFixture();
     private TaskBillingService billing;
     private TaskBenchmarkAdmission scopedAdmissions;
@@ -140,7 +141,7 @@ class TaskBillingServiceMySqlTest {
         assertEquals(1L, snapshot.get("workload").get("deliverables").asLong());
         assertEquals(1, count("economy_task_quote"));
         assertReason(CHARGE_CONFLICT, () -> inTask(TASK, () -> billing.quote(TASK, BINDING, "other-payer", workload(), route("0"))));
-        Binding next = new Binding(1, "requirement-sha", "input-sha", "agent-1", "recommendation-2");
+        Binding next = new Binding(1, "requirement-sha", "input-sha", "agent-1", "recommendation-2", EXECUTOR);
         assertEquals(10, quote(TASK, next, "0.1").amountWen());
     }
 
@@ -159,7 +160,7 @@ class TaskBillingServiceMySqlTest {
     void unavailableCandidateDoesNotMarkSharedQuoteTransactionRollbackOnly() {
         Quote available = inTask(TASK, () -> {
             var first = billing.quote(TASK, BINDING, "payer-1", workload(), route("0.1"));
-            var second = new Binding(1, "requirement-sha", "input-sha", "unpriced-agent", "recommendation-1");
+            var second = new Binding(1, "requirement-sha", "input-sha", "unpriced-agent", "recommendation-1", EXECUTOR);
             assertThrows(TaskPricingService.Unavailable.class,
                     () -> billing.quote(TASK, second, "payer-1", workload(), route("missing")));
             return first;
@@ -175,7 +176,7 @@ class TaskBillingServiceMySqlTest {
         jdbc.update("UPDATE economy_model_price SET price_data_json='broken' WHERE model=?", route("0.3"));
         assertThrows(RuntimeException.class, () -> inTask(TASK, () -> {
             billing.quote(TASK, BINDING, "payer-1", workload(), route("0.1"));
-            var second = new Binding(1, "requirement-sha", "input-sha", "other-agent", "recommendation-1");
+            var second = new Binding(1, "requirement-sha", "input-sha", "other-agent", "recommendation-1", EXECUTOR);
             return billing.quote(TASK, second, "payer-1", workload(), route("0.3"));
         }));
         assertEquals(0, count("economy_task_quote"));
@@ -233,11 +234,14 @@ class TaskBillingServiceMySqlTest {
     @Test
     void rejectsChangedRequirementMaterialsCandidateRecommendationAndOtherOwner() {
         Quote quote = quote(TASK, BINDING, "0.5");
-        for (Binding changed : List.of(new Binding(2, "requirement-sha", "input-sha", "agent-1", "recommendation-1"),
-                new Binding(1, "other", "input-sha", "agent-1", "recommendation-1"),
-                new Binding(1, "requirement-sha", "other", "agent-1", "recommendation-1"),
-                new Binding(1, "requirement-sha", "input-sha", "other", "recommendation-1"),
-                new Binding(1, "requirement-sha", "input-sha", "agent-1", "other"))) {
+        for (Binding changed : List.of(new Binding(2, "requirement-sha", "input-sha", "agent-1", "recommendation-1", EXECUTOR),
+                new Binding(1, "other", "input-sha", "agent-1", "recommendation-1", EXECUTOR),
+                new Binding(1, "requirement-sha", "other", "agent-1", "recommendation-1", EXECUTOR),
+                new Binding(1, "requirement-sha", "input-sha", "other", "recommendation-1", EXECUTOR),
+                new Binding(1, "requirement-sha", "input-sha", "agent-1", "other", EXECUTOR),
+                new Binding(1, "requirement-sha", "input-sha", "agent-1", "recommendation-1", Binding.executorDigest("other", 7, 1L)),
+                new Binding(1, "requirement-sha", "input-sha", "agent-1", "recommendation-1", Binding.executorDigest("provider", 8, 1L)),
+                new Binding(1, "requirement-sha", "input-sha", "agent-1", "recommendation-1", Binding.executorDigest("provider", 7, 3L)))) {
             assertReason(QUOTE_BINDING_CHANGED, () -> inTask(TASK, () -> billing.reserve(TASK, quote.quoteId(), changed, "payer-1")));
         }
         Task other = new Task(SCOPE, "other-owner", TASK.taskId());
@@ -703,7 +707,7 @@ class TaskBillingServiceMySqlTest {
         var facts=new TaskBillingService.LocalQuoteFacts("v1","edit","small");
         var writes=new java.util.ArrayList<TaskBillingService.OfferWrite>();
         for(int i=0;i<108;i++) {
-            var binding=new Binding(1,"1".repeat(64),"2".repeat(64),"agent-"+i,"batch");
+            var binding=new Binding(1,"1".repeat(64),"2".repeat(64),"agent-"+i,"batch", EXECUTOR);
             writes.add(i%2==0 ? new TaskBillingService.MeanWrite(binding,new GroupBudgetQuotes.Mean(pin,30),facts,group,null) :
                 new TaskBillingService.FixedWrite(binding,new GroupBudgetQuotes.Fixed(TaskQuoteBatches.Reason.NO_BASELINE)));
         }
@@ -722,7 +726,7 @@ class TaskBillingServiceMySqlTest {
     }
 
     private static ScopedTaskQuoteSnapshot scopedSnapshot(String agent,boolean mean,boolean zero) {
-        String h="a".repeat(64);var binding=new Binding(1,"1".repeat(64),"2".repeat(64),agent,"scope-batch");
+        String h="a".repeat(64);var binding=new Binding(1,"1".repeat(64),"2".repeat(64),agent,"scope-batch", EXECUTOR);
         var scope=new ScopedTaskQuoteSnapshot.ScopePin(1,binding.requirementSha256(),"3".repeat(64),binding.inputSnapshotDigest());
         var evidence=mean?new ScopedTaskQuoteSnapshot.MeanEvidence(h,List.of("small"),h,List.of(h),h,h,1,1,1,h,2,zero?BigDecimal.ZERO:new BigDecimal("0.59")):null;
         var basis=new ScopedTaskQuoteSnapshot.Basis(mean?"GROUP_MEAN":"FIXED_FALLBACK",evidence,mean?null:TaskQuoteBatches.Reason.COST_INPUT_MISSING);
@@ -730,6 +734,37 @@ class TaskBillingServiceMySqlTest {
         return new ScopedTaskQuoteSnapshot(ScopedTaskQuoteSnapshot.SCHEMA,binding,scope,basis,profile,null,null,basis.amountWen());
     }
     private void usageSchema(){new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource("db/economy-usage-capture.sql")).execute(jdbc.getDataSource());}
+
+    @Test void legacyBindingOnlySupportsHistoricalReceiptsNotNewReservations() {
+        usageSchema();
+        var snapshot=scopedSnapshot("agent",false,false);
+        var binding=snapshot.binding();
+        var json=new ObjectMapper();
+        var oldHash=cn.jia.core.util.CanonicalValueEncoding.sha256(json.writeValueAsBytes(List.of(1,
+                binding.requirementSha256(),binding.inputSnapshotDigest(),"agent","scope-batch")));
+        for (boolean committed : List.of(false,true)) {
+            Task task=committed ? new Task(SCOPE,"owner-1","task-2") : TASK;
+            var id=inTask(task,()->billing.storeOffersBatch(task,"payer-1",List.of(new TaskBillingService.ScopedWrite(snapshot)))).getFirst().quoteId();
+            var held=committed ? inTask(task,()->billing.reserve(task,id,binding,"payer-1")) : null;
+            // Reproduce the previous on-disk representation. The transaction and receipt are not synthesized.
+            assertEquals(1,jdbc.update("UPDATE economy_task_quote SET binding_sha256=?,snapshot_json=JSON_REMOVE(snapshot_json,'$.binding.executorSha256') WHERE quote_id=?",oldHash,id));
+            if (committed) {
+                assertEquals(held,inTask(task,()->billing.reservation(task,id,"payer-1","scope-batch")));
+                assertEquals(99,wallet());
+                assertEquals(State.RELEASED,inTask(task,()->billing.release(task,true)).state());
+            } else {
+                var raw=jdbc.queryForObject("SELECT snapshot_json FROM economy_task_quote WHERE quote_id=?",String.class,id);
+                var historical=json.readValue(raw,ScopedTaskQuoteSnapshot.class).binding();
+                assertNull(historical.executorSha256());
+                for (var target : List.of(binding,historical))
+                    assertReason(QUOTE_BINDING_CHANGED,()->inTask(task,()->billing.reserve(task,id,target,"payer-1")));
+                assertReason(QUOTE_BINDING_CHANGED,()->inTask(task,()->billing.storeFixedFallback(task,historical,"payer-1",TaskQuoteBatches.Reason.NO_BASELINE)));
+                assertEquals(0,count("economy_task_charge"));
+                assertEquals(0,count("economy_transaction"));
+            }
+            assertEquals(100,wallet());
+        }
+    }
 
     @Test void scopedFixedQuotesPersistFullBatchReserveOneSampleAndSettleOriginalPrice() {
         usageSchema();var json=new ObjectMapper();var writes=new java.util.ArrayList<TaskBillingService.OfferWrite>();
@@ -805,7 +840,7 @@ class TaskBillingServiceMySqlTest {
         assertEquals(0,count("economy_task_quote"));assertEquals(100,wallet());
         String id=inTask(TASK,()->billing.storeOffersBatch(TASK,"payer-1",List.of(new TaskBillingService.ScopedWrite(snapshot)))).getFirst().quoteId();
         assertThrows(TaskBillingException.class,()->inTask(TASK,()->billing.reserve(TASK,id,snapshot.binding(),"wrong-payer")));
-        var wrong=new Binding(2,snapshot.binding().requirementSha256(),snapshot.binding().inputSnapshotDigest(),"agent","scope-batch");
+        var wrong=new Binding(2,snapshot.binding().requirementSha256(),snapshot.binding().inputSnapshotDigest(),"agent","scope-batch", EXECUTOR);
         assertThrows(TaskBillingException.class,()->inTask(TASK,()->billing.reserve(TASK,id,wrong,"payer-1")));
         String original=jdbc.queryForObject("SELECT snapshot_json FROM economy_task_quote WHERE quote_id=?",String.class,id);
         jdbc.update("UPDATE economy_task_quote SET snapshot_json=JSON_REMOVE(snapshot_json,'$.schema') WHERE quote_id=?",id);

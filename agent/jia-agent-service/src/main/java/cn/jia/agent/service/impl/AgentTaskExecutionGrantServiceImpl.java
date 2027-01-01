@@ -339,13 +339,16 @@ public final class AgentTaskExecutionGrantServiceImpl implements AgentTaskExecut
                                     if(path==AdmissionPath.SPONSORED){
                                         benchmarks.sponsor(taskBilling,target.get(),requirement,catalogue,actionId,requestHash);
                                     }else{
-                                        var enrollment=benchmarks.prepare(taskBilling,target.get(),requirement,catalogue);
+                                        var executor=target.get();
+                                        var enrollment=benchmarks.prepare(taskBilling,executor,requirement,catalogue);
                                         var binding=new cn.jia.economy.task.TaskBillingService.Binding(requirement.revision(),
-                                                requirement.sha256(),catalogue.digest(),canonicalAgent,valid.recommendationId());
+                                                requirement.sha256(),catalogue.digest(),canonicalAgent,valid.recommendationId(),
+                                                cn.jia.economy.task.TaskBillingService.Binding.executorDigest(executor.ownerJiacn(),
+                                                        executor.bindingId(),executor.externalPolicyRevision()));
                                         if(enrollment==null) {
                                             // Benchmark admission already checks its exact measured plan. Ordinary
                                             // signed prices still require current coverage, without repricing.
-                                            if(requirement.confirmedScope()!=null && !pricingProfiles.coversAtAssignment(target.get(),requirement.confirmedScope()))
+                                            if(requirement.confirmedScope()!=null && !pricingProfiles.coversAtAssignment(executor,requirement.confirmedScope()))
                                                 throw new AgentTaskExecutionGrantException(Reason.TASK_QUOTE_UNAVAILABLE,
                                                         "The assigned agent no longer covers the confirmed scope");
                                             billing.reserve(taskBilling,valid.quoteId(),binding,payerUserId);

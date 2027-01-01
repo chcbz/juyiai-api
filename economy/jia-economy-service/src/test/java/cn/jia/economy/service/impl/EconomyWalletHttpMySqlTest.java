@@ -212,7 +212,7 @@ class EconomyWalletHttpMySqlTest {
     @Test void walletHttpReflectsActualReservationsSettlementReleaseAndIndependentLateUsage() throws Exception {
         String token = token("payer", SCOPE.tenantId(), SCOPE.clientId()); event(token);
         var billing = app.getBean(TaskBillingService.class);
-        var binding = new TaskBillingService.Binding(1, "requirement", "inputs", "agent", "recommendation");
+        var binding = new TaskBillingService.Binding(1, "requirement", "inputs", "agent", "recommendation", TaskBillingService.Binding.executorDigest("owner",1,null));
         var task = new TaskBillingService.Task(SCOPE, "owner", "accepted");
         var quote = inTask(task, () -> billing.quote(task, binding, "payer", new TaskWorkload("test", 1_000_000, 0, 1, Map.of()),
                 "model"));

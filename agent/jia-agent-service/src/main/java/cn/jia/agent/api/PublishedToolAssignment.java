@@ -41,7 +41,9 @@ public class PublishedToolAssignment {
             var output=new NativeTaskPreparation.Output(NativeTaskPreparation.Mode.ARTIFACTS,List.of(terms.mime()));
             // freeze revalidates the exact installed instruction against the candidate's current citable options.
             var intent=preparation.freeze(new NativeTaskPreparation.Intent(NativeTaskPreparation.INSTRUCTION,binding,output,terms.instruction(),terms.program(),terms.inputOrder()));
-            var quoteBinding=new TaskBillingService.Binding(binding.requirementRevision(),binding.requirementSha(),binding.inputSha(),terms.agentId(),requestKey);
+            var target=targets.getFirst();
+            var quoteBinding=new TaskBillingService.Binding(binding.requirementRevision(),binding.requirementSha(),binding.inputSha(),terms.agentId(),requestKey,
+                    TaskBillingService.Binding.executorDigest(target.provider(),target.binding(),target.externalPolicyRevision()));
             var write=new TaskBillingService.PublishedOfferWrite(quoteBinding,terms.publicationSha(),terms.priceWen(),intent.sha256());
             var quote=billing.storeOffersBatch(new TaskBillingService.Task(actor.scope(),actor.ownerJiacn(),task),actor.actorId(),List.of(write)).getFirst();
             grants.assignForDeliberation(scope,task,requestKey,terms.agentId(),binding.taskVersion(),binding.requirementRevision(),

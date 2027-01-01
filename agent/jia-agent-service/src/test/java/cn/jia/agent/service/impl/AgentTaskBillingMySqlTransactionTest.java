@@ -106,6 +106,7 @@ import static org.mockito.Mockito.*;
  */
 class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManagementMySqlFixture {
     private static final String TENANT = "0", CLIENT = "billing-client", OWNER = "billing-owner";
+    private static final String EXECUTOR = TaskBillingService.Binding.executorDigest(OWNER, 1L, null);
     private static final String PAYER = "billing-user", TASK = "billing-task", AGENT = "agent-1";
     private static final AgentTaskExecutionGrantService.Scope SCOPE =
             new AgentTaskExecutionGrantService.Scope(TENANT, CLIENT, OWNER);
@@ -363,7 +364,7 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
                 VALUES('wallet','USER',?,'AVAILABLE','WEN',100,0,'ACTIVE',0,?,?,1,1)
                 """, PAYER, TENANT, CLIENT);
         quoteId = locked(() -> billing.quote(BILLING_TASK, new TaskBillingService.Binding(1, "a".repeat(64),
-                assignment.snapshotTaskInputsWithinLockedTask(SCOPE, TASK).digest(), AGENT, "recommendation-1"),
+                assignment.snapshotTaskInputsWithinLockedTask(SCOPE, TASK).digest(), AGENT, "recommendation-1", EXECUTOR),
                 PAYER, new TaskWorkload("GENERAL", 1_000_000, 0, 1, Map.of()),
                 "fixture-model")).quoteId();
     }
@@ -538,7 +539,7 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
     private record PreparedFixture(TaskBillingService.Binding binding,TaskEstimateFeatures features,TaskBillingService.Quote offer,TaskBillingService.MeasuredPreparation preparation) {}
     private PreparedFixture measuredOffer(){
         String inputs=locked(()->assignment.snapshotTaskInputsWithinLockedTask(SCOPE,TASK).digest());
-        var binding=new TaskBillingService.Binding(1,"a".repeat(64),inputs,AGENT,"measured-batch");
+        var binding=new TaskBillingService.Binding(1,"a".repeat(64),inputs,AGENT,"measured-batch", EXECUTOR);
         var vec=new java.util.ArrayList<>(java.util.Collections.nCopies(1024,0f));vec.set(0,1f);
         var features=new TaskEstimateFeatures(TaskEstimateFeatures.VERSION,cn.jia.agent.service.recommendation.QuoteHttpTestWiring.template(),binding.requirementSha256(),inputs,"b".repeat(64),
                 new TaskEstimateFeatures.Identity("cfg","fixture",1024),vec,List.of(),null);
@@ -699,9 +700,9 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
 
     @Test void disablingSharedWritesKeepsOutstandingReferenceConfirmable(){
         var f=measuredOffer();var p=f.preparation();var writes=new java.util.ArrayList<TaskBillingService.MeasuredWrite>();
-        for(String a:List.of("selected","alternate"))writes.add(new TaskBillingService.MeasuredWrite(new TaskBillingService.Binding(1,f.binding().requirementSha256(),f.binding().inputSnapshotDigest(),a,"before-switch"),p));
+        for(String a:List.of("selected","alternate"))writes.add(new TaskBillingService.MeasuredWrite(new TaskBillingService.Binding(1,f.binding().requirementSha256(),f.binding().inputSnapshotDigest(),a,"before-switch", EXECUTOR),p));
         var old=locked(()->billing.storeMeasuredBatch(BILLING_TASK,PAYER,writes));assertEquals(1,count("economy_task_quote_preparation"));
-        var after=writes.stream().map(w->new TaskBillingService.MeasuredWrite(new TaskBillingService.Binding(1,w.binding().requirementSha256(),w.binding().inputSnapshotDigest(),w.binding().agentId(),"after-switch"),p)).toList();
+        var after=writes.stream().map(w->new TaskBillingService.MeasuredWrite(new TaskBillingService.Binding(1,w.binding().requirementSha256(),w.binding().inputSnapshotDigest(),w.binding().agentId(),"after-switch", EXECUTOR),p)).toList();
         var next=locked(()->inlineBilling.storeMeasuredBatch(BILLING_TASK,PAYER,after));assertEquals(1,count("economy_task_quote_preparation"));
         assertEquals("OBJECT",jdbc.queryForObject("SELECT JSON_TYPE(snapshot_json->'$.preparation') FROM economy_task_quote WHERE quote_id=?",String.class,next.getFirst().quoteId()));
         assertEquals("STRING",jdbc.queryForObject("SELECT JSON_TYPE(snapshot_json->'$.preparation') FROM economy_task_quote WHERE quote_id=?",String.class,old.getFirst().quoteId()));
@@ -792,7 +793,7 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         var price=new MeasuredNeighborEstimate.Estimate(p.estimate().contributions(),new BigDecimal("0.50"),BigDecimal.ONE,50L);
         var second=new TaskBillingService.MeasuredPreparation(p.features(),group,p.estimatorVersion(),p.calibrationVersion(),p.qualityStatus(),price);
         var writes=new java.util.ArrayList<TaskBillingService.MeasuredWrite>();
-        for(int i=0;i<40;i++)writes.add(new TaskBillingService.MeasuredWrite(new TaskBillingService.Binding(1,f.binding().requirementSha256(),f.binding().inputSnapshotDigest(),"multi-"+i,"mixed"),i%2==0?p:second,i==0?null:String.format("%064x",i)));
+        for(int i=0;i<40;i++)writes.add(new TaskBillingService.MeasuredWrite(new TaskBillingService.Binding(1,f.binding().requirementSha256(),f.binding().inputSnapshotDigest(),"multi-"+i,"mixed", EXECUTOR),i%2==0?p:second,i==0?null:String.format("%064x",i)));
         var observed=new java.util.ArrayList<String>();
         quoteWrites.observationConfig().observationHandler(new io.micrometer.observation.ObservationHandler<io.micrometer.observation.Observation.Context>(){
             public boolean supportsContext(io.micrometer.observation.Observation.Context c){return true;}
@@ -830,7 +831,7 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         assertTrue(row.path("quoteId").asText().startsWith("tq_f1_"));assertEquals("FIXED_FALLBACK",row.at("/estimateSummary/method").asText());
     }
     @Test void fixedFallbackReservesAndCapturesOneWithoutSeedingMeasuredEvidence(){
-        var binding=new TaskBillingService.Binding(1,"a".repeat(64),"b".repeat(64),AGENT,"fixed-batch");
+        var binding=new TaskBillingService.Binding(1,"a".repeat(64),"b".repeat(64),AGENT,"fixed-batch", EXECUTOR);
         var q=locked(()->billing.storeFixedFallback(BILLING_TASK,binding,PAYER,TaskQuoteBatches.Reason.BILLING_ROUTE_MISSING));
         var held=locked(()->billing.reserve(BILLING_TASK,q.quoteId(),binding,PAYER));assertEquals(1,held.amountWen());
         assertEquals(held,locked(()->billing.reserve(BILLING_TASK,q.quoteId(),binding,PAYER)));
@@ -880,7 +881,7 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
     /** Synthetic submission/capture rows only. Real signing, wallet, owner decisions, membership and projection. */
     @Test void confirmedMeanReworkNeedsBothImageMeasurementsAndCreatesOnlyOnePrivateReadySample(){
         new ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource("db/economy-group-budget-v1.sql")).execute(jdbc.getDataSource());
-        var binding=new TaskBillingService.Binding(1,"a".repeat(64),locked(()->assignment.snapshotTaskInputsWithinLockedTask(SCOPE,TASK).digest()),AGENT,"mean-rework");
+        var binding=new TaskBillingService.Binding(1,"a".repeat(64),locked(()->assignment.snapshotTaskInputsWithinLockedTask(SCOPE,TASK).digest()),AGENT,"mean-rework", EXECUTOR);
         var group=new TaskBillingService.MeasuredGroup("NATIVE_DISPATCH_GROUP_V1","c".repeat(64),"f".repeat(64),"r1","d".repeat(64),"NATIVE_PINNED_IMAGE_V1");
         var pin=new cn.jia.economy.task.GroupBudgetQuotes.Pin(new cn.jia.economy.task.GroupBudgetQuotes.Key("b".repeat(64)),1,1,1,"e".repeat(64),"a".repeat(64),2,new BigDecimal("0.59"));
         var write=new TaskBillingService.MeanWrite(binding,new cn.jia.economy.task.GroupBudgetQuotes.Mean(pin,30),new TaskBillingService.LocalQuoteFacts("v1","edit","one"),group,null);
@@ -2406,7 +2407,7 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
             var program=direct?Map.of("mode","capability","operation","images.generate","text","a bird"):Map.of("mode","program","language","python","entry","main.py","source","print('你好')","text","input");
             var frozen=service.freeze(new NativeTaskPreparation.Intent(NativeTaskPreparation.INSTRUCTION,bindingKey,output,pin,program));
             assertEquals(frozen,service.find(bindingKey));
-            var key=new TaskBillingService.Binding(req.requirementRevision(),req.sha256(),input,agent,"fixed-tool-"+"a".repeat(64));
+            var key=new TaskBillingService.Binding(req.requirementRevision(),req.sha256(),input,agent,"fixed-tool-"+"a".repeat(64), TaskBillingService.Binding.executorDigest(target.provider(),target.binding(),target.externalPolicyRevision()));
             var offer=locked(()->billing.storeOffersBatch(BILLING_TASK,PAYER,List.of(new TaskBillingService.PublishedOfferWrite(key,"b".repeat(64),1,frozen.sha256())))).getFirst();
             var hold=locked(()->billing.reserve(BILLING_TASK,offer.quoteId(),key,PAYER));
             assertEquals(hold,locked(()->billing.reserve(BILLING_TASK,offer.quoteId(),key,PAYER)));
@@ -2538,7 +2539,7 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         var selectedProof=ready.get(agent);var vec=new java.util.ArrayList<>(java.util.Collections.nCopies(1024,0f));vec.set(0,1f);
         var features=new TaskEstimateFeatures(TaskEstimateFeatures.VERSION,cn.jia.agent.service.recommendation.QuoteHttpTestWiring.template(),req.sha256(),input,"b".repeat(64),new TaskEstimateFeatures.Identity("cfg","fixture",1024),vec,List.of(),null);
         var preparation=new TaskBillingService.MeasuredPreparation(features,selectedProof.terms().execution(),"v1","fixture","fixture",fixtureNeighborEstimate());
-        var quoteBinding=new TaskBillingService.Binding(req.requirementRevision(),req.sha256(),input,agent,"prepared-hold");
+        var quoteBinding=new TaskBillingService.Binding(req.requirementRevision(),req.sha256(),input,agent,"prepared-hold", TaskBillingService.Binding.executorDigest(target.provider(),target.binding(),target.externalPolicyRevision()));
         var offer=locked(()->billing.storeMeasuredBatch(inputs.task(),PAYER,List.of(new TaskBillingService.MeasuredWrite(quoteBinding,preparation,selectedProof.initialIntentSha256())))).getFirst();
         assertNull(locked(()->billing.heldInitialIntent(inputs.task(),agent)));
         var reservation=locked(()->billing.reserve(inputs.task(),offer.quoteId(),quoteBinding,PAYER));
@@ -3545,7 +3546,7 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
                 List.of(new GroupMeanPricing.ScopeSlot(0,"text.summary","1",spec.specSha(),List.of())),List.of("small"),config.compatibleConfiguration(),group.key());
         String body=new ObjectMapper().writeValueAsString(manifest),sha=cn.jia.core.util.CanonicalValueEncoding.sha256(cn.jia.core.util.CanonicalValueEncoding.utf8(body));
         jdbc.update("INSERT INTO economy_task_benchmark_case(tenant_id,client_id,owner_jiacn,task_id,benchmark_case_id,manifest_json,manifest_sha) VALUES(?,?,?,?,?,?,?)",TENANT,CLIENT,OWNER,TASK,manifest.caseId(),body,sha);
-        var binding=new TaskBillingService.Binding(1,scope.requirementSha256(),digest,AGENT,"recommendation-1");
+        var binding=new TaskBillingService.Binding(1,scope.requirementSha256(),digest,AGENT,"recommendation-1", EXECUTOR);
         var basis=new ScopedTaskQuoteSnapshot.Basis("FIXED_FALLBACK",null,cn.jia.economy.task.TaskQuoteBatches.Reason.NO_BASELINE);
         var quote=new ScopedTaskQuoteSnapshot(ScopedTaskQuoteSnapshot.SCHEMA,binding,pin,basis,null,null,null,1);
         quoteId=locked(()->billing.storeOffersBatch(BILLING_TASK,PAYER,List.of(new TaskBillingService.ScopedWrite(quote)))).getFirst().quoteId();

@@ -1,6 +1,7 @@
 package cn.jia.agent.service.recommendation;
 
 import cn.jia.agent.hosting.HostingRentWorkAdmission;
+import cn.jia.agent.service.AgentExternalServicePolicyService.QuoteTarget;
 import cn.jia.economy.common.Money;
 import cn.jia.economy.pricing.GroupMeanPricing;
 import cn.jia.economy.task.*;
@@ -56,7 +57,9 @@ final class CandidateGroupOffers {
         if(facts.requestedDeliverables()!=null)dimensions.put(GroupMeanPricing.Dimension.REQUESTED_DELIVERABLES,facts.requestedDeliverables().longValue());
         return policy.classify(op,dimensions,config).<Basis>map(g->new ComparableGroup(g,execution,initialIntentSha)).orElseGet(()->new Missing(TaskQuoteBatches.Reason.OUT_OF_DISTRIBUTION));
     }
-    private record Offer(String agent,Basis basis,GroupBudgetQuotes.Decision price) {}
+    private record Offer(QuoteTarget target,Basis basis,GroupBudgetQuotes.Decision price) {
+        String agent(){return target.agent();}
+    }
     static final class Prepared {
         private final TaskQuoteIntentService.Fresh fresh; private final List<Offer> offers;
         private Prepared(TaskQuoteIntentService.Fresh fresh,List<Offer> offers){this.fresh=fresh;this.offers=List.copyOf(offers);}
@@ -83,15 +86,16 @@ final class CandidateGroupOffers {
         var distinct=Set.copyOf(keys.values());var prices=distinct.isEmpty()?Map.<GroupBudgetQuotes.Key,GroupBudgetQuotes.Decision>of():estimates.prepare(fresh.key().task().scope(),distinct);
         if(!prices.keySet().equals(distinct))throw new IllegalStateException("Incomplete cost decisions");
         var offers=new ArrayList<Offer>();
-        for(var agent:agents){
+        for(var target:fresh.candidates()){
+            var agent=target.agent();
             var basis=bases.get(agent);
-            if(basis instanceof Unavailable){offers.add(new Offer(agent,basis,null));continue;}
-            if(basis instanceof Missing m){offers.add(new Offer(agent,basis,new GroupBudgetQuotes.Fixed(m.reason())));continue;}
+            if(basis instanceof Unavailable){offers.add(new Offer(target,basis,null));continue;}
+            if(basis instanceof Missing m){offers.add(new Offer(target,basis,new GroupBudgetQuotes.Fixed(m.reason())));continue;}
             var key=keys.get(agent);var price=Objects.requireNonNull(prices.get(key));
             if(price instanceof GroupBudgetQuotes.Mean m && (!key.equals(m.pin().key())||!policy(basis).equals(m.pin().policySha())))throw new IllegalStateException("Published group does not match cost policy");
             if(basis instanceof ScopedGroup scoped && price instanceof GroupBudgetQuotes.Mean mean && mean.pin().n()<scoped.minSupport())
                 price=new GroupBudgetQuotes.Fixed(TaskQuoteBatches.Reason.NO_BASELINE);
-            offers.add(new Offer(agent,basis,price));
+            offers.add(new Offer(target,basis,price));
         }
         return new Prepared(fresh,offers);
     }
@@ -109,7 +113,9 @@ final class CandidateGroupOffers {
             if(o.basis() instanceof Unavailable)unavailable.put(o.agent(),TaskQuoteBatches.Reason.CAPABILITY_MISMATCH);
             else if(denied.contains(o.agent()))unavailable.put(o.agent(),TaskQuoteBatches.Reason.CANDIDATE_UNAVAILABLE);
             if(unavailable.containsKey(o.agent()))continue;
-            var bind=new TaskBillingService.Binding(facts.requirementRevision(),facts.requirementSha256(),facts.inputSnapshotSha256(),o.agent(),batch);
+            var target=o.target();
+            var bind=new TaskBillingService.Binding(facts.requirementRevision(),facts.requirementSha256(),facts.inputSnapshotSha256(),o.agent(),batch,
+                    TaskBillingService.Binding.executorDigest(target.provider(),target.binding(),target.externalPolicyRevision()));
             if(scope!=null){
                 var scopePin=new ScopedTaskQuoteSnapshot.ScopePin(scope.requirementRevision(),scope.requirementSha256(),scope.scopeSha256(),scope.inputSnapshotDigest());
                 ScopedTaskQuoteSnapshot.Basis basis;

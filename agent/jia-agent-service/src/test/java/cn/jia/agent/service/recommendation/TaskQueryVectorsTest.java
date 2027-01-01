@@ -147,7 +147,7 @@ class TaskQueryVectorsTest {
         var fresh=new TaskQuoteIntentService.Fresh(key,intent,facts,targets,List.of());when(intents.begin(OWNER,"task","key",intent)).thenReturn(fresh);
         when(intents.finish(eq(OWNER),eq(fresh),any())).thenAnswer(c->new TaskQuoteBatches.Result("task","3",12,c.<java.util.function.Function<String,List<TaskQuoteBatches.Item>>>getArgument(2).apply("batch")));
         List<TaskBillingService.OfferWrite> writes=intent.agentIds().stream().<TaskBillingService.OfferWrite>map(id->new TaskBillingService.FixedWrite(
-            new TaskBillingService.Binding(1,facts.requirementSha256(),facts.inputSnapshotSha256(),id,"batch"),new cn.jia.economy.task.GroupBudgetQuotes.Fixed(TaskQuoteBatches.Reason.OUT_OF_DISTRIBUTION))).toList();
+            new TaskBillingService.Binding(1,facts.requirementSha256(),facts.inputSnapshotSha256(),id,"batch", TaskBillingService.Binding.executorDigest("owner",7,0L)),new cn.jia.economy.task.GroupBudgetQuotes.Fixed(TaskQuoteBatches.Reason.OUT_OF_DISTRIBUTION))).toList();
         when(billing.storeOffersBatch(task,OWNER.actorId(),writes)).thenReturn(List.of(new TaskBillingService.StoredQuote("q_a",1),new TaskBillingService.StoredQuote("q_b",1)));
         var result=app.quote(OWNER,"task","key",intent);assertEquals(List.of("q_a","q_b"),result.quotes().stream().map(TaskQuoteBatches.Item::quoteId).toList());
         assertTrue(result.quotes().stream().allMatch(q->q.amount().equals(cn.jia.economy.common.Money.wen(1))));
@@ -190,7 +190,8 @@ class TaskQueryVectorsTest {
         var scope=new cn.jia.agent.requirement.ConfirmedScope(1,payload.requirementDigest("title",null,sha),payload.digest(sha),sha,
                 cn.jia.agent.requirement.ConfirmedScope.VERSION,100,payload.workItems(),payload.acceptanceText());
         var intent=new TaskQuoteBatches.Intent("3",List.of("a","b","c","d"));
-        var targets=intent.agentIds().stream().map(id->new cn.jia.agent.service.AgentExternalServicePolicyService.QuoteTarget(id,"owner",7,0)).toList();
+        var targets=intent.agentIds().stream().map(id->new cn.jia.agent.service.AgentExternalServicePolicyService.QuoteTarget(
+                id,"provider-"+id,7+intent.agentIds().indexOf(id),3)).toList();
         var task=new TaskBillingService.Task(OWNER.scope(),OWNER.ownerJiacn(),"task");
         var fresh=new TaskQuoteIntentService.Fresh(new TaskQuoteBatches.Key(task,OWNER.actorId(),"key"),intent,
             new QuoteFeaturePreparation.LocalFacts(1,scope.requirementSha256(),sha,List.of(),null,null),targets,List.of(),null,scope);
@@ -212,6 +213,9 @@ class TaskQueryVectorsTest {
         when(billing.storeOffersBatch(eq(f.fresh().key().task()),eq(OWNER.actorId()),any())).thenAnswer(call->{
             List<TaskBillingService.OfferWrite> writes=call.getArgument(2);assertEquals(3,writes.size());
             assertEquals(List.of("a","c","d"),writes.stream().map(w->w.binding().agentId()).toList());
+            assertEquals(List.of(TaskBillingService.Binding.executorDigest("provider-a",7,3L),
+                    TaskBillingService.Binding.executorDigest("provider-c",9,3L),TaskBillingService.Binding.executorDigest("provider-d",10,3L)),
+                    writes.stream().map(w->w.binding().executorSha256()).toList());
             for(int i=0;i<writes.size();i++){
                 var snapshot=((TaskBillingService.ScopedWrite)writes.get(i)).snapshot();
                 assertEquals(f.fresh().confirmedScope().scopeSha256(),snapshot.scopePin().scopeSha256());

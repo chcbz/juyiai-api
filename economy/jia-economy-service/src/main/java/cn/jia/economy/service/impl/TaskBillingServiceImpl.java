@@ -415,9 +415,20 @@ public class TaskBillingServiceImpl implements TaskBillingService {
     }
 
     private String bindingHash(Binding binding) {
-        return HexFormat.of().formatHex(digest(encode(List.of(binding.requirementRevision(),
-                binding.requirementSha256(), binding.inputSnapshotDigest(), binding.agentId(), binding.recommendationId()))
-                .getBytes(StandardCharsets.UTF_8)));
+        if (binding.executorSha256() == null) throw new TaskBillingException(QUOTE_BINDING_CHANGED);
+        return snapshotBindingHash(binding);
+    }
+
+    // Only stored snapshots may use the historical five-field digest. Never infer a past executor.
+    private String snapshotBindingHash(Binding binding) {
+        var fields = new java.util.ArrayList<Object>(6);
+        fields.add(binding.requirementRevision());
+        fields.add(binding.requirementSha256());
+        fields.add(binding.inputSnapshotDigest());
+        fields.add(binding.agentId());
+        fields.add(binding.recommendationId());
+        if (binding.executorSha256() != null) fields.add(binding.executorSha256());
+        return HexFormat.of().formatHex(digest(encode(fields).getBytes(StandardCharsets.UTF_8)));
     }
 
     private String encode(Object value) {
@@ -447,14 +458,14 @@ public class TaskBillingServiceImpl implements TaskBillingService {
                 || !root.path("publicationSha256").asText("").matches("[0-9a-f]{64}")
                 || !root.path("amountWen").isIntegralNumber() || !root.path("amountWen").canConvertToLong()
                 || root.path("amountWen").asLong()<0 || root.path("amountWen").asLong()!=row.getAmountWen()
-                || !row.getBindingSha256().equals(bindingHash(json.treeToValue(root.path("binding"),Binding.class))))
+                || !row.getBindingSha256().equals(snapshotBindingHash(json.treeToValue(root.path("binding"),Binding.class))))
                 throw new IllegalStateException("Published offer storage differs from snapshot");
         }
         if(ScopedTaskQuoteSnapshot.SCHEMA.equals(schema)){
             final ScopedTaskQuoteSnapshot scoped;
             try {scoped=json.readValue(row.getSnapshotJson(),ScopedTaskQuoteSnapshot.class);}
             catch(RuntimeException corrupt){throw new IllegalStateException("Invalid scoped quote snapshot",corrupt);}
-            if(row.getAmountWen()!=scoped.amountWen() || !row.getBindingSha256().equals(bindingHash(scoped.binding())))
+            if(row.getAmountWen()!=scoped.amountWen() || !row.getBindingSha256().equals(snapshotBindingHash(scoped.binding())))
                 throw new IllegalStateException("Scoped quote storage differs from snapshot");
         }
     }

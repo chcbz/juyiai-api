@@ -76,7 +76,7 @@ class CommissionMySqlTest extends SkillManagementMySqlFixture {
     final Template template=new Template("阅读","提交摘要","agent",Map.of("kind","REQUEST"),"MANUAL");
     final Map<String,Object> rule=Map.of("mode","CALENDAR","start","2026-01-01T00:00","times",List.of("09:00"),"unit","DAYS","misfire","SKIP","zone","Asia/Shanghai");
     final Terms terms=new Terms("1","1","Asia/Shanghai","2099-12-31");
-    final TaskBillingService.Binding binding=new TaskBillingService.Binding(1,"requirement","inputs","agent","batch");
+    final TaskBillingService.Binding binding=new TaskBillingService.Binding(1,"requirement","inputs","agent","batch", TaskBillingService.Binding.executorDigest("owner",1,null));
     JdbcTemplate db;
     ActionProposalMapper cardMapper;
     CommissionMapper rows;

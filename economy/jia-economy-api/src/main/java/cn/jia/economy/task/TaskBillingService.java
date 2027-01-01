@@ -15,7 +15,12 @@ public interface TaskBillingService {
     }
     /** A new recommendation gets a new identity. Prices changing alone never invalidate a quote. */
     record Binding(long requirementRevision, String requirementSha256, String inputSnapshotDigest,
-            String agentId, String recommendationId) {
+            String agentId, String recommendationId, String executorSha256) {
+        /** Private commitment to the authorized target. Only historical snapshots lack it. */
+        public static String executorDigest(String provider, long bindingId, Long policyRevision) {
+            return cn.jia.core.util.CanonicalValueEncoding.digest(java.util.List.of("TASK_QUOTE_EXECUTOR_V1",
+                    provider, Long.toString(bindingId), policyRevision == null ? "0" : policyRevision.toString()));
+        }
         public Binding {
             if (requirementRevision < 1) throw new IllegalArgumentException("requirement revision must be positive");
             Objects.requireNonNull(requirementSha256); Objects.requireNonNull(inputSnapshotDigest);

@@ -1962,6 +1962,33 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 WHERE tenant_id=? AND client_id=? AND agent_id=? AND active_installation_id=? AND desired_enabled=TRUE
                 """,TENANT,CLIENT,SKILLED,"si_"+SKILLED));
     }
+    @Test void ordinaryOrderReopenedExternalAgentRequiresFreshSingleQuote() throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
+        var price=confirmAndPrice();
+        var old=price.single();
+        var intent=Map.<String,Object>of("expectedTaskVersion","1","agentIds",List.of("agt_"+"a".repeat(32),SKILLED));
+        String path="@"+taskPath()+"/quotes";
+        policy(SKILLED,false,1);
+        policy(SKILLED,true,2);
+        assertEquals(price.result(),request(path,"after-baseline",intent,OWNER,PAYER,200));
+        var original=new AgentTaskExecutionGrantService.Payment(PAYER,(String)old.get("quoteId"),(String)old.get("recommendationId"));
+        var denied=assertThrows(AgentTaskExecutionGrantException.class,()->assignments.assignForDeliberation(
+                scope.owner(),scope.taskId(),"old-single-reopened",SKILLED,1,2,original));
+        assertEquals(AgentTaskExecutionGrantException.Reason.TASK_QUOTE_UNAVAILABLE,denied.reason());
+        assertUnsigned();
+        for(String table:List.of("economy_task_charge","economy_transaction","agent_task_bounty_bootstrap_outbox"))
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+        var current=assertScopedPrice(request(path,"fresh-single-reopened",intent,OWNER,PAYER,200));
+        assertNotEquals(old.get("quoteId"),current.get("quoteId"));
+        assertEquals(old.get("amount"),current.get("amount"));
+        var payment=new AgentTaskExecutionGrantService.Payment(PAYER,(String)current.get("quoteId"),(String)current.get("recommendationId"));
+        java.util.function.Supplier<String> sign=()->assignments.assignForDeliberation(scope.owner(),scope.taskId(),
+                "new-single-reopened",SKILLED,1,2,payment).getGrantId();
+        var grant=sign.get();assertNotNull(grant);
+        policy(SKILLED,false,3);
+        assertEquals(grant,sign.get());assertEquals(1993,balance("test-wallet"));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
+    }
     @Test void ordinaryOrderSignedPriceSurvivesCostWithdrawalAndCommittedGrantReplaysAfterDisable() throws Exception {
         fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
         var row=confirmAndPrice().single();
