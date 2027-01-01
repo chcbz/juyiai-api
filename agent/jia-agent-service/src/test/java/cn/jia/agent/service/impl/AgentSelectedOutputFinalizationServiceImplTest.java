@@ -33,6 +33,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class AgentSelectedOutputFinalizationServiceImplTest {
+    private static final String TENANT="t22grey";
     private record TestPublication(cn.jia.agent.entity.AgentTaskArtifactPublishDTO command)
             implements AgentTaskArtifactService.PreparedPublication { }
     @Test
@@ -51,9 +52,9 @@ class AgentSelectedOutputFinalizationServiceImplTest {
         verify(f.leases).start(anyString(),anyString(),anyString(),anyString(),eq("work-1"),any());
         verify(f.leases,never()).heartbeat(anyString(),anyString(),anyString(),anyString(),anyString(),any());
         var artifact=org.mockito.ArgumentCaptor.forClass(cn.jia.agent.entity.AgentTaskArtifactPublishDTO.class);
-        verify(f.artifacts,times(2)).prepareStreamPublication(eq("0"),eq("client-1"),eq("owner-1"),eq("task-1"),eq("agent-1"),artifact.capture(),any());
+        verify(f.artifacts,times(2)).prepareStreamPublication(eq(TENANT),eq("client-1"),eq("owner-1"),eq("task-1"),eq("agent-1"),artifact.capture(),any());
         assertTrue(artifact.getAllValues().stream().allMatch(v->"agent-1".equals(v.getProducerAgentId())));
-        verify(f.submissions).submit(eq("0"),eq("client-1"),eq("owner-1"),eq("task-1"),eq("agent-1"),any());
+        verify(f.submissions).submit(eq(TENANT),eq("client-1"),eq("owner-1"),eq("task-1"),eq("agent-1"),any());
         verifyNoInteractions(f.decisions);
     }
 
@@ -61,7 +62,7 @@ class AgentSelectedOutputFinalizationServiceImplTest {
     void ownerSelectionReplacesSubmittedBatchThroughExistingReworkWithoutModelOrAcceptance() {
         Fixture f=new Fixture();f.jdbc.taskState="reviewing";f.jdbc.workState="submitted";
         f.delivery.set(formal("old-delivery","submitted",7,0));
-        when(f.decisions.decide(eq("0"),eq("client-1"),eq("task-1"),eq("owner-1"),any())).thenAnswer(i->{
+        when(f.decisions.decide(eq(TENANT),eq("client-1"),eq("task-1"),eq("owner-1"),any())).thenAnswer(i->{
             cn.jia.agent.entity.AgentTaskFormalDeliveryDecisionDTO command=i.getArgument(4);
             assertEquals("old-delivery",command.getDeliveryId());assertEquals(7L,command.getExpectedTaskVersion());
             assertEquals(0L,command.getExpectedDeliveryVersion());assertEquals("changes_requested",command.getDecision());
@@ -237,9 +238,9 @@ class AgentSelectedOutputFinalizationServiceImplTest {
                 f.hash,"image/png","Retained second","final",f.bytes);
         var batch=formal("old-delivery","changes_requested",7,1);batch.setManifestArtifactId("old-manifest");
         batch.setItems(List.of(sourceItem("old-first",2,f.hash),sourceItem("old-second",7,f.hash)));
-        when(f.reads.listForTaskOwner("0","client-1","owner-1","task-1"))
+        when(f.reads.listForTaskOwner(TENANT,"client-1","owner-1","task-1"))
                 .thenAnswer(i->f.delivery.get()==null?List.of(batch):List.of(batch,f.delivery.get()));
-        when(f.contents.openContentForTaskOwner(eq("0"),eq("client-1"),eq("owner-1"),eq("task-1"),anyString(),anyInt()))
+        when(f.contents.openContentForTaskOwner(eq(TENANT),eq("client-1"),eq("owner-1"),eq("task-1"),anyString(),anyInt()))
                 .thenAnswer(i->new AgentTaskArtifactContentService.StreamContent(i.getArgument(4),i.getArgument(5),
                         f.hash,(long)f.bytes.length,"image/png",new java.io.ByteArrayInputStream(f.bytes)));
         return List.of(first,second);
@@ -257,8 +258,8 @@ class AgentSelectedOutputFinalizationServiceImplTest {
         assertEquals("2",manifest.path("selectedOutputs").path(0).path("sourceArtifactVersion").textValue());
         assertEquals("7",manifest.path("selectedOutputs").path(2).path("sourceArtifactVersion").textValue());
         assertFalse(manifest.path("selectedOutputs").path(0).has("requestId"));
-        verify(f.contents,times(2)).openContentForTaskOwner("0","client-1","owner-1","task-1","old-first",2);
-        verify(f.contents,times(2)).openContentForTaskOwner("0","client-1","owner-1","task-1","old-second",7);
+        verify(f.contents,times(2)).openContentForTaskOwner(TENANT,"client-1","owner-1","task-1","old-first",2);
+        verify(f.contents,times(2)).openContentForTaskOwner(TENANT,"client-1","owner-1","task-1","old-second",7);
         assertEquals("SUBMITTED",f.service.submit(f.scope,"task-1","op-1",command.immutableDigest()).stage());
         verify(f.artifacts,times(4)).publishPrepared(anyString(),anyString(),anyString(),anyString(),eq("agent-1"),any());
         verify(f.leases,times(1)).claim(anyString(),anyString(),anyString(),anyString(),eq("work-1"),any());
@@ -277,12 +278,12 @@ class AgentSelectedOutputFinalizationServiceImplTest {
                 case "hash" -> item.setContentHash("0".repeat(64));
                 case "purpose" -> item.setPurpose("other");
             }
-            when(f.reads.listForTaskOwner("0","client-1","owner-1","task-1"))
+            when(f.reads.listForTaskOwner(TENANT,"client-1","owner-1","task-1"))
                     .thenReturn("absent".equals(drift)?List.of():List.of(batch));
-            if(List.of("denied","bytes").contains(drift))when(f.contents.openContentForTaskOwner("0","client-1","owner-1","task-1","old-first",2))
+            if(List.of("denied","bytes").contains(drift))when(f.contents.openContentForTaskOwner(TENANT,"client-1","owner-1","task-1","old-first",2))
                     .thenThrow(new AgentTaskCollaborationException(AgentTaskCollaborationException.Reason.FORBIDDEN,"private-source-detail"));
             else if(List.of("mime","length").contains(drift))
-                when(f.contents.openContentForTaskOwner("0","client-1","owner-1","task-1","old-first",2))
+                when(f.contents.openContentForTaskOwner(TENANT,"client-1","owner-1","task-1","old-first",2))
                     .thenReturn(new AgentTaskArtifactContentService.StreamContent("old-first",2,f.hash,
                             (long)f.bytes.length+("length".equals(drift)?1:0),"mime".equals(drift)?"text/plain":"image/png",
                             new java.io.ByteArrayInputStream(f.bytes)));
@@ -293,7 +294,7 @@ class AgentSelectedOutputFinalizationServiceImplTest {
     }
     @Test void sourceIsReauthorizedBeforePublicationNotOnlyDuringInitialResolution() {
         Fixture f=new Fixture();var source=retained(f).getFirst();
-        when(f.contents.openContentForTaskOwner("0","client-1","owner-1","task-1","old-first",2))
+        when(f.contents.openContentForTaskOwner(TENANT,"client-1","owner-1","task-1","old-first",2))
                 .thenReturn(new AgentTaskArtifactContentService.StreamContent("old-first",2,f.hash,(long)f.bytes.length,"image/png",new java.io.ByteArrayInputStream(f.bytes)))
                 .thenThrow(new AgentTaskCollaborationException(AgentTaskCollaborationException.Reason.FORBIDDEN,"revoked"));
         assertThrows(AgentSelectedOutputFinalizationException.class,()->f.service.prepare(f.scope,selected(f,List.of(source))));
@@ -327,7 +328,7 @@ class AgentSelectedOutputFinalizationServiceImplTest {
         final AgentTaskFormalDeliveryDecisionService decisions=mock(AgentTaskFormalDeliveryDecisionService.class);
         final AgentSelectedOutputFinalizationServiceImpl service;
         final AgentSelectedOutputFinalizationService.Scope scope=
-                new AgentSelectedOutputFinalizationService.Scope("0","client-1","owner-1");
+                new AgentSelectedOutputFinalizationService.Scope(TENANT,"client-1","owner-1");
         final byte[] bytes="selected bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8);
         final String hash=sha(bytes);
         final String digest=SelectedOutputFinalizationDigest.requestV2("task-1",7,7,"100",

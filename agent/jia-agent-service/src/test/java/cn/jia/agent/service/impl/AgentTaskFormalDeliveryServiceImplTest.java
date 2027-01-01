@@ -39,7 +39,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class AgentTaskFormalDeliveryServiceImplTest {
-    private static final String TENANT = "0";
+    private static final String TENANT = "t22grey";
     private static final String OWNER = "owner-a";
     private static final String CLIENT = "client-a";
     private static final String TASK = "task-a";
