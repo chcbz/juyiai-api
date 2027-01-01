@@ -252,6 +252,19 @@ public class AgentRuntimeAuthenticationService implements cn.jia.agent.service.A
 
     public void observeRecommendationChannels(String tenant, String client, Set<String> requested,
             java.util.function.BiConsumer<Proof,RecommendationChannel> read) {
+        observeRecommendationChannels(tenant,client,requested,null,read);
+    }
+
+    /** Preview only. A current session for a newer binding cannot stand in for the observed offer. */
+    public Map<String,Proof> currentBoundProofs(String tenant,String client,Map<String,Long> bindingsByAgent) {
+        var result=new java.util.HashMap<String,Proof>();
+        observeRecommendationChannels(tenant,client,bindingsByAgent.keySet(),bindingsByAgent,
+                (proof,channel)->result.put(proof.scope().agentId(),proof));
+        return Map.copyOf(result);
+    }
+
+    private void observeRecommendationChannels(String tenant,String client,Set<String> requested,
+            Map<String,Long> expectedBindings,java.util.function.BiConsumer<Proof,RecommendationChannel> read) {
         requireAdmitted(tenant,client);
         var live=new java.util.ArrayList<Binding>();
         for(var entry:bindings.values()){
@@ -271,6 +284,7 @@ public class AgentRuntimeAuthenticationService implements cn.jia.agent.service.A
             for(var b:batch){var p=b.proof();var scope=p.scope();var row=runtimeRows.get(scope.agentId());
                 try{validateSubject(p,installRows.get(p.installationId()),row,true,()->accountsHere.computeIfAbsent(scope.ownerJiacn(),this::account));}
                 catch(IllegalArgumentException stale){continue;}
+                if(expectedBindings!=null && !Objects.equals(expectedBindings.get(scope.agentId()),row.getBindingId()))continue;
                 owners.computeIfAbsent(scope.ownerJiacn(),k->new java.util.HashMap<>()).put(scope.agentId(),row.getBindingId());eligible.add(b);
             }
             owners.replaceAll((owner,expected)->identities.observedActiveBindings(tenant,client,owner,expected));

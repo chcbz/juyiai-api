@@ -17,6 +17,12 @@ import static cn.jia.agent.service.impl.team.core.TeamRequests.*;
 public class TeamCandidates {
     public interface Route {
         boolean available(TeamScope scope,String template,TeamState.Target target);
+        /** Preview only, after the exact runtime binding and active slots have been read together. */
+        default Set<Target> declaredForDiscovery(TeamScope scope,String template,List<Target> targets) {
+            var declared=new HashSet<Target>();
+            for (var t:targets) if (available(scope,template,t)) declared.add(t);
+            return declared;
+        }
     }
     private final AgentExternalServicePolicyService policy;
     private final TaskAssigneeAuthorityService authority;
@@ -110,6 +116,13 @@ public class TeamCandidates {
             throw stale();
         }
     }
+    private String displayName(Executor e) {
+        var profile=agents.findByAgentId(e.agentId());
+        if (profile!=null && e.tenantId().equals(profile.getTenantId()) && e.clientId().equals(profile.getClientId())
+                && e.ownerJiacn().equals(profile.getOwnerJiacn()) && Objects.equals(profile.getBindingId(),e.bindingId())
+                && e.agentId().equals(profile.getAgentId())) return profile.getName();
+        return null;
+    }
     private Pool pool(TeamScope s,TeamTemplates.Template template,Collection<Pick> required,int discover,Check check) {
         boolean lock=check!=Check.DISCOVER;
         var ids=new TreeSet<String>(TeamJson.UTF8);
@@ -148,11 +161,11 @@ public class TeamCandidates {
             var ready=discover>0?runtime.readyScopes(requested):Set.of();
             var slots=template.slots();
             boolean batch=discover>0 && !lock;
-            Map<Executor,Map<String,TeamStore.Capability>> capabilities=Map.of();
+            final Map<Executor,Map<String,TeamStore.Discovered>> capabilities;
             if (batch) {
                 var online=executors.values().stream().filter(e->ready.contains(scope(e))).toList();
                 capabilities=store.discoverCapabilities(online,template.id(),slots,System.currentTimeMillis());
-            }
+            } else capabilities=Map.of();
             var result=new TreeMap<Pick,Ranked>();
             for (var q:exact) {
                 var e=executors.get(q.agent());
@@ -166,19 +179,25 @@ public class TeamCandidates {
                 if (batch) {
                     if (offered==null) continue;
                 } else if (checkRuntime && !(discover>0?ready.contains(scope(e)):runtime.ready(scope(e)))) continue;
-                var profile=agents.findByAgentId(e.agentId());
-                String name=e.agentId();
-                if (profile!=null && e.tenantId().equals(profile.getTenantId()) && e.clientId().equals(profile.getClientId())
-                        && e.ownerJiacn().equals(profile.getOwnerJiacn()) && Objects.equals(profile.getBindingId(),e.bindingId())
-                        && e.agentId().equals(profile.getAgentId()) && TeamPlan.id(profile.getName())) name=profile.getName();
+                String profile=batch?null:displayName(e);
                 for (String slot:slots) {
-                    var cap=batch?offered.get(slot):store.capability(e,template.id(),slot,System.currentTimeMillis(),lock);
+                    var observed=batch?offered.get(slot):null;
+                    if (batch && observed==null) continue;
+                    var cap=batch?observed.capability():store.capability(e,template.id(),slot,System.currentTimeMillis(),lock);
                     if (cap==null || !TeamPlan.id(cap.revision()) || !cap.routeDigest().matches("[0-9a-f]{64}")
                             || cap.quality()<0 || cap.queue()<0) continue;
-                    var target=new Target(slot,e,q.externalPolicyRevision(),cap.revision(),cap.routeDigest(),name,cap.recruiter());
-                    if (checkRuntime && !route.available(s,template.id(),target)) continue;
+                    String name=batch?observed.name():profile;
+                    var target=new Target(slot,e,q.externalPolicyRevision(),cap.revision(),cap.routeDigest(),
+                            TeamPlan.id(name)?name:e.agentId(),cap.recruiter());
+                    if (checkRuntime && !batch && !route.available(s,template.id(),target)) continue;
                     result.put(new Pick(slot,e.agentId()),new Ranked(target,cap.quality(),cap.queue()));
                 }
+            }
+            if (batch && !result.isEmpty()) {
+                var declared=route.declaredForDiscovery(s,template.id(),result.values().stream().map(Ranked::target).toList());
+                long now=System.currentTimeMillis();
+                result.values().removeIf(r->!declared.contains(r.target())
+                        || capabilities.get(r.target().executor()).get(r.target().slot()).expiresAt()<=now);
             }
             // Discovery uses the latest offer for this exact slot and executor. T1 instead
             // verifies the previously frozen offer in hold; do not reselect or reprice it.

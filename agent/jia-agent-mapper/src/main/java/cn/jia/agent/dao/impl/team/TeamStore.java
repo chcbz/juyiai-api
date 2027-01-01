@@ -149,14 +149,17 @@ public class TeamStore {
                         +CAP_ACTIVE+(lock?" FOR SHARE":""),CAPABILITY,
                 e.tenantId(),e.clientId(),e.ownerJiacn(),e.agentId(),e.bindingId(),template,slot,now);
     }
-    /** Read-only discovery. Match whole identities, not independent sets of owners, agents and bindings. */
-    public Map<Executor,Map<String,Capability>> discoverCapabilities(List<Executor> online,String template,List<String> slots,long now) {
-        record Row(Executor executor,String slot,Capability capability) {}
-        var result=new HashMap<Executor,Map<String,Capability>>();
+    public record Discovered(Capability capability,String name,long expiresAt) {}
+    /** Read only the display name of the exact runtime binding, alongside its eligible slots. */
+    public Map<Executor,Map<String,Discovered>> discoverCapabilities(List<Executor> online,String template,List<String> slots,long now) {
+        record Row(Executor executor,String slot,Discovered offer) {}
+        var result=new HashMap<Executor,Map<String,Discovered>>();
         if (online.isEmpty() || slots.isEmpty()) return result;
-        String select="SELECT "+CAP_FIELDS+",tenant_id,client_id,owner_jiacn,agent_id,binding_id,slot FROM agent_team_capability "
+        String select="SELECT "+CAP_FIELDS+",c.tenant_id,c.client_id,c.owner_jiacn,c.agent_id,c.binding_id,c.slot,r.name,c.expires_at "
+                +"FROM agent_team_capability c JOIN agent_runtime r ON r.agent_id=BINARY c.agent_id AND r.binding_id=c.binding_id "
+                +"AND r.tenant_id=BINARY c.tenant_id AND r.client_id=BINARY c.client_id AND r.owner_jiacn=BINARY c.owner_jiacn "
                 +"WHERE template_id=? AND slot IN ("+String.join(",",Collections.nCopies(slots.size(),"?"))+")"+CAP_ACTIVE
-                +" AND (tenant_id,client_id,owner_jiacn,agent_id,binding_id) IN (";
+                +" AND (c.tenant_id,c.client_id,c.owner_jiacn,c.agent_id,c.binding_id) IN (";
         for (int start=0;start<online.size();start+=128) {
             var batch=online.subList(start,Math.min(start+128,online.size()));
             var params=new ArrayList<Object>();
@@ -164,8 +167,8 @@ public class TeamStore {
             for (var e:batch) Collections.addAll(params,e.tenantId(),e.clientId(),e.ownerJiacn(),e.agentId(),e.bindingId());
             var rows=db.query(select+String.join(",",Collections.nCopies(batch.size(),"(?,?,?,?,?)"))+")",
                     (r,i)->new Row(new Executor(r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getLong(10)),
-                            r.getString(11),CAPABILITY.mapRow(r,i)),params.toArray());
-            for (var row:rows) result.computeIfAbsent(row.executor(),ignored->new HashMap<>()).put(row.slot(),row.capability());
+                            r.getString(11),new Discovered(CAPABILITY.mapRow(r,i),r.getString(12),r.getLong(13))),params.toArray());
+            for (var row:rows) result.computeIfAbsent(row.executor(),ignored->new HashMap<>()).put(row.slot(),row.offer());
         }
         return result;
     }

@@ -70,6 +70,9 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
                 +"task_version BIGINT,reward_status VARCHAR(20),collaboration_mode VARCHAR(20),assigned_agent_id VARCHAR(100),coordinator_agent_id VARCHAR(100),max_agents INT,assigned_at BIGINT,update_time BIGINT)");
         db.update("INSERT INTO agent_task_meta VALUES ('0','client','buyer','task',7,'open','single',NULL,NULL,1,NULL,NULL)");
         db.execute("CREATE TABLE agent_task_execution_grant(tenant_id VARCHAR(50),client_id VARCHAR(50),owner_jiacn VARCHAR(50),task_id VARCHAR(100) PRIMARY KEY,policy_revision VARCHAR(50))");
+        db.execute("CREATE TABLE agent_runtime(tenant_id VARCHAR(50),client_id VARCHAR(50),owner_jiacn VARCHAR(50),"
+                +"agent_id VARCHAR(100) PRIMARY KEY,binding_id BIGINT,name VARCHAR(100)) COLLATE utf8mb4_0900_ai_ci");
+        for (String id:List.of("a","b","c")) addRuntime(id);
         db.execute("CREATE TABLE probe(kind VARCHAR(50),ref_id VARCHAR(100),PRIMARY KEY(kind,ref_id))");
         for (String id:List.of("a","b")) db.update("INSERT INTO agent_team_capability VALUES ('0','client',?,?,?,'campaign:1',?,'v1',?,1,1,1,10,0,?)",
                 "owner-"+id,id,binding(id),id.equals("b")?"copy":"story",HASH,Long.MAX_VALUE);
@@ -190,6 +193,9 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         recovery=new TeamRecovery(store,access,mandates,policy);
         tasks=new TeamTasks(access,store,policy,materials,operations,new TeamPreviews(policy,candidates,materials,plans,signing),mandates,work);
     }
+    private void addRuntime(String id) {
+        db.update("INSERT INTO agent_runtime VALUES ('0','client',?,?,?,?)","owner-"+id,id,binding(id),"Name-"+id);
+    }
     private static long binding(String id) {
         return id.startsWith("story-")?10+Long.parseLong(id.substring(6)):id.equals("a")?1:id.equals("b")?2:3;
     }
@@ -264,7 +270,9 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         var result=tasks.post(S,PAYER,"PREVIEW",PREVIEW,"",request);
         assertEquals(preview().get("preferences"),result.get("assignments")); assertEquals("160",result.get("totalWen"));
         assertEquals(2,capabilityReads.size()); assertTrue(capabilityReads.stream().noneMatch(sql->sql.contains("FOR SHARE")));
-        verify(profiles).findByAgentId("a"); verify(profiles).findByAgentId("b"); verifyNoMoreInteractions(profiles);
+        verifyNoInteractions(profiles);
+        assertEquals(List.of("Name-a","Name-b"),((List<?>)result.get("candidates")).stream()
+                .map(row->(String)((Map<?,?>)row).get("name")).sorted().toList());
         capabilityReads.clear();
         db.update("UPDATE agent_team_capability SET enabled=0 WHERE agent_id='a' AND template_id='campaign:1'");
         var command=new HashMap<>(result);
@@ -286,9 +294,18 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         }
         db.update("INSERT INTO agent_team_capability VALUES ('0','client','owner-a','a',1,'campaign:1','faq','v1',?,1,1,1,99,0,?)",HASH,Long.MAX_VALUE);
         long now=System.currentTimeMillis();
-        var expected=Map.of(a,Map.of("story",store.capability(a,"campaign:1","story",now,false)),
-                b,Map.of("copy",store.capability(b,"campaign:1","copy",now,false)));
+        var expected=Map.of(a,Map.of("story",new TeamStore.Discovered(store.capability(a,"campaign:1","story",now,false),"Name-a",Long.MAX_VALUE)),
+                b,Map.of("copy",new TeamStore.Discovered(store.capability(b,"campaign:1","copy",now,false),"Name-b",Long.MAX_VALUE)));
         assertEquals(expected,store.discoverCapabilities(actors,"campaign:1",slots,now));
+        for (String mismatch:List.of("tenant_id='1'","client_id='Client'","owner_jiacn='OWNER-a'","agent_id='A'","binding_id=2")) {
+            assertEquals(1,db.update("UPDATE agent_runtime SET "+mismatch+" WHERE agent_id='a'"));
+            assertEquals(Map.of(b,expected.get(b)),store.discoverCapabilities(actors,"campaign:1",slots,now),mismatch);
+            assertEquals(1,db.update("DELETE FROM agent_runtime WHERE agent_id='a'"));
+            addRuntime("a");
+        }
+        db.update("DELETE FROM agent_runtime WHERE agent_id='a'");
+        assertEquals(Map.of(b,expected.get(b)),store.discoverCapabilities(actors,"campaign:1",slots,now));
+        addRuntime("a");
         db.update("UPDATE agent_team_capability SET expires_at=? WHERE agent_id='a'",now);
         db.update("UPDATE agent_team_capability SET isolated=0 WHERE agent_id='b'");
         assertTrue(store.discoverCapabilities(actors,"campaign:1",slots,now).isEmpty());
@@ -301,7 +318,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         var page=new ArrayList<AgentTaskTargetSummaryDTO>();
         for (String id:List.of("a","b")) page.add(new AgentTaskTargetSummaryDTO(id,id,null,false,"ready"));
         for (int i=0;i<10;i++) {
-            String id="story-"+i;
+            String id="story-"+i; addRuntime(id);
             page.add(new AgentTaskTargetSummaryDTO(id,id,null,false,"ready"));
             db.update("INSERT INTO agent_team_capability VALUES ('0','client',?,?,?,'campaign:1','story','v1',?,1,1,1,?,0,?)",
                     "owner-"+id,id,binding(id),HASH,20+i,Long.MAX_VALUE);
@@ -321,7 +338,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
     @Test void denseRecommendationPricesBothBestTeamsAndNeverQuotesAPartialTie() {
         var page=new ArrayList<AgentTaskTargetSummaryDTO>();
         for (int i=0;i<8;i++) {
-            String id="story-"+i;
+            String id="story-"+i; addRuntime(id);
             page.add(new AgentTaskTargetSummaryDTO(id,id,null,false,"ready"));
             for (String slot:List.of("copy","story"))
                 db.update("INSERT INTO agent_team_capability VALUES ('0','client',?,?,?,'campaign:1',?,'v1',?,1,1,1,?,0,?)",

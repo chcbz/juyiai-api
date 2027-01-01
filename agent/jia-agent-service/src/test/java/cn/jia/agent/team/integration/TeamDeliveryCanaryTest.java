@@ -1632,6 +1632,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     @Test void residentMandateAfterLeadReconnect()throws Exception{resident=true;trio=true;cancelOnly=true;exercise();}
     @Test void delegatedReplacement()throws Exception{trio=true;exercise();}
     @Test void delegatedCancellation()throws Exception{trio=true;cancelOnly=true;exercise();}
+    private void assertNoRecommendedTeam(String reason) throws Exception {
+        var page=request("/previews","auto-preview-"+reason,recommendedPreview(),OWNER,PAYER,200);
+        assertEquals(false,page.get("available"),reason);
+        assertEquals(List.of("NOT_ELIGIBLE"),page.get("reasons"),reason);
+    }
     @Test void liveDiscussionIsNotEnoughToClaimATeamRoute() throws Exception {
         setup("owner-b","owner-a");startHttp(false);
         String id="agt_"+"a".repeat(32);
@@ -1656,8 +1661,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var staleChannel=request("/previews","preview-new-channel-001",preview(),OWNER,PAYER,200);
         assertEquals(false,staleChannel.get("available"));
         assertEquals(List.of("NOT_ELIGIBLE"),staleChannel.get("reasons"));
+        assertNoRecommendedTeam("new-channel");
         rejectStale(old,"confirm-new-channel-001");
         poll(true);
+        var other="agt_"+"b".repeat(32);
+        assertEquals(Set.of(other),auth.currentBoundProofs(TENANT,CLIENT,Map.of(id,binding(id)+1,other,binding(other))).keySet());
+        assertEquals(true,request("/previews","auto-preview-renewed",recommendedPreview(),OWNER,PAYER,200).get("available"));
         old=manualConfirmation("preview-renewed-channel-001");
         var environment=services.getEnvironment();
         String providers="cyf.team.grey-policy-agent-ids";
@@ -1667,11 +1676,13 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         rejectStale(old,"confirm-removed-owner-001");
         var removed=request("/previews","preview-removed-owner-001",preview(),OWNER,PAYER,200);
         assertEquals(false,removed.get("available"));
+        assertNoRecommendedTeam("removed-provider");
         environment.getPropertySources().remove("remove-provider");
         String flag="cyf.team.native-promotion";
         environment.getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("stop-promotion",Map.of(flag,"false")));
         assertEquals("false",environment.getProperty(flag));
         assertTrue(ready.ready(executor));
+        assertNoRecommendedTeam("disabled-route");
         rejectStale(old,"confirm-disabled-route-001");
         environment.getPropertySources().remove("stop-promotion");
         assertEquals("true",environment.getProperty(flag));
@@ -1685,6 +1696,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertTrue(ready.ready(executor));
             var page=request("/previews","preview-"+mismatch,preview(),OWNER,PAYER,200);
             assertEquals(false,page.get("available")); assertEquals(List.of("NOT_ELIGIBLE"),page.get("reasons"));
+            assertNoRecommendedTeam(mismatch);
             assertEquals(2000,balance("test-wallet"));
         }
     }

@@ -105,13 +105,36 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
             return d!=null && System.nanoTime()-d.observedNanos()<DECLARATION_TTL && d.templates().contains(template);
         }
     }
+    // New business only. Existing nodes use accepting() and their signed grant.
+    private boolean acceptsNewWork(TeamScope scope,TeamState.Executor e) {
+        return !env.matchesProfiles("grey") || enabled("supply.enabled") && (scope.ownerJiacn().equals(e.ownerJiacn())
+                || Arrays.asList(env.getProperty("cyf.team.grey-policy-agent-ids", "").split(",",-1)).contains(e.agentId()));
+    }
     @Override public boolean available(TeamScope scope,String template,Target target) {
-        var e=target.executor();
-        // Discovery and new assignment only. Existing nodes use accepting() and their signed grant.
-        if (env.matchesProfiles("grey") && !enabled("supply.enabled")) return false;
-        if (env.matchesProfiles("grey") && !scope.ownerJiacn().equals(e.ownerJiacn())
-                && !Arrays.asList(env.getProperty("cyf.team.grey-policy-agent-ids", "").split(",",-1)).contains(e.agentId())) return false;
-        return accepting(scope,template,target);
+        return acceptsNewWork(scope,target.executor()) && accepting(scope,template,target);
+    }
+    private boolean supports(TeamScope scope,String template,Target t) {
+        var e=t.executor();
+        return scope.tenantId().equals(e.tenantId()) && scope.clientId().equals(e.clientId())
+                && ready(scope) && PROTOCOL.equals(t.capabilityRevision()) && safe(e.agentId())
+                && (template.equals("notice:1") || enabled("native-promotion") && Set.of("campaign:1","campaign-trio:1").contains(template));
+    }
+    /** Discovery already joined the active capability to its exact runtime binding. No proof is cached
+     * or used for signing, dispatch, receipt lookup or any other request. */
+    @Override public Set<Target> declaredForDiscovery(TeamScope scope,String template,List<Target> targets) {
+        var eligible=targets.stream().filter(t->acceptsNewWork(scope,t.executor()) && supports(scope,template,t)).toList();
+        if (eligible.isEmpty()) return Set.of();
+        var bindings=new HashMap<String,Long>();
+        for (var target:eligible) bindings.put(target.executor().agentId(),target.executor().bindingId());
+        var proofs=auth.currentBoundProofs(scope.tenantId(),scope.clientId(),bindings);
+        var result=new HashSet<Target>();
+        for (var target:eligible) {
+            var e=target.executor();
+            var proof=proofs.get(e.agentId());
+            if (matches(e,proof) && target.routeDigest().equals(routeDigest(proof.installationId(),proof.hostId()))
+                    && declared(proof,template)) result.add(target);
+        }
+        return result;
     }
     private boolean accepting(TeamScope scope,String template,Target target) {
         var proof=online(scope,template,target);
@@ -122,9 +145,7 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
     }
     private Proof online(TeamScope scope,String template,Target t) {
         var e=t.executor();
-        if (!scope.tenantId().equals(e.tenantId()) || !scope.clientId().equals(e.clientId())
-                || !ready(scope) || !PROTOCOL.equals(t.capabilityRevision()) || !safe(e.agentId())
-                || !(template.equals("notice:1") || enabled("native-promotion") && Set.of("campaign:1","campaign-trio:1").contains(template))) return null;
+        if (!supports(scope,template,t)) return null;
         var cap=teams.capability(e,template,t.slot(),now(),false);
         if (cap==null || !PROTOCOL.equals(cap.revision()) || !t.routeDigest().equals(cap.routeDigest())) return null;
         var proof=registered(e);
@@ -137,13 +158,16 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
         var proof=registered(e);
         return proof!=null && declared(proof,template) ? routeDigest(proof.installationId(),proof.hostId()) : null;
     }
+    private static boolean matches(TeamState.Executor e,Proof p) {
+        return p!=null && e.ownerJiacn().equals(p.scope().ownerJiacn()) && e.agentId().equals(p.scope().agentId())
+                && e.tenantId().equals(p.scope().tenantId()) && e.clientId().equals(p.scope().clientId());
+    }
     private Proof registered(TeamState.Executor e) {
         Proof p;
         try { p=auth.currentRegisteredProof(e.tenantId(),e.clientId(),e.agentId()); }
         catch (IllegalArgumentException offline) { return null; }
         var r=runtimes.findInScope(e.tenantId(),e.clientId(),e.agentId());
-        if (p==null || r==null || !e.ownerJiacn().equals(p.scope().ownerJiacn()) || !e.agentId().equals(p.scope().agentId())
-                || !e.tenantId().equals(p.scope().tenantId()) || !e.clientId().equals(p.scope().clientId())
+        if (!matches(e,p) || r==null
                 || !e.agentId().equals(r.getAgentId()) || !e.ownerJiacn().equals(r.getOwnerJiacn()) || !Objects.equals(e.bindingId(),r.getBindingId())) return null;
         return p;
     }
