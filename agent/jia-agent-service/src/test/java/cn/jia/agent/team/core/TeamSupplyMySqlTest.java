@@ -11,6 +11,8 @@ import cn.jia.agent.service.AgentTaskExecutionGrantService.Scope;
 import cn.jia.agent.service.impl.team.core.*;
 import cn.jia.agent.skill.SkillManagementMySqlFixture;
 import cn.jia.agent.team.TeamState.Executor;
+import cn.jia.economy.task.TeamEarnings;
+import cn.jia.economy.service.EconomyScope;
 import cn.jia.economy.task.TeamOfferPublication;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
@@ -37,6 +39,7 @@ class TeamSupplyMySqlTest extends SkillManagementMySqlFixture {
     private TransactionTemplate tx;
     private MockEnvironment env;
     private TeamSupplyService supply;
+    private final TeamEarnings earnings=mock(TeamEarnings.class);
     private boolean badAppend;
     private int versionReads,rateReads;
 
@@ -86,8 +89,9 @@ class TeamSupplyMySqlTest extends SkillManagementMySqlFixture {
                     template,member.slot(),member.agentId(),member.ownerJiacn(),member.bindingId(),expected+1,fee,gross,until,accepted);
             return new TeamOfferPublication.Published(offerId,badAppend?expected:expected+1);
         });
+        beans.registerSingleton("earnings",earnings);
         supply=new TeamSupplyService(db,env,identities,hosting,beans.getBeanProvider(TeamSupplyService.Evidence.class),
-                beans.getBeanProvider(TeamOfferPublication.class));
+                beans.getBeanProvider(TeamOfferPublication.class),beans.getBeanProvider(TeamEarnings.class));
     }
     private void owner(Scope s,long binding) {
         when(identities.lockActiveCanonicalAgentIdsInScope(TENANT,"client",s.ownerJiacn(),List.of(AGENT))).thenReturn(List.of(AGENT));
@@ -108,6 +112,28 @@ class TeamSupplyMySqlTest extends SkillManagementMySqlFixture {
         return new TeamStore(db).capability(ACTOR,"notice:1","base",System.currentTimeMillis(),false);
     }
     private int offers() { return db.queryForObject("SELECT COUNT(*) FROM economy_team_offer",Integer.class); }
+
+    @Test void earningsRequireCurrentLockedOwnerButNoLiveOffer() {
+        env.setProperty(CONFIG,"[]");
+        env.setProperty("cyf.team.dispatch-enabled","false");
+        for (var denied:List.of(new Scope(TENANT,"client","other"),new Scope("other","client","owner"),
+                new Scope(TENANT,"other","owner"))) {
+            assertThrows(TeamFailure.class,()->tx.execute(st->supply.earnings(denied,AGENT,null,10)));
+        }
+        verifyNoInteractions(earnings);
+        owner(OWNER,9);
+        var scope=new EconomyScope(TENANT,"client");
+        var provider=new TeamEarnings.Provider("owner",AGENT,9);
+        var page=new TeamEarnings.Page(List.of(),null);
+        when(earnings.posted(scope,provider,null,10)).thenReturn(page);
+        assertSame(page,tx.execute(st->supply.earnings(OWNER,AGENT,null,10)));
+        var order=inOrder(identities,earnings);
+        order.verify(identities).lockActiveCanonicalAgentIdsInScope(TENANT,"client","owner",List.of(AGENT));
+        order.verify(identities).activeBindingsForCandidates(TENANT,"client","owner",Set.of(AGENT));
+        order.verify(earnings).posted(scope,provider,null,10);
+        verifyNoInteractions(hosting,evidence);
+        assertEquals(0,offers());
+    }
 
     @Test void exactOwnerConsentReplaysAfterWithdrawalAndNeverReopensTheSlot() {
         var first=terms(); assertEquals(List.of(first),list());

@@ -694,8 +694,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         beans.registerSingleton("native",nativeService);
         var offers=transactional(new cn.jia.economy.team.TeamOfferPublicationService(db,gate),cn.jia.economy.task.TeamOfferPublication.class);
         beans.registerSingleton("offerPublication",offers);
+        beans.registerSingleton("teamEarnings",transactional(new cn.jia.economy.team.TeamEarningsService(db,gate),
+                cn.jia.economy.task.TeamEarnings.class));
         var supply=transactional(new TeamSupplyService(db,env,identities,hosting,beans.getBeanProvider(TeamSupplyService.Evidence.class),
-                beans.getBeanProvider(cn.jia.economy.task.TeamOfferPublication.class)),TeamSupplyService.class);
+                beans.getBeanProvider(cn.jia.economy.task.TeamOfferPublication.class),
+                beans.getBeanProvider(cn.jia.economy.task.TeamEarnings.class)),TeamSupplyService.class);
         beans.registerSingleton("supply",supply);
         var close=new TeamClose(access,policy,store,db,work,meta,members,grants,new AgentTaskArtifactDaoImpl(sql.getMapper(AgentTaskArtifactMapper.class)),new AgentTaskFormalDeliveryDaoImpl(sql.getMapper(AgentTaskFormalDeliveryMapper.class)),identities,executions,beans.getBeanProvider(TeamExchange.Gateway.class),beans.getBeanProvider(TeamReview.Thread.class));
         beans.registerSingleton("close",close);
@@ -2058,7 +2061,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         local.registerSingleton("evidence",evidence);
         return transactional(new TeamSupplyService(db,services.getEnvironment(),identities,hosting,
                 local.getBeanProvider(TeamSupplyService.Evidence.class),
-                services.getBeanProvider(cn.jia.economy.task.TeamOfferPublication.class)),TeamSupplyService.class);
+                services.getBeanProvider(cn.jia.economy.task.TeamOfferPublication.class),
+                services.getBeanProvider(cn.jia.economy.task.TeamEarnings.class)),TeamSupplyService.class);
     }
     private static final String FIRST_OFFER_KEY="provider-first-offer-01";
     private record Consent(AgentTaskExecutionGrantService.Scope owner,String agent,String approval,String digest) {
@@ -2597,7 +2601,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 assertEquals(db.queryForObject("SELECT order_id FROM economy_skill_order WHERE target_agent_id=? AND buyer_id=?",
                         String.class,agent,user),entry.path("businessRef").asText());
                 call("/economy/ledger?ownerId="+PAYER,null,null,owner,user,400,"BAD_REQUEST");
+                var self=new AgentTaskExecutionGrantService.Scope(TENANT,CLIENT,owner);
+                var credits=services.getBean(TeamSupplyService.class).earnings(self,agent,null,10);
+                assertTrue(credits.rows().isEmpty());
+                assertNull(credits.nextCursor());
             }
+            System.out.println("TEAM_EARNINGS ordinaryProviders=2 posted=0");
             System.out.println("WALLET_READ orders=7 reserves=7 refunds=5 held=0 available=1992 ownInstalls=2 foreignRows=0");
         }
         Map<String,Object> command(String id,Map<?,?> price) throws Exception {

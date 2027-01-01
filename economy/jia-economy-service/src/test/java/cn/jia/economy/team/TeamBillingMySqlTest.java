@@ -15,6 +15,7 @@ import cn.jia.economy.task.TaskBillingException;
 import cn.jia.economy.task.TaskBillingService;
 import cn.jia.economy.task.TaskBillingService.Task;
 import cn.jia.economy.task.TeamBilling;
+import cn.jia.economy.task.TeamEarnings;
 import cn.jia.economy.task.TeamBilling.*;
 import cn.jia.economy.task.TeamMeterReconciliation;
 import cn.jia.economy.task.TeamMeterReconciliation.Result;
@@ -63,6 +64,7 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
     private EconomyPreviewGate gate;
     private TaskBillingService ordinary;
     private TeamBilling funds;
+    private TeamEarnings earnings;
     private TeamOfferPublication offers;
     private Usage usage;
     private TeamMeterReconciliation meter;
@@ -94,6 +96,7 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
         gate=new EconomyPreviewGate(new EconomyPreviewProperties(true,List.of(new EconomyPreviewProperties.AllowedScope("t","c"))));
         posting=new EconomyPostingServiceImpl(ledger,manager,gate);
         funds=billing(posting);
+        earnings=(TeamEarnings)proxy(new TeamEarningsService(db,gate));
         offers=(TeamOfferPublication)proxy(new TeamOfferPublicationService(db,gate));
         ordinary=new TaskBillingServiceImpl(session.getMapper(EconomyTaskBillingMapper.class),ledger,posting,new ObjectMapper(),null);
         usage=usageOn("2026-12-27");
@@ -571,6 +574,60 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
         assertEquals(840,balance("wallet"));
     }
 
+    private TeamEarnings.Provider beneficiary(Member member) {
+        return new TeamEarnings.Provider(member.ownerJiacn(),member.agentId(),member.bindingId());
+    }
+    private List<Long> credits(Member member) {
+        var page=tx.execute(st->earnings.posted(A.scope(),beneficiary(member),null,10));
+        assertNull(page.nextCursor());
+        for (var credit:page.rows()) {
+            assertEquals("POSTED",credit.status());
+            assertTrue(credit.postedAt()>0);
+        }
+        return page.rows().stream().map(TeamEarnings.Credit::netWen).toList();
+    }
+
+    @Test void postedCreditsPageOnlyCommittedNetAmountsOnTheFrozenBinding() {
+        var provider=beneficiary(COPY);
+        assertThrows(IllegalTransactionStateException.class,()->earnings.posted(A.scope(),provider,null,10));
+        for (var scope:List.of(new EconomyScope("T","c"),new EconomyScope("t","C")))
+            assertThrows(EconomyPostingException.class,()->tx.execute(st->earnings.posted(scope,provider,null,10)));
+        for (int limit:List.of(0,101))
+            assertThrows(TaskBillingException.class,()->tx.execute(st->earnings.posted(A.scope(),provider,null,limit)));
+        var first=start(A);
+        assertTrue(credits(COPY).isEmpty());
+        var paid=capture(first);
+        assertEquals(paid,capture(first));
+        offer(COPY,2,120);
+        var second=start(B);
+        assertEquals(List.of(96L),credits(COPY));
+        locked(B,()->funds.captureSplit(B,second.allocationRevision(),second.allocationDigest(),"delivery-b",1,BATCH));
+        assertEquals(List.of(114L,96L),credits(COPY));
+        var page=tx.execute(st->earnings.posted(A.scope(),provider,null,1));
+        assertEquals(114,page.rows().getFirst().netWen());
+        assertNotNull(page.nextCursor());
+        var tail=tx.execute(st->earnings.posted(A.scope(),provider,page.nextCursor(),1));
+        assertEquals(96,tail.rows().getFirst().netWen());
+        assertNull(tail.nextCursor());
+        var successor=new Member(COPY.slot(),COPY.agentId(),"successor",9);
+        assertTrue(credits(new Member(COPY.slot(),COPY.agentId(),"other",1)).isEmpty());
+        assertTrue(credits(new Member(COPY.slot(),COPY.agentId(),"provider",9)).isEmpty());
+        assertEquals(1,db.update("UPDATE economy_team_eligibility SET owner_jiacn='successor',binding_id=9 WHERE account_id='earn1'"));
+        assertTrue(credits(COPY).isEmpty());
+        assertTrue(credits(successor).isEmpty());
+        assertEquals(List.of(57L,57L),credits(STORY));
+    }
+
+    @Test void postedCreditsRequireMatchingSlotJournalAndAllocation() {
+        capture(start(A));
+        assertEquals(List.of(96L),credits(COPY));
+        assertEquals(1,db.update("UPDATE economy_team_terminal SET journal_json=JSON_SET(journal_json,'$[0].slot','story')"));
+        assertTrue(credits(COPY).isEmpty());
+        assertEquals(List.of(57L),credits(STORY));
+        assertEquals(1,db.update("UPDATE economy_team_terminal SET allocation_digest=?",NEW));
+        assertTrue(credits(STORY).isEmpty());
+    }
+
     @Test void onePayerTwoExternalProvidersOnlyReservationAndRefundReachAvailableLedger() {
         var partner=new Member("story","agt_"+"5".repeat(32),"partner",5);
         account("earn5","AGENT",partner.ownerJiacn(),partner.agentId(),partner.bindingId(),"EARNINGS",0);
@@ -595,6 +652,9 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
         assertWallet(wallet,840,0);
         assertEquals(96,balance("earn1"));
         assertEquals(57,balance("earn5"));
+        assertEquals(List.of(96L),credits(COPY));
+        assertEquals(List.of(57L),credits(partner));
+        assertTrue(credits(new Member(partner.slot(),partner.agentId(),COPY.ownerJiacn(),partner.bindingId())).isEmpty());
         assertEquals(7,number("SELECT balance_wen FROM economy_account WHERE purpose='PLATFORM_FEE'"));
         var page=wallet.ledger(A.scope(),"payer",null,2);
         assertNotNull(page.nextCursor());
@@ -641,6 +701,8 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
         assertEquals(96,balance("earn1"));
         assertEquals(57,balance("earn2"));
         assertEquals(7,number("SELECT balance_wen FROM economy_account WHERE purpose='PLATFORM_FEE'"));
+        assertEquals(List.of(96L),credits(COPY));
+        assertEquals(List.of(57L),credits(STORY));
         assertEquals(4,number("SELECT COUNT(*) FROM economy_transaction"));
         assertEquals(0,number("SELECT COUNT(*) FROM economy_transaction WHERE business_type='CAPTURE_TASK'"));
         assertEquals(0,number("SELECT SUM(signed_amount_wen) FROM economy_entry"));
@@ -672,6 +734,9 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
         assertEquals(0,balance("earn2"));
         assertEquals(38,balance("earn3"));
         assertEquals(57,balance("earn4"));
+        assertTrue(credits(STORY).isEmpty());
+        assertEquals(List.of(57L),credits(ALT));
+        assertEquals(List.of(96L),credits(COPY));
         assertEquals(9,number("SELECT balance_wen FROM economy_account WHERE purpose='PLATFORM_FEE'"));
         assertEquals(6,number("SELECT COUNT(*) FROM economy_team_line"));
         assertEquals(1,number("SELECT COUNT(*) FROM economy_escrow_funding_lot"));
@@ -703,8 +768,11 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
         assertEquals(0,balance("earn1"));
         assertEquals(0,balance("earn2"));
         assertEquals(0,number("SELECT COUNT(*) FROM economy_team_terminal"));
+        assertTrue(credits(COPY).isEmpty());
+        assertTrue(credits(STORY).isEmpty());
         funds=billing(posting);
         assertEquals(State.CAPTURED,capture(held).state());
+        assertEquals(List.of(96L),credits(COPY));
     }
 
     @Test void controlsAndFrozenIdentityFailClosedButDoNotStrandRefunds() {

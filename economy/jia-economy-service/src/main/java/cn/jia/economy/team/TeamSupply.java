@@ -72,11 +72,11 @@ class TeamSupply {
     }
 
     private static final String ELIGIBILITY = " FROM economy_team_eligibility e";
-    private static final String EARNINGS = ELIGIBILITY + " JOIN economy_account a"
+    static final String EARNINGS = ELIGIBILITY + " JOIN economy_account a"
             + " ON a.tenant_id=e.tenant_id AND a.client_id=e.client_id AND a.account_id=e.account_id"
             + " AND a.owner_type=e.owner_type AND a.owner_id=e.owner_id AND a.currency='WEN' AND a.purpose='EARNINGS'"
             + " AND a.status='ACTIVE' AND a.allow_negative=0 AND a.balance_wen>=0";
-    private static final String SYNTHETIC_AGENT = " e.owner_type='AGENT' AND e.funds_class='SYNTHETIC_UNRESTRICTED'";
+    static final String SYNTHETIC_AGENT = " e.owner_type='AGENT' AND e.funds_class='SYNTHETIC_UNRESTRICTED'";
 
     void requireEarnings(Member member) {
         id(one("SELECT e.account_id" + EARNINGS + " WHERE" + SYNTHETIC_AGENT

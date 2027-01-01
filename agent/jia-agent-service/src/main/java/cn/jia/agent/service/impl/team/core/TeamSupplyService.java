@@ -12,6 +12,7 @@ import cn.jia.agent.team.TeamScope;
 import cn.jia.agent.team.TeamState.Executor;
 import cn.jia.economy.service.EconomyScope;
 import cn.jia.economy.task.TaskBillingException;
+import cn.jia.economy.task.TeamEarnings;
 import cn.jia.economy.task.TeamOfferPublication;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -39,10 +40,12 @@ public class TeamSupplyService {
     private final AgentHostingWorkAdmission hosting;
     private final ObjectProvider<Evidence> evidence;
     private final ObjectProvider<TeamOfferPublication> publication;
+    private final ObjectProvider<TeamEarnings> earnings;
     public TeamSupplyService(JdbcTemplate db,Environment env,AgentIdentityService identities,AgentHostingWorkAdmission hosting,
-                             ObjectProvider<Evidence> evidence,ObjectProvider<TeamOfferPublication> publication) {
+                             ObjectProvider<Evidence> evidence,ObjectProvider<TeamOfferPublication> publication,
+                             ObjectProvider<TeamEarnings> earnings) {
         this.db=db; this.env=env; this.identities=identities; this.hosting=hosting;
-        this.evidence=evidence; this.publication=publication;
+        this.evidence=evidence; this.publication=publication; this.earnings=earnings;
     }
 
     public Map<String,Object> receipt(Scope owner,String agent,String approvalId,String key) {
@@ -218,15 +221,28 @@ public class TeamSupplyService {
     private Map<String,Object> terms(Scope owner,TeamSupplyApproval a,Version current,int bps) {
         return a.terms(owner,bps,current.revision(),a.digest(owner,bps).equals(current.digest()));
     }
-    public List<Map<String,Object>> list(Scope owner,String agent) {
+    private long currentBinding(Scope owner,String agent) {
         lock(owner,agent);
-        var approved=approvals(owner,agent);
-        // A retired catalogue binding must not hide the current owner's withdrawal option.
         Long binding;
         try {
             binding=identities.activeBindingsForCandidates(owner.tenantId(),owner.clientId(),owner.ownerJiacn(),Set.of(agent)).get(agent);
         } catch (AgentBizException denied) { throw missing(); }
         if (binding==null || binding<=0) throw missing();
+        return binding;
+    }
+
+    // Access to posted earnings does not depend on still having a live offer or accepting new work.
+    @Transactional(isolation=Isolation.READ_COMMITTED,rollbackFor=Exception.class)
+    public TeamEarnings.Page earnings(Scope owner,String agent,TeamEarnings.Cursor before,int limit) {
+        long binding=currentBinding(owner,agent);
+        return unique(earnings).posted(new EconomyScope(owner.tenantId(),owner.clientId()),
+                new TeamEarnings.Provider(owner.ownerJiacn(),agent,binding),before,limit);
+    }
+
+    public List<Map<String,Object>> list(Scope owner,String agent) {
+        // A retired catalogue binding must not hide the current owner's withdrawal option.
+        long binding=currentBinding(owner,agent);
+        var approved=approvals(owner,agent);
         var bySlot=new HashMap<Position,TeamSupplyApproval>();
         for (var a:approved) if (a.member().bindingId()==binding) bySlot.put(new Position(a.template(),a.member().slot()),a);
         var versions=latestVersions(owner,agent,binding,POSITIONS);
