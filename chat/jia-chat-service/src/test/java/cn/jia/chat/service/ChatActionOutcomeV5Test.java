@@ -109,6 +109,7 @@ class ChatActionOutcomeV5Test {
             var conversations=mock(cn.jia.chat.dao.ChatConversationDao.class);
             var conversation=new cn.jia.chat.entity.ChatConversationEntity();
             conversation.setTenantId("0");conversation.setLifecycleGeneration(1L);
+            when(conversations.findScopedById("0","owner","client","7")).thenReturn(conversation);
             when(conversations.lockScopedById("0","owner","client","7")).thenReturn(conversation);
             when(dao.lockTurn("0","owner","client","turn")).thenReturn(turn);
             var dispatchAuthority=mock(ChatDispatchAuthorityService.class);
@@ -119,9 +120,9 @@ class ChatActionOutcomeV5Test {
             var routedFinals=mock(ChatActionFinalService.class);deliberation.setActionFinals(routedFinals);
             var reachedActionBranch=new IllegalStateException("action final branch reached");
             when(routedFinals.prepare(turn,snapshot,(String)outcome.get("text"),5,raw,null)).thenThrow(reachedActionBranch);
-            assertSame(reachedActionBranch,assertThrows(IllegalStateException.class,()->org.springframework.test.util.ReflectionTestUtils.invokeMethod(
-                    deliberation,"persistFinalLocked","0","owner","client","7",1L,"wuyong","request","turn","dispatch","snapshot",turn.getContextDigest(),
-                    (String)outcome.get("text"),5,raw,null,null,new ServerResolvedAgentSender("agent","吴用","owner","client","wuyong"),turn)));
+            assertSame(reachedActionBranch,assertThrows(IllegalStateException.class,()->deliberation.persistFinal(
+                    "0","owner","client","7",1L,"wuyong","request","turn","dispatch","snapshot",turn.getContextDigest(),
+                    (String)outcome.get("text"),5,raw,null,new ServerResolvedAgentSender("agent","吴用","owner","client","wuyong"))));
             var prepared=service.prepare(turn,snapshot,(String)outcome.get("text"),5,raw,null);
             assertEquals(6,prepared.validated().dispatchFacts().schemaVersion());
             assertThrows(RuntimeException.class,()->service.prepare(turn,snapshot,(String)outcome.get("text"),6,raw,null));
