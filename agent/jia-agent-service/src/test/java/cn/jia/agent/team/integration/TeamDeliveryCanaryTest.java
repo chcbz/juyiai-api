@@ -2106,6 +2106,17 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             var pending=request("@"+taskPath()+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,200);
             assertEquals("NO_MATCH",pending.get("state"));assertUnsigned();
         });
+        // The policy revision invalidates the previous document even for identical instruction bytes.
+        long start=System.nanoTime();
+        var first=request("@"+taskPath()+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,200);
+        if("UNAVAILABLE".equals(first.get("retrievalMode"))) {
+            assertEquals("DEGRADED",first.get("state"));assertEquals(List.of("CAPABILITY_INDEX_INCOMPLETE"),first.get("degradedReasons"));
+            var rows=(List<Map<String,Object>>)first.get("recommendations");
+            assertEquals(ids,rows.stream().map(row->(String)((Map<?,?>)row.get("agent")).get("agentId")).sorted().toList());
+            for(var row:rows) assertEquals(List.of(),row.get("evidence"));
+        } else assertRanked(first,"HYBRID".equals(first.get("retrievalMode")));
+        search.awaitReenabledSkill(TENANT,CLIENT,SKILLED,publicSkills);
+        System.out.println("SKILL_REINDEX first="+first.get("retrievalMode")+" visibleMs="+(System.nanoTime()-start)/1_000_000);
         for(var order:originals.entrySet()) {
             var original=order.getValue();String id=(String)original.get("taskId"),path="@/agent/tasks/"+id;
             assertRanked(request(path+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,200),true);
