@@ -1108,7 +1108,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             var response=client.send(b.build(),HttpResponse.BodyHandlers.ofString());
             var tree=new ObjectMapper().readTree(response.body());
             assertTrue(allowed.contains(response.statusCode()),()->path+" status="+response.statusCode()+" code="+tree.path("code").asText());
-            if(response.statusCode()!=200 && response.statusCode()!=201 && response.statusCode()!=202)return new Reply(response.statusCode(),Map.of(),null);
+            if(response.statusCode()!=200 && response.statusCode()!=201 && response.statusCode()!=202)return new Reply(response.statusCode(),Map.of(),tree);
             assertEquals("E0",tree.path("code").asText());assertEquals(rid,tree.path("requestId").asText());
             if(path.startsWith("@"))return new Reply(response.statusCode(),new ObjectMapper().readValue(tree.path("data").toString(),Map.class),tree);
             assertEquals("team-2",tree.path("data").path("schema").asText());
@@ -2166,6 +2166,33 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         Files.writeString(folder.resolve(key+".json"),json,java.nio.file.StandardOpenOption.CREATE_NEW);
         System.out.println("HALL_WIRE_SHA256 "+key+" "+sha(json));
     }
+    // Use the same list -> consent -> receipt path as the provider panel. A generic
+    // conflict (e.g. stale terms) is not evidence that execution admission worked.
+    private void verifyObservedSupply(String label,TeamState.Executor executor,boolean advertised) throws Exception {
+        String owner=executor.ownerJiacn(),user="user-"+owner,peer=owner.equals(lead)?worker:lead;
+        String path=supplyPath(label),list=path.substring(0,path.lastIndexOf('/')),key="observed-supply-"+label;
+        var terms=request(path,"",null,owner,user,200);
+        assertEquals(executor.agentId(),terms.get("agentId"));assertEquals(slot(label),terms.get("slot"));
+        assertEquals("0",terms.get("revision"));assertEquals(false,terms.get("accepted"));
+        assertEquals(List.of(terms),request(list,"",null,owner,user,200).get("items"));
+        request(list,"",null,peer,"user-"+peer,404);
+        var body=Map.of("approvalDigest",terms.get("approvalDigest"),"expectedRevision",terms.get("revision"),"accepted",true);
+        var write=exchange(path,key,body,owner,user,Set.of(advertised?200:409));
+        request(path+"/request",key,null,peer,"user-"+peer,404);
+        var receipt=request(path+"/request",key,null,owner,user,advertised?200:404);
+        var after=request(path,"",null,owner,user,200);
+        assertEquals(List.of(after),request(list,"",null,owner,user,200).get("items"));
+        if (advertised) {
+            assertEquals(write.body(),receipt);
+            assertEquals("1",receipt.get("revision"));assertEquals(true,receipt.get("accepted"));
+            for (String field:receipt.keySet()) assertEquals(after.get(field),receipt.get(field),field);
+        } else {
+            assertEquals("NOT_ELIGIBLE",write.envelope().path("code").asText());
+            assertEquals(terms,after);
+        }
+        System.out.println("OBSERVED_SUPPLY status="+write.status()+" code="+write.envelope().path("code").asText()
+                +" revision="+after.get("revision")+" accepted="+after.get("accepted"));
+    }
     private void discoverBeforeAssignment(ConfirmedPrice pair) throws Exception {
         // No command may be pending. The driver rejects any nonempty inbox or request other than discovery GETs.
         assertNotNull(ordinaryInbox);assertEquals(2,sessions.size());assertNotEquals(lead,worker);
@@ -2193,11 +2220,19 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 assertEquals(advertised,nativeService.verifiedRoute(executor,template())!=null);
                 System.out.println("MIXED_DISCOVERY provider="+i+" ordinary=200 team=200 advertised="+advertised+" state="+row.get("status").asText());
                 if(advertised) admitted++;
-                supply(label,true,0,advertised?200:409,"",slot(label),"observed-supply-"+label);
+                verifyObservedSupply(label,executor,advertised);
             }
             assertEquals(admitted,db.queryForObject("SELECT COUNT(*) FROM agent_team_capability",Integer.class));
             assertEquals(admitted,db.queryForObject("SELECT COUNT(*) FROM economy_team_offer WHERE accepted=1",Integer.class));
+            assertEquals(admitted,db.queryForObject("SELECT COUNT(*) FROM agent_team_supply_receipt",Integer.class));
             assertTeamPreviews(pair,"observed-route-",admitted==2);
+            String path="@"+taskPath();
+            assertRanked(request(path+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,200),true);
+            var intent=Map.<String,Object>of("expectedTaskVersion","1","agentIds",List.of("agt_"+"a".repeat(32),SKILLED));
+            var fresh=assertScopedPrice(request(path+"/quotes","post-discovery-single",intent,OWNER,PAYER,200));
+            assertNotEquals(pair.single().get("quoteId"),fresh.get("quoteId"));
+            assertEquals(pair.result(),request(path+"/quotes","after-baseline",intent,OWNER,PAYER,200));
+            System.out.println("POST_DISCOVERY admitted="+admitted+" singleWen=7 replay=1");
             assertUnsigned();
         } finally { process.destroy(); }
     }
