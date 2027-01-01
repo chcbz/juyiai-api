@@ -837,7 +837,10 @@ class HostingRentRenewalMySqlTest {
 
     @Test void releasedPublicInstanceIsDiscoveredAndAttachedWithoutReplacingPublicData() {
         seedRuntimeProjection();
+        var previous=runtimeProjection.findBoundDisplay("tenant","client","old-owner","agent",7);
+        assertEquals("公示名",previous.name()); assertEquals("busy",previous.status());
         assertEquals(1,runtimeProjection.clearBindingAfterUnbind(1,"agent",7,"client","old-owner",100));
+        assertNull(runtimeProjection.findBoundDisplay("tenant","client","old-owner","agent",7));
         assertEquals("old-installation", jdbc.queryForObject(
                 "SELECT runtime_installation_id FROM agent_runtime WHERE id=1", String.class));
         new org.springframework.transaction.support.TransactionTemplate(manager).executeWithoutResult(tx -> {
@@ -852,6 +855,11 @@ class HostingRentRenewalMySqlTest {
         assertEquals("agent",row.get("agent_id"));assertEquals("wuyong",row.get("persona_code"));
         assertEquals("吴用",row.get("persona_name"));assertEquals("client",row.get("client_id"));
         assertEquals("new-owner",row.get("owner_jiacn"));assertEquals(8L,((Number)row.get("binding_id")).longValue());
+        assertNull(runtimeProjection.findBoundDisplay("tenant","client","old-owner","agent",7));
+        assertNull(runtimeProjection.findBoundDisplay("tenant","client","old-owner","agent",8));
+        assertNull(runtimeProjection.findBoundDisplay("tenant","client","new-owner","agent",7));
+        var current=runtimeProjection.findBoundDisplay("tenant","client","new-owner","agent",8);
+        assertEquals(previous.name(),current.name()); assertEquals("offline",current.status());
         assertNull(row.get("endpoint"));assertNull(row.get("token_hash"));assertNull(row.get("current_task_title"));
         for (String column : List.of("runtime_installation_id", "runtime_host_id", "runtime_instance_id",
                 "runtime_session_generation")) assertNull(row.get(column), column);
@@ -927,13 +935,13 @@ class HostingRentRenewalMySqlTest {
                     current_task_title VARCHAR(100), error_message VARCHAR(100), status VARCHAR(20),
                     last_seen_at BIGINT, update_time BIGINT,
                     runtime_installation_id VARCHAR(100), runtime_host_id VARCHAR(100),
-                    runtime_instance_id VARCHAR(100), runtime_session_generation BIGINT
+                    runtime_instance_id VARCHAR(100), runtime_session_generation BIGINT, name VARCHAR(100)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin
                 """);
         jdbc.update("""
                 INSERT INTO agent_runtime VALUES (1,'agent','tenant','client','old-owner','wuyong','吴用',7,
                     'private-endpoint','private-token','old-task','private-title','private-error','busy',1,1,
-                    'old-installation','old-host','old-instance',7)
+                    'old-installation','old-host','old-instance',7,'公示名')
                 """);
     }
 

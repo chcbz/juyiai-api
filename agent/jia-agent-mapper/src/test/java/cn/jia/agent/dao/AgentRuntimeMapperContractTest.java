@@ -113,7 +113,7 @@ class AgentRuntimeMapperContractTest {
         String set = sql.substring(sql.indexOf(" set "), sql.indexOf(" where "));
 
         for (String column : new String[] {
-                "client_id", "owner_jiacn", "persona_code", "persona_name", "binding_id",
+                "owner_jiacn", "binding_id",
                 "endpoint", "token_hash", "current_task_id", "current_task_title", "error_message"}) {
             assertTrue(set.contains(column + " = null"), column + ": " + set);
         }
@@ -123,6 +123,10 @@ class AgentRuntimeMapperContractTest {
         assertExactParameter(sql, "agent_id", "agentid");
         assertExactParameter(sql, "client_id", "clientid");
         assertExactParameter(sql, "owner_jiacn", "ownerjiacn");
+        // Re-invitation resolves the retained public instance by tenant, client and persona.
+        for (String column : new String[] {"agent_id", "client_id", "persona_code", "persona_name"}) {
+            assertColumnNotAssigned(set, column);
+        }
         assertColumnNotAssigned(set, "name");
         assertColumnNotAssigned(set, "abilities");
         assertColumnNotAssigned(set, "tenant_id");
@@ -163,7 +167,7 @@ class AgentRuntimeMapperContractTest {
     private static void assertColumnNotAssigned(String setClause, String column) {
         assertFalse(java.util.Arrays.stream(setClause.substring(" set ".length()).split(","))
                 .map(String::strip)
-                .anyMatch(assignment -> assignment.startsWith(column + " =")), column);
+                .anyMatch(assignment -> assignment.split("=", 2)[0].strip().equals(column)), column);
     }
 
     private static void assertExactParameter(String sql, String column, String parameter) {
