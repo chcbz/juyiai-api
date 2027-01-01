@@ -179,6 +179,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private ChatTaskDeliveryReviewReadService reviewReads;
     private ChatTaskDeliveryReviewService reviewDecisions;
     private AgentTaskArtifactContentService artifactContents;
+    private final AtomicBoolean failAfterAcceptanceEvent=new AtomicBoolean();
     private ChatTypedReviewContextStore reviewContexts;
     private ChatCompletedMessageSourceService messageSources;
     private ChatTaskDispatchOriginService dispatchOrigins;
@@ -2583,7 +2584,36 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(5,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge WHERE state='HELD'",Integer.class));
         assertEquals(7,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
         String key="accept-text";
-        var receipt=client.call(path+"operations",key,command,OWNER,PAYER,200,"E0");
+        int before=db.queryForObject("SELECT COUNT(*) FROM agent_task_event WHERE task_id=?",Integer.class,task);
+        failAfterAcceptanceEvent.set(true);
+        client.call(path+"operations",key,command,OWNER,PAYER,503,"DELIVERY_REVIEW_STORAGE_UNAVAILABLE");
+        assertFalse(failAfterAcceptanceEvent.get());
+        var pending=client.call(path+"operations/request",key,null,OWNER,PAYER,200,"E0");
+        assertEquals("PROCESSING",pending.path("state").asText());assertEquals("REVIEWING",pending.path("taskState").asText());
+        assertEquals("SUBMITTED",pending.path("deliveryState").asText());
+        assertEquals(view.path("taskVersion"),pending.path("taskVersion"));assertEquals(batch.path("deliveryVersion"),pending.path("deliveryVersion"));
+        client.call(path+"operations",key,changed,OWNER,PAYER,409,"DELIVERY_REVIEW_IDEMPOTENCY_CONFLICT");
+        assertEquals(before,db.queryForObject("SELECT COUNT(*) FROM agent_task_event WHERE task_id=?",Integer.class,task));
+        assertEquals("submitted",db.queryForObject("SELECT status FROM agent_task_work_item WHERE task_id=?",String.class,task));
+        assertEquals(5,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge WHERE state='HELD' AND terminal_transaction_id IS NULL",Integer.class));
+        assertEquals(7,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
+        assertEquals(1977,balance("test-wallet"));
+        // Both clients explicitly resume the original approval. GET and a changed body cannot resume it.
+        var startReviews=new CyclicBarrier(2);
+        Callable<tools.jackson.databind.JsonNode> resume=()->{
+            startReviews.await(10,TimeUnit.SECONDS);
+            return client.call(path+"operations",key,command,OWNER,PAYER,200,"E0");
+        };
+        tools.jackson.databind.JsonNode receipt;
+        try(var pool=Executors.newFixedThreadPool(2)) {
+            var first=pool.submit(resume);var second=pool.submit(resume);
+            receipt=first.get(30,TimeUnit.SECONDS);assertEquals(receipt,second.get(30,TimeUnit.SECONDS));
+        }
+        assertEquals(pending.path("operationId"),receipt.path("operationId"));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_task_event WHERE task_id=? AND event_type=?",
+                Integer.class,task,cn.jia.agent.common.TaskEventType.FORMAL_DELIVERY_ACCEPTED));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM chat_task_delivery_review_operation WHERE task_id=? AND state='COMMITTED'",Integer.class,task));
+        System.out.println("POINT_RECOVERY rolledBack=1 readOnly=1 conflictingBody=1 sameKeyResumes=2 acceptedEvents=1");
         assertEquals("COMMITTED",receipt.path("state").asText());assertEquals("ACCEPTED",receipt.path("deliveryState").asText());
         assertEquals("COMPLETED",receipt.path("taskState").asText());assertEquals(accept.deliveryId(),receipt.path("deliveryId").asText());
         assertEquals(receipt,client.call(path+"operations",key,command,OWNER,PAYER,200,"E0"));
@@ -2596,6 +2626,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(8,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
         assertEquals(4,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge WHERE state='HELD'",Integer.class));
         assertEquals(1977,balance("test-wallet"));assertInstallationSettled();
+        var completed=client.call(path+"context",null,null,OWNER,PAYER,200,"E0");
+        assertEquals("COMPLETED",completed.path("taskState").asText());
+        assertEquals("ACCEPTED",completed.path("currentDelivery").path("state").asText());
+        assertEquals(batch.path("deliveryId"),completed.path("currentDelivery").path("deliveryId"));
+        assertEquals(List.of("VIEW"),new ObjectMapper().convertValue(completed.path("currentDelivery").path("allowedActions"),List.class));
         System.out.println("POINT_ACCEPTED committed=1 replay=1 foreignDenied=6 wrongDigest=1 capturedWen=4 heldWen=19");
     }
 
@@ -2686,7 +2721,17 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         submit.setTeams(store);
         var benchmarks=transactional(new cn.jia.economy.service.impl.TaskBenchmarkAdmissionService(
                 sql.getMapper(cn.jia.economy.mapper.TaskBenchmarkMapper.class),new ObjectMapper()),TaskBenchmarkAdmission.class);
-        var decide=new AgentTaskFormalDeliveryDecisionServiceImpl(rows,meta,members,work,tx,writer,billing,benchmarks,executions,partition);
+        AgentTaskEventWriter decisionWriter=command->{
+            var event=writer.append(command);
+            if(cn.jia.agent.common.TaskEventType.FORMAL_DELIVERY_ACCEPTED.equals(command.getEventType())
+                    && failAfterAcceptanceEvent.compareAndSet(true,false)) {
+                assertEquals("CAPTURED",db.queryForObject("SELECT state FROM economy_task_charge WHERE task_id=?",String.class,command.getTaskId()));
+                assertEquals("accepted",db.queryForObject("SELECT state FROM agent_task_formal_delivery WHERE task_id=?",String.class,command.getTaskId()));
+                throw new org.springframework.dao.DataAccessResourceFailureException("isolated acceptance event fault");
+            }
+            return event;
+        };
+        var decide=new AgentTaskFormalDeliveryDecisionServiceImpl(rows,meta,members,work,tx,decisionWriter,billing,benchmarks,executions,partition);
         decide.setTeams(store);
         var decisions=transactional(decide,AgentTaskFormalDeliveryDecisionService.class);
         var promotion=new AgentSelectedOutputFinalizationServiceImpl(db,tx,assignments,leases,states,contents,
