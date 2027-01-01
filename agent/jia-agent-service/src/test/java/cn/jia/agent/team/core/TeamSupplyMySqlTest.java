@@ -38,11 +38,25 @@ class TeamSupplyMySqlTest extends SkillManagementMySqlFixture {
     private MockEnvironment env;
     private TeamSupplyService supply;
     private boolean badAppend;
+    private int versionReads,rateReads;
 
     @BeforeEach void setup() throws Exception {
         String schema="supply_"+UUID.randomUUID().toString().replace("-","");
         admin.execute("CREATE DATABASE "+schema+" CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin");
-        var ds=source(schema); db=new JdbcTemplate(ds); tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
+        var ds=source(schema);
+        db=new JdbcTemplate(ds) {
+            @Override public <T> List<T> query(String sql,org.springframework.jdbc.core.RowMapper<T> mapper,Object... args) {
+                var rows=super.query(sql,mapper,args);
+                if (sql.contains("FROM economy_team_offer")) versionReads++;
+                return rows;
+            }
+            @Override public <T> List<T> queryForList(String sql,Class<T> type,Object... args) {
+                var rows=super.queryForList(sql,type,args);
+                if (sql.contains("FROM economy_team_fee")) rateReads++;
+                return rows;
+            }
+        };
+        tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
         new TeamPlanSchemaInitializer(db).afterPropertiesSet();
         db.execute("CREATE TABLE economy_team_fee(tenant_id VARCHAR(50),client_id VARCHAR(50),fee_revision VARCHAR(100),fee_bps INT)");
         db.update("INSERT INTO economy_team_fee VALUES (?,'client','fee1',500)",TENANT);
@@ -215,6 +229,32 @@ class TeamSupplyMySqlTest extends SkillManagementMySqlFixture {
         approval.put("validUntilMs","1"); configure(); String expired=digest();
         assertThrows(TeamFailure.class,()->write(KEY,expired,0,true));
         assertEquals(0,offers()); verifyNoInteractions(hosting,evidence);
+    }
+
+    @Test void listReadsLatestPositionsTogetherAndEachFeeRevisionOncePerRequest() {
+        var change=new HashMap<>(approval); change.put("approvalId","notice_change"); change.put("slot","change");
+        var copy=new HashMap<>(approval); copy.put("approvalId","campaign_copy"); copy.put("template","campaign:1");
+        copy.put("slot","copy"); copy.put("feeRevision","fee2");
+        env.setProperty(CONFIG,TeamJson.canonical(List.of(copy,change,approval)));
+        db.update("INSERT INTO economy_team_fee VALUES (?,'client','fee2',900)",TENANT);
+        var rows=list();
+        assertEquals(List.of(APPROVAL,"notice_change","campaign_copy"),rows.stream().map(r->r.get("approvalId")).toList());
+        assertEquals(List.of(500,500,900),rows.stream().map(r->r.get("feeBps")).toList());
+        assertEquals(1,versionReads); assertEquals(2,rateReads);
+        String baseDigest=(String)rows.getFirst().get("approvalDigest");
+        write(KEY,baseDigest,0,true);
+        tx.execute(st->supply.write(OWNER,AGENT,"notice_change",NEXT,(String)rows.get(1).get("approvalDigest"),0,true));
+        write("supply-request-003",baseDigest,1,false);
+        db.update("DELETE FROM economy_team_fee WHERE fee_revision='fee2'");
+        versionReads=rateReads=0;
+        var updated=list();
+        assertEquals(List.of("2","1"),updated.stream().map(r->r.get("revision")).toList());
+        assertEquals(List.of(false,true),updated.stream().map(r->r.get("accepted")).toList());
+        assertEquals(1,versionReads); assertEquals(2,rateReads);
+        env.setProperty(CONFIG,"[]"); versionReads=rateReads=0;
+        var retired=list(); assertEquals(1,retired.size());
+        assertEquals("notice_change",retired.getFirst().get("approvalId")); assertEquals(true,retired.getFirst().get("withdrawOnly"));
+        assertEquals(1,versionReads); assertEquals(0,rateReads);
     }
 
     @Test void listNeverProjectsAnotherAgentAndOneKeyCannotConfirmTwoApprovals() {

@@ -227,14 +227,16 @@ public class TeamSupplyService {
             binding=identities.activeBindingsForCandidates(owner.tenantId(),owner.clientId(),owner.ownerJiacn(),Set.of(agent)).get(agent);
         } catch (AgentBizException denied) { throw missing(); }
         if (binding==null || binding<=0) throw missing();
-        var bySlot=new HashMap<List<String>,TeamSupplyApproval>();
-        for (var a:approved) if (a.member().bindingId()==binding) bySlot.put(List.of(a.template(),a.member().slot()),a);
+        var bySlot=new HashMap<Position,TeamSupplyApproval>();
+        for (var a:approved) if (a.member().bindingId()==binding) bySlot.put(new Position(a.template(),a.member().slot()),a);
+        var versions=latestVersions(owner,agent,binding,POSITIONS);
+        var rates=new HashMap<String,OptionalInt>();
         var result=new ArrayList<Map<String,Object>>();
-        for (var template:TeamTemplates.ALL) for (var slot:template.slots()) {
-            var current=latest(owner,agent,binding,template.id(),slot);
-            var a=bySlot.get(List.of(template.id(),slot));
+        for (var position:POSITIONS) {
+            var current=versions.getOrDefault(position,UNPUBLISHED);
+            var a=bySlot.get(position);
             // Do not let a retired tariff hide the last withdrawable snapshot.
-            var rate=a==null?OptionalInt.empty():tariff(owner,a);
+            var rate=a==null?OptionalInt.empty():rates.computeIfAbsent(a.feeRevision(),ignored->tariff(owner,a));
             if (rate.isPresent()) {
                 var row=terms(owner,a,current,rate.getAsInt());
                 result.add(row);
@@ -254,9 +256,12 @@ public class TeamSupplyService {
     // MONEY sequences a slot across ownership changes. Only the sequence is public to a
     // successor; attach consent exclusively for the same owner, binding and latest offer.
     private record Version(long revision,String digest,Original original) {}
-    private Version latest(Scope owner,String agent,long binding,String template,String slot) {
-        var rows=db.query("""
-                SELECT o.revision_no,r.approval_digest,r.approval_json,r.fee_bps
+    private static final Version UNPUBLISHED=new Version(0,null,null);
+    private record Position(String template,String slot) {}
+    private static final List<Position> POSITIONS=TeamTemplates.ALL.stream()
+            .flatMap(t->t.slots().stream().map(slot->new Position(t.id(),slot))).toList();
+    private static final String LATEST="""
+                SELECT o.revision_no,r.approval_digest,r.approval_json,r.fee_bps,o.template_id,o.slot_id
                 FROM economy_team_offer o LEFT JOIN agent_team_supply_receipt r
                   ON r.tenant_id=o.tenant_id AND r.client_id=o.client_id AND r.offer_id=o.offer_id
                   AND r.agent_id=o.agent_id AND r.template_id=o.template_id AND r.slot=o.slot_id AND r.revision_no=o.revision_no
@@ -264,19 +269,30 @@ public class TeamSupplyService {
                   AND r.accepted=1 AND o.accepted=1
                 WHERE o.tenant_id=? AND o.client_id=? AND o.agent_id=? AND o.template_id=? AND o.slot_id=?
                 ORDER BY o.revision_no DESC LIMIT 1 FOR SHARE
-                """,(r,i)->{
+                """;
+    private Version latest(Scope owner,String agent,long binding,String template,String slot) {
+        var position=new Position(template,slot);
+        return latestVersions(owner,agent,binding,List.of(position)).getOrDefault(position,UNPUBLISHED);
+    }
+    // One locking index seek per declared position, including retired approvals. No history scan.
+    private Map<Position,Version> latestVersions(Scope owner,String agent,long binding,List<Position> positions) {
+        var args=new ArrayList<>();
+        for (var p:positions) Collections.addAll(args,owner.ownerJiacn(),binding,owner.tenantId(),owner.clientId(),agent,p.template(),p.slot());
+        String sql=positions.size()==1?LATEST:String.join(" UNION ALL ",Collections.nCopies(positions.size(),"("+LATEST+")"));
+        var rows=db.query(sql,(r,i)->{
+            var position=new Position(r.getString(5),r.getString(6));
             String digest=r.getString(2);
             Original original=null;
             if (digest!=null) {
                 var a=TeamSupplyApproval.parse(TeamJson.object(r.getString(3)));
                 int bps=r.getInt(4);
                 if (!a.member().agentId().equals(agent) || !a.member().ownerJiacn().equals(owner.ownerJiacn())
-                        || a.member().bindingId()!=binding || !a.template().equals(template) || !a.member().slot().equals(slot)
+                        || a.member().bindingId()!=binding || !a.template().equals(position.template()) || !a.member().slot().equals(position.slot())
                         || !a.digest(owner,bps).equals(digest)) throw unavailable();
                 original=new Original(a,bps);
             }
-            return new Version(r.getLong(1),digest,original);
-        },owner.ownerJiacn(),binding,owner.tenantId(),owner.clientId(),agent,template,slot);
-        return rows.isEmpty()?new Version(0,null,null):rows.getFirst();
+            return Map.entry(position,new Version(r.getLong(1),digest,original));
+        },args.toArray());
+        return rows.stream().collect(java.util.stream.Collectors.toMap(Map.Entry::getKey,Map.Entry::getValue));
     }
 }

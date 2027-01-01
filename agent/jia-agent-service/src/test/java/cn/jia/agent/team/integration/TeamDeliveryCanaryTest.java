@@ -2336,9 +2336,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     }
     // Use the same list -> consent -> receipt path as the provider panel. A generic
     // conflict (e.g. stale terms) is not evidence that execution admission worked.
-    private void verifyObservedSupply(String label,TeamState.Executor executor,boolean advertised) throws Exception {
+    private void verifyObservedSupply(String label,TeamState.Executor executor,boolean advertised,String stage) throws Exception {
         String owner=executor.ownerJiacn(),user="user-"+owner,peer=owner.equals(lead)?worker:lead;
-        String path=supplyPath(label),list=path.substring(0,path.lastIndexOf('/')),key="observed-supply-"+label;
+        String path=supplyPath(label),list=path.substring(0,path.lastIndexOf('/')),key=stage+"-supply-"+label;
         var terms=request(path,"",null,owner,user,200);
         assertEquals(executor.agentId(),terms.get("agentId"));assertEquals(slot(label),terms.get("slot"));
         assertEquals("0",terms.get("revision"));assertEquals(false,terms.get("accepted"));
@@ -2358,10 +2358,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals("NOT_ELIGIBLE",write.envelope().path("code").asText());
             assertEquals(terms,after);
         }
-        System.out.println("OBSERVED_SUPPLY status="+write.status()+" code="+write.envelope().path("code").asText()
+        System.out.println(stage+"_SUPPLY status="+write.status()+" code="+write.envelope().path("code").asText()
                 +" revision="+after.get("revision")+" accepted="+after.get("accepted"));
     }
-    private void discoverBeforeAssignment(ConfirmedPrice pair) throws Exception {
+    private Set<String> discoverBeforeAssignment(ConfirmedPrice pair) throws Exception {
         // No command may be pending. The driver rejects any nonempty inbox or request other than discovery GETs.
         assertNotNull(ordinaryInbox);assertEquals(2,sessions.size());assertNotEquals(lead,worker);
         int before=ordinaryQueueReads.get();
@@ -2378,7 +2378,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             var results=json.readTree(process.getInputStream().readAllBytes());
             assertTrue(results.isArray());assertEquals(2,results.size());
             assertEquals(2,ordinaryQueueReads.get()-before);
-            int admitted=0;
+            var confirmed=new HashSet<String>();
             for(int i=0;i<results.size();i++) {
                 var row=results.get(i);String label=agents().get(i),id="agt_"+label.repeat(32);
                 assertEquals(200,row.path("ordinary").asInt());assertEquals(200,row.path("team").asInt());
@@ -2387,9 +2387,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 var executor=new TeamState.Executor(TENANT,CLIENT,provider(id),id,binding(id));
                 assertEquals(advertised,nativeService.verifiedRoute(executor,template())!=null);
                 System.out.println("MIXED_DISCOVERY provider="+i+" ordinary=200 team=200 advertised="+advertised+" state="+row.get("status").asText());
-                if(advertised) admitted++;
-                verifyObservedSupply(label,executor,advertised);
+                verifyObservedSupply(label,executor,advertised,"OBSERVED");
+                if(advertised) confirmed.add(label);
             }
+            int admitted=confirmed.size();
             assertEquals(admitted,db.queryForObject("SELECT COUNT(*) FROM agent_team_capability",Integer.class));
             assertEquals(admitted,db.queryForObject("SELECT COUNT(*) FROM economy_team_offer WHERE accepted=1",Integer.class));
             assertEquals(admitted,db.queryForObject("SELECT COUNT(*) FROM agent_team_supply_receipt",Integer.class));
@@ -2402,6 +2403,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals(pair.result(),request(path+"/quotes","after-baseline",intent,OWNER,PAYER,200));
             System.out.println("POST_DISCOVERY admitted="+admitted+" singleWen=7 replay=1");
             assertUnsigned();
+            return confirmed;
         } finally { process.destroy(); }
     }
     private void assertNotTeamSupply(ConfirmedPrice pair) throws Exception {
@@ -2629,7 +2631,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var prior=request("@/agent/hall/submissions/request","pair-submit",null,OWNER,PAYER,200);
         assertEquals(Map.of("taskId",scope.taskId(),"taskVersion","1"),prior.get("task"));
         assertNotTeamSupply(pair);
-        discoverBeforeAssignment(pair);
+        var confirmed=discoverBeforeAssignment(pair);
         var client=new PointClient();
         var prices=cycleInstalledSkill(pair,inline,client);
         assertEquals(firstSkillSweep,nextSkillSweep());assertTrue(firstSkillSweep>System.currentTimeMillis());
@@ -2673,11 +2675,33 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         deliverDiscussions();
         String accepted=deliverFormattedText(client,quick);
         cancelAnsweredOrders(client,accepted,List.of(pairId,inlineId,backlogId,liveId));
-        compareInstalledProviders(client,product,installed.scopePattern().getFirst().installId());
+        compareInstalledProviders(client,product,installed.scopePattern().getFirst().installId(),confirmed);
+    }
+
+    // A second installed and priced provider does not confer permission to run a team.
+    private void verifyInstalledSupply(Set<String> confirmed) throws Exception {
+        int admitted=confirmed.size();
+        for (String label:agents()) {
+            String id="agt_"+label.repeat(32),owner=provider(id);
+            if (confirmed.contains(label)) {
+                var receipt=request(supplyPath(label)+"/request","OBSERVED-supply-"+label,null,owner,"user-"+owner,200);
+                assertEquals("1",receipt.get("revision"));assertEquals(true,receipt.get("accepted"));
+                continue; // Never reconfirm an existing offer to probe current eligibility.
+            }
+            var executor=new TeamState.Executor(TENANT,CLIENT,owner,id,binding(id));
+            boolean advertised=nativeService.verifiedRoute(executor,template())!=null;
+            verifyObservedSupply(label,executor,advertised,"INSTALLED");
+            if (advertised) admitted++;
+        }
+        for (String table:List.of("agent_team_capability","economy_team_offer","agent_team_supply_receipt"))
+            assertEquals(admitted,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+        for (String table:List.of("agent_team_run","economy_team_allocation"))
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+        System.out.println("DUAL_ADMISSION priced=2 prior="+confirmed.size()+" admitted="+admitted+" runs=0 allocations=0");
     }
 
     // Same product and tariff, independent buyers, installations, registrations and signed quotes.
-    private void compareInstalledProviders(PointClient client,ManagedOrderSkill.Published product,String firstInstall) throws Exception {
+    private void compareInstalledProviders(PointClient client,ManagedOrderSkill.Published product,String firstInstall,Set<String> confirmed) throws Exception {
         Path root=Files.createTempDirectory(httpDirectory,"second-provider");
         try(var peer=new cn.jia.chat.handler.SkillManagementNodePeer(root)) {
             assertNotEquals(provider(SKILLED),provider(SECOND_AGENT));
@@ -2705,7 +2729,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             for(int i=0;i<ids.size();i++) assertPublishedPrice(prices.get(i),ids.get(i),id,4);
             var a=prices.getFirst();var b=prices.getLast();
             assertNotEquals(a.get("quoteId"),b.get("quoteId"));assertEquals(a.get("recommendationId"),b.get("recommendationId"));
+            verifyInstalledSupply(confirmed);
             assertEquals(1996,balance("test-wallet"));
+            assertEquals(batch,request(path+"/quotes","two-installed",intent,OWNER,PAYER,200));
             var old=new AgentTaskExecutionGrantService.Payment(PAYER,(String)a.get("quoteId"),(String)a.get("recommendationId"));
             secondProvider.setEnabled(false,()->{
                 var denied=assertThrows(AgentTaskExecutionGrantException.class,()->assignments.assignForDeliberation(
