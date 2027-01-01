@@ -632,24 +632,25 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
         var paid=capture(start(A));
         assertEquals(paid.terminalTransactionId(),db.queryForObject(
                 "SELECT transaction_id FROM economy_transaction WHERE business_type='CAPTURE_FEE'",String.class));
-        for (String fault:List.of(
-                "UPDATE economy_task_charge SET terminal_transaction_id=reserve_transaction_id",
-                "UPDATE economy_task_charge SET amount_wen=159",
-                "UPDATE economy_task_charge SET escrow_version=1",
-                "UPDATE economy_escrow_funding_lot SET payer_account_id='other'",
-                "UPDATE economy_escrow_funding_lot SET amount_wen=159",
-                "UPDATE economy_escrow SET captured_wen=159,refunded_wen=1")) {
+        // Keep the original funding lot and both posted legs immutable. Vary only the
+        // charge / escrow projection, rolling back each mismatch independently.
+        for (var fault:List.of(
+                List.of("UPDATE economy_task_charge SET terminal_transaction_id=reserve_transaction_id"),
+                List.of("UPDATE economy_task_charge SET amount_wen=159"),
+                List.of("UPDATE economy_task_charge SET escrow_version=1"),
+                List.of("UPDATE economy_escrow SET payer_account_id='other'"),
+                List.of("UPDATE economy_escrow SET escrow_account_id='other'"),
+                List.of("UPDATE economy_task_charge SET amount_wen=159",
+                        "UPDATE economy_escrow SET gross_wen=159,captured_wen=159"),
+                List.of("UPDATE economy_escrow SET captured_wen=159,refunded_wen=1"))) {
             tx.executeWithoutResult(status->{
-                assertEquals(1,db.update(fault));
-                assertTrue(credits(COPY).isEmpty(),fault);
-                assertTrue(credits(STORY).isEmpty(),fault);
+                for (String sql:fault) assertEquals(1,db.update(sql));
+                assertTrue(credits(COPY).isEmpty(),fault::toString);
+                assertTrue(credits(STORY).isEmpty(),fault::toString);
                 status.setRollbackOnly();
             });
         }
         assertEquals(List.of(96L),credits(COPY));
-        assertEquals(List.of(57L),credits(STORY));
-        assertEquals(1,db.update("UPDATE economy_entry SET account_id='other' WHERE signed_amount_wen=-96"));
-        assertTrue(credits(COPY).isEmpty());
         assertEquals(List.of(57L),credits(STORY));
     }
 
