@@ -595,6 +595,7 @@ tasks.register('skillManagementWire', Test) {
         includeTestsMatching 'cn.jia.chat.service.ChatMaterialsLockOrderMySqlTest'
         includeTestsMatching 'cn.jia.chat.service.WorkspaceProjectionQueryMySqlTest'
         includeTestsMatching 'cn.jia.chat.handler.SkillManagementWireMySqlTest.firstInstallResultsAndRegistrationDriveRealCommittedClosedLoop'
+        includeTestsMatching 'cn.jia.chat.handler.SkillManagementWireMySqlTest.configuredPartitionPublishesAfterNativeHttpAndLiveCatalog'
         includeTestsMatching 'cn.jia.chat.handler.SkillManagementWireMySqlTest.persistentProofRevocationAndRuntimeIdentityDriftRejectAckAndResultWithoutSqlMutation'
         includeTestsMatching 'cn.jia.chat.handler.SkillManagementWireMySqlTest.currentProtocolRejectsWrongIdentityAttemptFenceEpochAndCorrelationWithNoSqlEffects'
         includeTestsMatching 'cn.jia.chat.handler.SkillManagementWireMySqlTest.validlyRehashedContradictorySameMessageIdCannotReplaceCommittedReceiptOrFinancialFacts'

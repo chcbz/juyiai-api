@@ -26,6 +26,17 @@ class GreyStartupSafetyConfigurationTest {
         }
     }
 
+    @Test void greyPackageStoresFollowTheirOwnLocalStateRoot() throws IOException {
+        for(var entry:Map.of("grey","/tmp/juyiai-grey","minimal-grey","/tmp/cyf-gray-minimal").entrySet()) {
+            var env=new org.springframework.mock.env.MockEnvironment();
+            env.getPropertySources().addLast(new ResourcePropertySource("classpath:application-"+entry.getKey()+".properties"));
+            String property="economy.skill.marketplace.package-store-root";
+            assertEquals(entry.getValue()+"/skill-packages",env.getRequiredProperty(property));
+            env.setProperty("CYF_LOCAL_STATE_ROOT","/private/fixture");
+            assertEquals("/private/fixture/skill-packages",env.getRequiredProperty(property));
+        }
+    }
+
     @Test void localProfileBootsAndProductionDoesNotInstallGreyGuard() throws IOException {
         start(Map.of(), "grey");
         start(Map.of("cyf.security.fixed-tenant.enabled", "false", "CYF_BUSINESS_TENANT_ID", "0"), "prod");

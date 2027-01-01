@@ -135,6 +135,10 @@ class MinimalGreyTenantRouteFilterTest {
             assertFalse(through(filter,"POST",path,"team-2"));
             for(String route:java.util.List.of("/agent/tasks/082/quotes","/agent/tasks/82/assign","/agent/tasks/82/quotes/confirm","/economy/pay"))
                 assertFalse(through(filter,"POST",route,null));
+            for(String route:java.util.List.of("/economy/capabilities","/agent/skill-products","/agent/agt_sm/skills",
+                    "/internal/agent/skill-installations/si_demo/package"))assertFalse(through(filter,"GET",route,null));
+            for(String route:java.util.List.of("/agent/skill-orders/quotes","/agent/agt_sm/skill-changes",
+                    "/internal/agent/skill-management/results"))assertFalse(through(filter,"POST",route,null));
             var post=new MockHttpServletRequest("POST",path);post.setQueryString("owner=other");
             filter.doFilter(post,new MockHttpServletResponse(),(r,s)->fail());
             ctx.setJiacn("other");assertFalse(through(filter,"POST",path,null));ctx.setJiacn("buyer");

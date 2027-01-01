@@ -428,7 +428,7 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
                         null,cn.jia.agent.requirement.ConfirmedScope.ValueType.INTEGER,"unit/items",null,Set.of())),
                 List.of(new cn.jia.agent.skill.quote.CapabilityQuoteSpec.Bucket("all",Map.of("inputs",new cn.jia.agent.skill.quote.CapabilityQuoteSpec.Range("0",null,Set.of())))));
     }
-    @Tag("fixed-partition") @Test void configuredPartitionInstallsAndExposesOnlyLivePricedSkill() throws Exception {
+    protected byte[] publishPricedInstruction() throws Exception {
         String tenant=ACTOR.tenantId(),client=ACTOR.clientId();
         var publicationScope=new cn.jia.agent.service.PositionAuthority.Scope(ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn());
         var publicationGrant=new cn.jia.agent.service.PositionAuthority.Grant("fixture-appointment",1,1,AGENT,1,null,true);
@@ -442,6 +442,11 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
                 spec.capabilityId(),spec.version(),spec.fields())),specs.requirementOptions(tenant,client));
         assertTrue(specs.requirementOptions("0",client).isEmpty());
         assertTrue(externalSkills(ACTOR.ownerJiacn()).isEmpty());
+        return archive;
+    }
+    @Tag("fixed-partition") @Test void configuredPartitionInstallsAndExposesOnlyLivePricedSkill() throws Exception {
+        String tenant=ACTOR.tenantId(),client=ACTOR.clientId();
+        var archive=publishPricedInstruction();var spec=exportSpec();
         var change=packageChange("INSTALL",null,"0","spv_pdf_2");
         byte[] original=jdbc.queryForObject("SELECT wire_payload FROM agent_outbox_event",byte[].class);
         runSkillSchedules();
@@ -767,7 +772,7 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
     private List<SkillManagementService.RecommendationSkill> indexablePurposes() {
         return service.indexableSkillPurposes(ACTOR.tenantId(),ACTOR.clientId(),AGENT);
     }
-    private SkillManagementService.RecommendationSkill assertExternalPurpose(String installation,String version) {
+    protected SkillManagementService.RecommendationSkill assertExternalPurpose(String installation,String version) {
         var skills=externalSkills(ACTOR.ownerJiacn());
         assertEquals(1,skills.size());
         var purpose=skills.getFirst();

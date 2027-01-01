@@ -50,12 +50,12 @@ public class SkillManagementWireMySqlTest extends SkillManagementTransactionTest
     }
     WebSocketSession socket(List<String> frames) throws Exception {
         var session=mock(WebSocketSession.class);when(session.getId()).thenReturn("sm-socket");when(session.isOpen()).thenReturn(true);
-        Map<String,Object> attrs=new HashMap<>();attrs.put("agentId",AGENT);attrs.put("jiacn",ACTOR.ownerJiacn());attrs.put("clientId",ACTOR.clientId());attrs.put("tenantId","0");attrs.put("runtimeInstanceId","runtime-1");
+        Map<String,Object> attrs=new HashMap<>();attrs.put("agentId",AGENT);attrs.put("jiacn",ACTOR.ownerJiacn());attrs.put("clientId",ACTOR.clientId());attrs.put("tenantId",ACTOR.tenantId());attrs.put("runtimeInstanceId","runtime-1");
         attrs.put(AgentRuntimeHandshakeInterceptor.PROOF_ATTRIBUTE,proof());when(session.getAttributes()).thenReturn(attrs);
         when(session.getHandshakeHeaders()).thenReturn(new org.springframework.http.HttpHeaders());
         doAnswer(call->{frames.add(((TextMessage)call.getArgument(0)).getPayload());return null;}).when(session).sendMessage(any());
         if(mockingDetails(authentication).isMock()) {
-            when(authentication.bind(eq("sm-socket"),any(),any())).thenReturn(new AgentRuntimeAuthenticationService.Receipt("native-runtime-v1","0",ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT,"runtime-1",runtime.getRuntimeInstallationId(),"host-1",1L,true));
+            when(authentication.bind(eq("sm-socket"),any(),any())).thenReturn(new AgentRuntimeAuthenticationService.Receipt("native-runtime-v1",ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT,"runtime-1",runtime.getRuntimeInstallationId(),"host-1",1L,true));
             when(authentication.isCurrentBinding(any(),any(),any(),any(),any(),any())).thenReturn(true);
         }
         return session;
@@ -76,19 +76,21 @@ public class SkillManagementWireMySqlTest extends SkillManagementTransactionTest
         assertTrue(replies.stream().noneMatch(f->"protocol.error".equals(read(f.getBytes(java.nio.charset.StandardCharsets.UTF_8),null).get("messageType"))),
             ()->"Registration produced an error; sent="+json(envelope)+" replies="+replies);
     }
-    Map<String,Object> installOverHttp() throws Exception {
+    Map<String,Object> installOverHttp() throws Exception {return installOverHttp(quoteData());}
+    private org.springframework.test.web.servlet.MockMvc http;
+    private Map<String,Object> installOverHttp(Map<String,Object> request) throws Exception {
         // MockMvc substitutes servlet transport only; the management service and all SQL,
         // posting, outbox and result consumers are the real fixture objects, not mocks.
         var retired=mock(SkillMarketplaceService.class);
         var controller=new SkillMarketplaceController(retired);controller.setManagement(service);
         List<HttpMessageConverter<?>> converters=new ArrayList<>();converters.add(new ByteArrayHttpMessageConverter());converters.add(new JacksonJsonHttpMessageConverter());
         new ApiEnvelopeJsonConfig().extendMessageConverters(converters);
-        var http=MockMvcBuilders.standaloneSetup(controller)
+        http=MockMvcBuilders.standaloneSetup(controller,new cn.jia.agent.api.SkillPackageController(service),
+                new cn.jia.agent.api.SkillManagementResultController(service))
             .setControllerAdvice(new ApiEnvelopeAdvice(),new ApiRequestEnvelopeAdvice(),new ExceptionHandlerAdvice())
             .setMessageConverters(converters.toArray(HttpMessageConverter[]::new)).addFilters(new RequestIdFilter()).build();
         var user=new JwtAuthenticationToken(Jwt.withTokenValue("synthetic").claim("tenant_id", ACTOR.tenantId()).header("alg","none").subject(ACTOR.actorId())
             .claim("client_id",ACTOR.clientId()).claim("jiacn",ACTOR.ownerJiacn()).build(),List.of());
-        var request=quoteData();
         var quote=http.perform(post("/agent/skill-orders/quotes").principal(user).contentType(MediaType.APPLICATION_JSON)
             .header("X-Request-Id","http-quote").header("Idempotency-Key","http-quote-key")
             .content(bytes(map("protocolVersion",1,"requestId","http-quote","data",request))))
@@ -100,6 +102,45 @@ public class SkillManagementWireMySqlTest extends SkillManagementTransactionTest
             .andExpect(status().isAccepted()).andExpect(header().string("Cache-Control","private, no-store")).andReturn();
         verifyNoInteractions(retired);
         return object(read(accepted.getResponse().getContentAsByteArray(),"ChangeResponse").get("data"));
+    }
+    private Map<String,Object> submitResult(AgentRuntimeAuthentication principal,Map<String,Object> envelope) throws Exception {
+        var request=map("protocolVersion",1,"requestId","http-result","data",envelope);
+        var response=http.perform(post("/internal/agent/skill-management/results").principal(principal)
+                .contentType(MediaType.APPLICATION_JSON).header("X-Request-Id","http-result").content(bytes(request)))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control","private, no-store")).andReturn();
+        var receipt=object(read(response.getResponse().getContentAsByteArray(),"HttpSuccess").get("data"));
+        validate("ResultReceipt",receipt);assertEquals(envelope.get("messageId"),receipt.get("correlationId"));
+        return receipt;
+    }
+    @org.junit.jupiter.api.Tag("fixed-partition") @Test void configuredPartitionPublishesAfterNativeHttpAndLiveCatalog() throws Exception {
+        var archive=publishPricedInstruction();
+        var handler=wire();var registry=new SkillExecutionSessionRegistry();handler.setSkillExecutionSessions(registry);
+        when(capabilities.lookup(any(),any())).thenAnswer(call->registry.lookup(call.getArgument(0),call.getArgument(1)));
+        var frames=new ArrayList<String>();var socket=socket(frames);handler.afterConnectionEstablished(socket);
+        register(handler,socket,null,frames);
+        doAnswer(call->handler.isManagedSkillSessionReady(call.getArgument(0),call.getArgument(1),call.getArgument(2),call.getArgument(3)))
+                .when(sessions).isReady(anyString(),anyString(),anyString(),any());
+        doAnswer(call->handler.dispatchManagedSkill(call.getArgument(0),call.getArgument(1),call.getArgument(2),call.getArgument(3),call.getArgument(4)))
+                .when(sessions).dispatch(anyString(),anyString(),anyString(),any(),any());
+        var request=quoteData();request.put("skillKey","pdf-export");request.put("targetProductVersionId","spv_pdf_2");
+        var change=installOverHttp(request);var id=text(object(change.get("target")),"skillInstallationId");
+        runSkillSchedules();assertEquals(command(change),object(read(frames.getLast().getBytes(java.nio.charset.StandardCharsets.UTF_8),"Command").get("data")));
+        var principal=mock(AgentRuntimeAuthentication.class);when(principal.isAuthenticated()).thenReturn(true);
+        when(principal.getPrincipal()).thenReturn(proof().scope());when(principal.getDetails()).thenReturn(proof());
+        http.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(
+                "/internal/agent/skill-installations/{id}/package",id).principal(principal))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control","private, no-store")).andExpect(content().bytes(archive));
+        submitResult(principal,result(change,evidence(change,"PREPARED",null)));
+        change=current(change);runSkillSchedules();
+        assertEquals(command(change),object(read(frames.getLast().getBytes(java.nio.charset.StandardCharsets.UTF_8),"Command").get("data")));
+        var applied=result(change,evidence(change,"APPLIED",null));var receipt=submitResult(principal,applied);
+        assertEquals(receipt,submitResult(principal,applied));assertEquals("VERIFYING",current(change).get("status"));
+        assertTrue(service.indexableSkillPurposes(ACTOR.tenantId(),ACTOR.clientId(),AGENT).isEmpty());
+        register(handler,socket,declaration(change,"2"),frames);
+        assertEquals("SUCCEEDED",current(change).get("status"));assertExternalPurpose(id,"2.0.0");
+        assertEquals(1,service.quoteCapabilities(scope(),runtime.getRuntimeInstallationId(),runtime.getRuntimeHostId()).size());
+        handler.afterConnectionClosed(socket,CloseStatus.NORMAL);
+        assertTrue(service.indexableSkillPurposes(ACTOR.tenantId(),ACTOR.clientId(),AGENT).isEmpty());
     }
     @Test void firstInstallResultsAndRegistrationDriveRealCommittedClosedLoop() throws Exception {
         var handler=wire();var registry=new SkillExecutionSessionRegistry();handler.setSkillExecutionSessions(registry);
