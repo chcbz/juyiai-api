@@ -31,6 +31,9 @@ class TeamReplacementMySqlTest extends SkillManagementMySqlFixture {
     private TeamStore store;
     private Current c;
     private TeamReplacement service;
+    private TeamOperations ops;
+    private final TeamPolicy policy=mock(TeamPolicy.class);
+    private final TeamCandidates candidates=mock(TeamCandidates.class);
     private int price=59;
     private static Target actor(String slot,String id,long binding) {
         return new Target(slot,new Executor("0","client","provider",id,binding),1,"cap","a".repeat(64),id,false);
@@ -51,16 +54,20 @@ class TeamReplacementMySqlTest extends SkillManagementMySqlFixture {
         db.update("INSERT INTO agent_task_meta VALUES ('0','client','buyer','task','a','a',1,1,'blocked',8,'team')");
         db.execute("CREATE TABLE probe(amount bigint)");
         var root=new AgentTaskMetaEntity().setTaskVersion(8L).setRewardStatus("blocked").setReviewRequired(false).setRiskLevel("low");
-        var policy=mock(TeamPolicy.class); var authority=mock(TeamAuthority.class); var materials=mock(TeamMaterials.class);
-        var candidates=mock(TeamCandidates.class); var signing=mock(TeamSigning.class); var work=mock(AgentTaskWorkItemDao.class);
-        var plans=new TeamPlans(policy,store); var ops=new TeamOperations(authority,store,materials,candidates);
+        var authority=mock(TeamAuthority.class); var materials=mock(TeamMaterials.class);
+        var signing=mock(TeamSigning.class); var work=mock(AgentTaskWorkItemDao.class);
+        var plans=new TeamPlans(policy,store); ops=new TeamOperations(authority,store,materials,candidates);
         var rules=new TeamPolicy.Rules("r","fee",3,2,50,2,600,List.of(2),List.of("campaign:1"),true);
         when(policy.newOrder(s)).thenReturn(rules); when(policy.billing()).thenReturn(billing);
         var nativePort=mock(DispatchPorts.Native.class); when(policy.provider(DispatchPorts.Native.class)).thenReturn(nativePort);
         when(nativePort.eligible(any(),anyString())).thenAnswer(call->"c".equals(((Current)call.getArgument(0)).frozen().target("story").executor().agentId()));
-        var facts=new TeamMaterials.Facts(8,1,"req","cat",List.of()); when(materials.facts(s,root)).thenReturn(facts);
+        var input=new cn.jia.agent.service.AgentTaskExecutionGrantService.AuthorizedInput("file",1,"INPUT","text/plain",10,"a".repeat(64));
+        var facts=new TeamMaterials.Facts(8,1,"req","cat",List.of(input)); when(materials.facts(s,root)).thenReturn(facts);
         var alt=actor("story","c",3); var pick=new TeamCandidates.Pick("story","c");
         when(candidates.pool(eq(s),any(),eq(List.of(pick)),eq(0),anyBoolean())).thenReturn(new TeamCandidates.Pool(Map.of(pick,new TeamCandidates.Ranked(alt,9,0)),false));
+        var copy=new TeamCandidates.Pick("copy","a");
+        when(candidates.pool(eq(s),any(),eq(List.of(copy,pick)),eq(0),eq(false))).thenReturn(new TeamCandidates.Pool(Map.of(
+                copy,new TeamCandidates.Ranked(actor("copy","a",1),9,0),pick,new TeamCandidates.Ranked(alt,9,0)),false));
         var template=TeamTemplates.resolve("campaign:1",List.of("shots","social"));
         var plan=template.compile(Map.of("copy","a","story","b"),
                 List.of(new TeamPlan.Source("brief","file","1","a".repeat(64),10)),2);
@@ -120,11 +127,73 @@ class TeamReplacementMySqlTest extends SkillManagementMySqlFixture {
         order.verify(grants).supersedeActiveForTask(anyString(),anyString(),anyString(),anyString(),anyLong());
         order.verify(billing).reassign(any(),anyString(),eq(1L),anyString(),anyString(),anyString());
     }
+    private Map<String,Object> request(String agent) {
+        return Map.of("planId",c.run().planId(),"generation","1","controlVersion","2","assignmentRevision","7",
+                "targets",List.of(Map.of("slot","story","agentId",agent)));
+    }
+    private void stalePreview(String key) {
+        assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->ops.lookup(s,"payer","SWAP_PREVIEW",key)).code());
+        assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->service.post(s,"payer","SWAP_PREVIEW",key,request("c"))).code());
+    }
+    @Test void swapPreviewExpiresAndCannotReviveAfterPauseAndResume() {
+        String key="preview-000000001";
+        var m=request("c"); var preview=service.post(s,"payer","SWAP_PREVIEW",key,m);
+        var original=store.operation(s,"payer","SWAP_PREVIEW",key);
+        var guard=TeamJson.object(original.guard());
+        var expired=new HashMap<>(preview); expired.put("expiresAtMs","1");
+        ops.post(s,"payer","SWAP_PREVIEW","expired-000000001",m,(root,id)->new TeamOperations.Result(expired,guard));
+        stalePreview("expired-000000001");
+        var legacy=new HashMap<>(guard); legacy.remove("run");
+        ops.post(s,"payer","SWAP_PREVIEW","legacy-0000000001",m,(root,id)->new TeamOperations.Result(preview,legacy));
+        stalePreview("legacy-0000000001");
+        assertEquals(preview,ops.lookup(s,"payer","SWAP_PREVIEW",key));
+        var paused=c.run().controls(true,true,true,"FAILED",0);
+        tx.executeWithoutResult(status->store.advance(s,c.run().eventVersion(),paused));
+        stalePreview(key);
+        tx.executeWithoutResult(status->store.advance(s,paused.eventVersion(),paused.controls(false,true,true,"FAILED",0)));
+        stalePreview(key);
+        verify(billing).quoteReplacement(any(),anyString(),anyString(),anyString(),anyList(),anyLong(),anyLong(),anyString());
+        verifyNoInteractions(graph,grants);
+    }
+    @Test void priceChangesRequireNewOrderInEitherDirection() {
+        for (int amount:List.of(58,60)) {
+            price=amount;
+            var m=request("c"); var p=service.post(s,"payer","SWAP_PREVIEW","preview-price-000"+amount,m);
+            assertEquals("NEW_ORDER_REQUIRED",p.get("disposition")); assertEquals(Integer.toString(101+amount),p.get("totalWen"));
+            var confirm=new HashMap<>(m); confirm.remove("targets"); confirm.put("changeId",p.get("changeId")); confirm.put("changeDigest",p.get("changeDigest"));
+            assertEquals("REPLACEMENT_BLOCKED",assertThrows(TeamFailure.class,()->service.post(s,"payer","SWAP_CONFIRM","confirm-price-000"+amount,confirm)).code());
+            assertEquals("REPLACEMENT_BLOCKED",assertThrows(TeamFailure.class,()->service.automatic(c,List.of("shots"))).code());
+            assertEquals(c.run(),store.run(s));
+        }
+        assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM probe",Integer.class));
+        verify(billing,never()).reassign(any(),anyString(),anyLong(),anyString(),anyString(),anyString());
+        verifyNoInteractions(graph,grants);
+    }
+    @Test void unlistedReplacementShowsExactAccessWithoutGrantingIt() {
+        var pick=new TeamCandidates.Pick("story","d");
+        when(candidates.pool(eq(s),any(),eq(List.of(pick)),eq(0),eq(true))).thenReturn(new TeamCandidates.Pool(
+                Map.of(pick,new TeamCandidates.Ranked(actor("story","d",4),9,0)),false));
+        var p=service.post(s,"payer","SWAP_PREVIEW","preview-000000001",request("d"));
+        assertEquals("CONFIRMABLE",p.get("disposition"));
+        assertEquals(List.of(Map.of("slot","story","agentId","d","refId","file","version","1","action","READ")),p.get("accessChanges"));
+        assertEquals(c.run(),store.run(s)); verifyNoInteractions(graph,grants);
+        verify(billing,never()).reassign(any(),anyString(),anyLong(),anyString(),anyString(),anyString());
+    }
+    @Test void currentChangeLimitBlocksManualAndAutomaticBeforePricing() {
+        when(policy.newOrder(s)).thenReturn(new TeamPolicy.Rules("r","fee",3,2,50,0,600,List.of(2),List.of("campaign:1"),true));
+        assertEquals("REPLACEMENT_BLOCKED",assertThrows(TeamFailure.class,()->service.post(s,"payer","SWAP_PREVIEW","preview-000000001",request("c"))).code());
+        assertEquals("REPLACEMENT_BLOCKED",assertThrows(TeamFailure.class,()->service.automatic(c,List.of("shots"))).code());
+        verify(billing,never()).quoteReplacement(any(),anyString(),anyString(),anyString(),anyList(),anyLong(),anyLong(),anyString());
+        assertEquals(c.run(),store.run(s)); verifyNoInteractions(graph,grants);
+    }
     @Test void ownerConfirmsOnlyOriginalDigestAndCanLookUpLostResponse() {
-        var m=Map.<String,Object>of("planId",c.run().planId(),"generation","1","controlVersion","2","assignmentRevision","7",
-                "targets",List.of(Map.of("slot","story","agentId","c")));
+        var m=request("c");
         assertThrows(TeamFailure.class,()->service.post(s,"another","SWAP_PREVIEW","preview-000000001",m));
         var p=service.post(s,"payer","SWAP_PREVIEW","preview-000000001",m);
+        assertEquals(p,ops.lookup(s,"payer","SWAP_PREVIEW","preview-000000001"));
+        assertEquals(p,service.post(s,"payer","SWAP_PREVIEW","preview-000000001",m));
+        verify(billing,never()).previewAvailable(any(),any(),any(),any());
+        verify(billing).quoteReplacement(any(),anyString(),anyString(),anyString(),anyList(),anyLong(),anyLong(),anyString());
         var confirm=new HashMap<>(m); confirm.remove("targets"); confirm.put("changeId",p.get("changeId"));
         confirm.put("changeDigest","0".repeat(64));
         assertThrows(TeamFailure.class,()->service.post(s,"payer","SWAP_CONFIRM","confirm-000000001",confirm));
@@ -132,12 +201,13 @@ class TeamReplacementMySqlTest extends SkillManagementMySqlFixture {
         confirm.put("changeDigest",p.get("changeDigest"));
         var receipt=service.post(s,"payer","SWAP_CONFIRM","confirm-000000001",confirm);
         assertEquals("2",receipt.get("allocationRevision")); assertEquals("COMMITTED",receipt.get("state"));
+        stalePreview("preview-000000001");
+        assertEquals(receipt,ops.lookup(s,"payer","SWAP_CONFIRM","confirm-000000001"));
         assertEquals(receipt,service.post(s,"payer","SWAP_CONFIRM","confirm-000000001",confirm));
         verify(billing,times(1)).reassign(any(),anyString(),eq(1L),anyString(),anyString(),anyString());
     }
     @Test void previewCannotCommitAfterHistoricalContributionOrUnknownExecution() {
-        var m=Map.<String,Object>of("planId",c.run().planId(),"generation","1","controlVersion","2","assignmentRevision","7",
-                "targets",List.of(Map.of("slot","story","agentId","c")));
+        var m=request("c");
         var p=service.post(s,"payer","SWAP_PREVIEW","preview-000000001",m);
         assertEquals("CONFIRMABLE",p.get("disposition")); verifyNoInteractions(graph,grants);
         var confirm=new HashMap<>(m); confirm.remove("targets"); confirm.put("changeId",p.get("changeId")); confirm.put("changeDigest",p.get("changeDigest"));

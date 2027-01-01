@@ -141,8 +141,7 @@ public class TeamReplacement implements DispatchPorts.Swap {
         return operations.post(s,payer,op,key,m,(root,id)->{
             var c=authority.current(s,root); var r=c.run();
             if (!payer.equals(c.frozen().payerUserId())) throw missing();
-            if (!r.planId().equals(m.get("planId")) || r.generation()!=decimal(m,"generation")
-                    || r.controlVersion()!=decimal(m,"controlVersion") || r.assignmentRevision()!=decimal(m,"assignmentRevision")) throw stale();
+            if (!m.entrySet().containsAll(TeamOperations.swapVersion(r).entrySet())) throw stale();
             var cp=inspect(c,root);
             if ("SWAP_PREVIEW".equals(op)) return preview(cp,TeamCandidates.picks(m,"targets"));
             String changeId=text(m,"changeId"); var json=store.basis(s,r.generation(),"SWAP_PREVIEW",changeId);
@@ -164,9 +163,11 @@ public class TeamReplacement implements DispatchPorts.Swap {
         String change=id("change_"); String hash=commitment(c,next,cp.failure().failed(),proposal.access(),change,disposition);
         plans.persist(s,next);
         store.basis(s,c.run().generation(),"SWAP_PREVIEW",change,hash,canonical(new Preview(next.planId(),hash,disposition,requested)),System.currentTimeMillis());
+        var guard=new LinkedHashMap<>(TeamOperations.guard(next.plan(),next.targets(),next.catalogueDigest()));
+        guard.put("run",TeamOperations.swapVersion(c.run()));
         return new TeamOperations.Result(Map.of("changeId",change,"changeDigest",hash,"expiresAtMs",Long.toString(q.expiresAtMs()),
                 "participantsView",views(s,next.plan(),next.targets(),false),"pricing",pricing(q),"totalWen",Long.toString(q.totalWen()),
-                "disposition",disposition,"accessChanges",proposal.access()),TeamOperations.guard(next.plan(),next.targets(),next.catalogueDigest()));
+                "disposition",disposition,"accessChanges",proposal.access()),guard);
     }
     @Override public boolean automatic(Current before,List<String> failed) {
         var r=before.run(); var s=before.scope(); var f=before.frozen();

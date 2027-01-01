@@ -464,11 +464,12 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         unavailableSlots.clear();
         var id=(String)authorize(160).get("mandateId");
         assertNotNull(operations.lookup(S,PAYER,"MANDATE_PREVIEW","mandate-preview-160").get("scopeDigest"));
-        var swap=operations.post(S,PAYER,"SWAP_PREVIEW","swap-preview-0001",Map.of(),(root,op)->{
+        operations.post(S,PAYER,"SWAP_PREVIEW","swap-preview-0001",Map.of(),(root,op)->{
             var receipt=store.operation(S,PAYER,"MANDATE_PREVIEW","mandate-preview-160");
             return new TeamOperations.Result(Map.of("changeId","change"),TeamJson.object(receipt.guard()));
         });
-        assertEquals(swap,operations.lookup(S,PAYER,"SWAP_PREVIEW","swap-preview-0001"));
+        // Legacy preview without expiry or parent proof cannot be presented as current.
+        assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->operations.lookup(S,PAYER,"SWAP_PREVIEW","swap-preview-0001")).code());
         var signed=mandates.recruit(S,id,1);
         assertEquals(signed,mandates.recruit(S,id,1));
         verify(money,never()).previewAvailable(any(),any(),any(),any());

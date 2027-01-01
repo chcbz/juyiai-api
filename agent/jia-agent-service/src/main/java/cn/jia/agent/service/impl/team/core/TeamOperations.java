@@ -30,6 +30,11 @@ public class TeamOperations {
         return Map.of("template",plan.template(),"goals",plan.nodes().stream().filter(n->"FINAL".equals(n.kind())).findFirst().orElseThrow().outputs(),
                 "catalogue",catalogue,"sources",plan.sources(),"bindings",TeamPlans.bindings(targets));
     }
+    /** The team being changed, not the proposed successor or incidental progress events. */
+    public static Map<String,String> swapVersion(TeamState.Run run) {
+        return Map.of("planId",run.planId(),"generation",Long.toString(run.generation()),
+                "controlVersion",Long.toString(run.controlVersion()),"assignmentRevision",Long.toString(run.assignmentRevision()));
+    }
     public static Map<String,Object> response(TeamScope s,Map<String,Object> data) {
         var out=new LinkedHashMap<>(data);
         out.put("schema","team-2"); out.put("taskId",s.taskId()); out.put("serverTimeMs",Long.toString(System.currentTimeMillis()));
@@ -75,9 +80,15 @@ public class TeamOperations {
         var data=object(receipt.response());
         boolean pricedPreview="PREVIEW".equals(op) && Boolean.TRUE.equals(data.get("available"));
         boolean mandatePreview="MANDATE_PREVIEW".equals(op);
-        if (mandatePreview && (guard.isEmpty() || decimal(data,"expiresAtMs")<=System.currentTimeMillis())) throw stale();
+        boolean swapPreview="SWAP_PREVIEW".equals(op);
+        if ((mandatePreview || swapPreview) && guard.isEmpty()) throw stale();
         if (!guard.isEmpty()) {
             try {
+                if ((mandatePreview || swapPreview) && decimal(data,"expiresAtMs")<=System.currentTimeMillis()) throw stale();
+                if (swapPreview) {
+                    var run=store.run(s);
+                    if (run==null || !"HELD".equals(run.holdState()) || !swapVersion(run).equals(guard.get("run"))) throw stale();
+                }
                 var facts=materials.facts(s,root);
                 // A text edit can keep the same files and roster. Older mandate guards lack version proof.
                 var versions=mandatePreview?guard:data;
