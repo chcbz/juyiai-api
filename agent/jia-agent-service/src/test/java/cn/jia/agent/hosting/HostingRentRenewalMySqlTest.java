@@ -306,10 +306,13 @@ class HostingRentRenewalMySqlTest {
             try (var files = Files.walk(root.resolve("managed"))) {
                 home = files.filter(p -> p.getFileName().toString().equals("home")).findFirst().orElseThrow();
             }
-            Path skill = home.resolve("skills/public-retained/SKILL.md"); Files.createDirectories(skill.getParent());
-            Files.writeString(skill, "---\nname: public-retained\ndescription: Public retained integration skill.\n---\nPublic instructions.\n");
-            Path privateSession = home.resolve("sessions/private-fixture.jsonl"); Files.createDirectories(privateSession.getParent());
-            Files.writeString(privateSession, "{\"private\":\"old-owner-only\"}\n");
+            Path skill = home.resolve("skills/public-retained/SKILL.md");
+            Path privateSession = home.resolve("sessions/private-fixture.jsonl");
+            // Runtime owns the fixture files even when this test runs under a different uid.
+            assertEquals(Files.getOwner(home), Files.getOwner(skill));
+            assertEquals(Files.getOwner(home), Files.getOwner(privateSession));
+            assertEquals("---\nname: public-retained\ndescription: Public retained integration skill.\n---\nPublic instructions.\n", Files.readString(skill));
+            assertEquals("{\"private\":\"old-owner-only\"}\n", Files.readString(privateSession));
             var oldIdentity = identities.requireRegistrationIdentityInScope("tenant", "client", "owner", first.agentId());
             var order = new ExternalOrder(first.agentId(), template, identities, runtimeRows);
             var previous = new Scope("tenant", "client", "owner");
