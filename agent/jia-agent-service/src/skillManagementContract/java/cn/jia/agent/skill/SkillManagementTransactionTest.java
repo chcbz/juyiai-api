@@ -42,7 +42,7 @@ import static cn.jia.agent.skill.SkillManagementCodec.*;
  * for targeted consumer tests. No paid IO. */
 public class SkillManagementTransactionTest extends SkillManagementMySqlFixture {
     cn.jia.agent.position.PositionSkillService positionService;
-    protected static final HostingRentHttp.Actor ACTOR=new HostingRentHttp.Actor("buyer","0","sm-client","owner");
+    protected HostingRentHttp.Actor ACTOR;
     protected static final String AGENT="agt_sm";
     private String database;
     protected JdbcTemplate jdbc;
@@ -74,7 +74,10 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
     private SkillInstallDispatchService dispatch;
     private ScheduledWorkStore schedules;
 
-    @BeforeEach protected void setup() throws Exception {
+    @BeforeEach protected void setup(TestInfo test) throws Exception {
+        boolean scoped=test.getTags().contains("fixed-partition");
+        ACTOR=new HostingRentHttp.Actor("buyer",scoped?"market-east":"0","sm-client","owner");
+        var partition=new FixedTenantAdmissionPolicy(ACTOR.tenantId(),scoped?ACTOR.clientId():null);
         database="cyf_sm_"+UUID.randomUUID().toString().replace("-","");
         admin.execute("CREATE DATABASE `"+database+"` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin");
         var ds=source(database);jdbc=new JdbcTemplate(ds);manager=new DataSourceTransactionManager(ds);tx=new TransactionTemplate(manager);
@@ -86,25 +89,25 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
                 SkillManagementMapper.class,SkillExecutionMapper.class,AgentCommandTransportMapper.class,AgentCommandRecoveryMapper.class,AgentSkillInstallRecoveryMapper.class,AgentOutboxRelayMapper.class))config.addMapper(type);
         var factory=new SqlSessionFactoryBean();factory.setDataSource(ds);factory.setConfiguration(config);
         sql=new SqlSessionTemplate(Objects.requireNonNull(factory.getObject()));
-        schedules=new ScheduledWorkStore(sql.getMapper(ScheduledWorkMapper.class),new FixedTenantAdmissionPolicy("0",null),manager);
+        schedules=new ScheduledWorkStore(sql.getMapper(ScheduledWorkMapper.class),partition,manager);
         taskAttachments=new SkillExecutionDaoImpl(sql.getMapper(SkillExecutionMapper.class));
         market=sql.getMapper(SkillCatalogMapper.class);app=sql.getMapper(SkillInstallationMapper.class);
         db=sql.getMapper(SkillManagementMapper.class);var ledger=sql.getMapper(EconomyLedgerMapper.class);
-        var gate=new EconomyPreviewGate(new EconomyPreviewProperties(true,List.of(new EconomyPreviewProperties.AllowedScope("0",ACTOR.clientId()))));
+        var gate=new EconomyPreviewGate(new EconomyPreviewProperties(true,List.of(new EconomyPreviewProperties.AllowedScope(ACTOR.tenantId(),ACTOR.clientId()))));
         var posting=new EconomyPostingServiceImpl(ledger,manager,gate);
         trade=new SkillTradeServiceImpl(sql.getMapper(SkillTradeMapper.class),ledger,posting,gate);
         var agents=mock(AgentService.class);var owner=mock(HostingRentOwnerResolver.class);ownerResolver=owner;var runtimes=mock(AgentRuntimeDao.class);runtimeLocks=runtimes;identityLocks=mock(AgentIdentityService.class);
         runtime=new AgentRuntimeEntity().setAgentId(AGENT).setOwnerJiacn(ACTOR.ownerJiacn()).setBindingId(7L).setTokenHash("registered").setStatus("online")
                 .setRuntimeInstallationId("rti_"+"a".repeat(32)).setRuntimeHostId("host-1").setRuntimeInstanceId("runtime-1").setRuntimeSessionGeneration(1L);
-        runtime.setTenantId("0");runtime.setClientId(ACTOR.clientId());
-        when(runtimes.findByAgentIdForUpdate(AGENT)).thenReturn(runtime);when(runtimes.findInScope("0",ACTOR.clientId(),AGENT)).thenReturn(runtime);
-        when(runtimes.lockInScope("0",ACTOR.clientId(),AGENT)).thenReturn(runtime);
+        runtime.setTenantId(ACTOR.tenantId());runtime.setClientId(ACTOR.clientId());
+        when(runtimes.findByAgentIdForUpdate(AGENT)).thenReturn(runtime);when(runtimes.findInScope(ACTOR.tenantId(),ACTOR.clientId(),AGENT)).thenReturn(runtime);
+        when(runtimes.lockInScope(ACTOR.tenantId(),ACTOR.clientId(),AGENT)).thenReturn(runtime);
         var installations=mock(AgentRuntimeV1InstallationDao.class);
         var installation=new AgentRuntimeV1InstallationEntity().setInstallationId(runtime.getRuntimeInstallationId()).setCanonicalAgentId(AGENT).setStatus("ACTIVE");
-        installation.setTenantId("0");installation.setClientId(ACTOR.clientId());
+        installation.setTenantId(ACTOR.tenantId());installation.setClientId(ACTOR.clientId());
         when(installations.lock(runtime.getRuntimeInstallationId())).thenReturn(installation);
         authentication=mock(AgentRuntimeAuthenticationService.class);
-        when(authentication.currentRegisteredProof("0",ACTOR.clientId(),AGENT)).thenAnswer(i->proof());
+        when(authentication.currentRegisteredProof(ACTOR.tenantId(),ACTOR.clientId(),AGENT)).thenAnswer(i->proof());
         when(authentication.withFence(any(),eq(false),any())).thenAnswer(i->{
             assertEquals(proof(),i.getArgument(0));Supplier<?> action=i.getArgument(2);return tx.execute(s->action.get());
         });
@@ -120,7 +123,7 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
                 java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
                         java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")));
         packages=spy(new SkillPackages(packageRoot));sessions=mock(AgentManagedSessionLookup.class);
-        when(sessions.isReady(eq("0"),eq(ACTOR.clientId()),eq(AGENT),any())).thenReturn(true);
+        when(sessions.isReady(eq(ACTOR.tenantId()),eq(ACTOR.clientId()),eq(AGENT),any())).thenReturn(true);
         when(sessions.dispatch(anyString(),anyString(),anyString(),any(),any())).thenReturn(AgentRawCommandDispatchResult.sent(1,1));
         capabilities=mock(SkillCapabilityLookup.class);when(capabilities.lookup(any(),any())).thenReturn(SkillCapabilityLookup.View.unavailable(SkillCapabilityLookup.State.DISCONNECTED));
         positionService=mock(cn.jia.agent.position.PositionSkillService.class);
@@ -129,22 +132,22 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         marketplace=new SkillMarketplaceService(market,app,trade,versions,runtimes,provider(writer),provider(packages),provider(authentication),provider(sessions),manager,positionService);
         rentalMapper=mock(cn.jia.economy.mapper.EconomyHostingRentMapper.class);
         rentalAdmission=new HostingRentWorkAdmission(rentalMapper,true);
-        service=new SkillManagementService(db,market,app,marketplace,trade,versions,runtimes,installations,authentication,identityLocks,provider(packages),provider(writer),provider(sessions),provider(capabilities),manager,rentalAdmission,new PublishedCapabilityQuoteSpecs(sql.getMapper(CapabilityQuoteSpecMapper.class)),new FixedTenantAdmissionPolicy("0",null));
+        service=new SkillManagementService(db,market,app,marketplace,trade,versions,runtimes,installations,authentication,identityLocks,provider(packages),provider(writer),provider(sessions),provider(capabilities),manager,rentalAdmission,new PublishedCapabilityQuoteSpecs(sql.getMapper(CapabilityQuoteSpecMapper.class)),partition);
         dispatch=new SkillInstallDispatchService(app,market,marketplace,versions,authentication,commands,provider(sessions),manager);dispatch.setManagement(service);
         recoveryMapper=sql.getMapper(AgentSkillInstallRecoveryMapper.class);
-        recoveryDao=new AgentCommandRecoveryDaoImpl(sql.getMapper(AgentCommandRecoveryMapper.class), new cn.jia.core.security.FixedTenantAdmissionPolicy("0", null));
-        recovery=new SkillInstallRecoveryService(recoveryMapper,recoveryDao,dispatch,manager,new FixedTenantAdmissionPolicy("0", null),provider(schedules),"node-1");
+        recoveryDao=new AgentCommandRecoveryDaoImpl(sql.getMapper(AgentCommandRecoveryMapper.class), partition);
+        recovery=new SkillInstallRecoveryService(recoveryMapper,recoveryDao,dispatch,manager,partition,provider(schedules),"node-1");
         for(var p:new PlatformSkillPackageCatalog().products()) {
             market.insertProduct(new SkillProductEntity().setProductId(p.productId()).setSellerType("SYSTEM").setSellerId("SKILL_STORE").setName(p.name()).setDescription(p.description())
-                .setStatus("DRAFT").setVersion(1L).setTenantId("0").setClientId(ACTOR.clientId()).setCreateTime(1L).setUpdateTime(1L));
+                .setStatus("DRAFT").setVersion(1L).setTenantId(ACTOR.tenantId()).setClientId(ACTOR.clientId()).setCreateTime(1L).setUpdateTime(1L));
             market.insertProductVersion(new SkillProductVersionEntity().setProductVersionId(p.productVersionId()).setProductId(p.productId()).setVersionSequence(1L)
                 .setSkillKey(p.skillKey()).setSkillVersion(p.skillVersion()).setPriceWen(p.priceWen()).setPackageSha256(p.packageSha256()).setPackageSize(p.packageSize())
                 .setApprovedPermissionsManifest(p.approvedPermissionsManifest()).setApprovedPermissionsSha256(p.approvedPermissionsSha256()).setDeploymentRestriction(p.deploymentRestriction())
-                .setReviewStatus("APPROVED").setTenantId("0").setClientId(ACTOR.clientId()).setCreateTime(1L));
-            market.publishProductVersion("0",ACTOR.clientId(),p.productId(),p.productVersionId(),1,2);
+                .setReviewStatus("APPROVED").setTenantId(ACTOR.tenantId()).setClientId(ACTOR.clientId()).setCreateTime(1L));
+            market.publishProductVersion(ACTOR.tenantId(),ACTOR.clientId(),p.productId(),p.productVersionId(),1,2);
         }
         ledger.insertAccountIfAbsent(new EconomyAccountEntity().setAccountId("wallet").setOwnerType("USER").setOwnerId(ACTOR.actorId()).setPurpose("AVAILABLE")
-            .setCurrency("WEN").setBalanceWen(100000000L).setAllowNegative(0).setStatus("ACTIVE").setVersion(0L).setTenantId("0").setClientId(ACTOR.clientId()).setCreateTime(1L).setUpdateTime(1L));
+            .setCurrency("WEN").setBalanceWen(100000000L).setAllowNegative(0).setStatus("ACTIVE").setVersion(0L).setTenantId(ACTOR.tenantId()).setClientId(ACTOR.clientId()).setCreateTime(1L).setUpdateTime(1L));
     }
     @AfterEach void cleanup() {if(admin!=null&&database!=null&&database.matches("cyf_sm_[a-f0-9]{32}"))admin.execute("DROP DATABASE `"+database+"`");}
     /** Replace only this test's trusted channel stub with actual persistent proof validation.
@@ -215,18 +218,18 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         return snapshot;
     }
     protected Map<String,Object> acknowledgement(Map<String,Object> change) {
-        var cmd=command(change);var row=db.findCommand("0",ACTOR.clientId(),text(cmd,"commandId"));
+        var cmd=command(change);var row=db.findCommand(ACTOR.tenantId(),ACTOR.clientId(),text(cmd,"commandId"));
         return map("protocolVersion",1,"requestId","req-ack","messageType","command.ack","messageId","ack_"+UUID.randomUUID(),"correlationId",row.getMessageId(),"code","E0","msg","ok",
             "data",map("schemaVersion",2,"skillChangeId",change.get("skillChangeId"),"commandId",cmd.get("commandId"),"attempt",cmd.get("attempt"),"fencingToken",cmd.get("fencingToken"),"deliveryEpoch",cmd.get("deliveryEpoch"),"ackStatus","RECEIVED"));
     }
     @SuppressWarnings("unchecked") static <T> ObjectProvider<T> provider(T value) {ObjectProvider<T> p=mock(ObjectProvider.class);when(p.getIfAvailable()).thenReturn(value);when(p.getObject()).thenReturn(value);return p;}
-    protected AgentRuntimeAuthenticationService.Proof proof(){return new AgentRuntimeAuthenticationService.Proof(new AgentRuntimeAuthentication.Scope("0",ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT,"runtime-1"),runtime.getRuntimeInstallationId(),"host-1",1L,"b".repeat(64),1L,1L);}
+    protected AgentRuntimeAuthenticationService.Proof proof(){return new AgentRuntimeAuthenticationService.Proof(new AgentRuntimeAuthentication.Scope(ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT,"runtime-1"),runtime.getRuntimeInstallationId(),"host-1",1L,"b".repeat(64),1L,1L);}
     protected Map<String,Object> quoteData() {return map("action","INSTALL","agentId",AGENT,"skillKey","repo-test","sourceSkillInstallationId",null,"targetProductVersionId","spv_repo_test_1_0_0",
         "expectedAgentVersion",Long.toString(versions.readOwned(ACTOR,AGENT)),"expectedSkillRevision","0","approvedPermissions",List.of());}
     protected Map<String,Object> creation(Map<String,Object> q,Map<String,Object> request) {var data=new LinkedHashMap<>(request);data.remove("agentId");data.put("quoteId",q.get("quoteId"));data.put("expectedPrice",q.get("price"));return data;}
     protected Map<String,Object> install() {var data=quoteData();var q=service.quote(ACTOR,"q-key",data,false);return service.create(ACTOR,AGENT,"create-key","request-create",creation(q,data),false);}
     protected Map<String,Object> current(Map<String,Object> change){return service.change(ACTOR,AGENT,text(change,"skillChangeId"));}
-    protected Map<String,Object> command(Map<String,Object> value){var c=db.findChange("0",ACTOR.clientId(),text(value,"skillChangeId"));var cmd=db.findCommand("0",ACTOR.clientId(),c.getCommandId());return read(cmd.getDataJson().getBytes(java.nio.charset.StandardCharsets.UTF_8),"CommandData");}
+    protected Map<String,Object> command(Map<String,Object> value){var c=db.findChange(ACTOR.tenantId(),ACTOR.clientId(),text(value,"skillChangeId"));var cmd=db.findCommand(ACTOR.tenantId(),ACTOR.clientId(),c.getCommandId());return read(cmd.getDataJson().getBytes(java.nio.charset.StandardCharsets.UTF_8),"CommandData");}
     protected Map<String,Object> evidence(Map<String,Object> value,String outcome,String reason) {
         var cmd=command(value);String phase=text(cmd,"phase");
         String prepared="PREPARED".equals(outcome)?hash("cyf.skill.prepared.v1",map("skillChangeId",value.get("skillChangeId"),"attempt",value.get("attempt"),"source",value.get("source"),"target",value.get("target"),"approvedPermissionsSha256",cmd.get("approvedPermissionsSha256"))):null;
@@ -400,30 +403,87 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         order.verify(runtimeLocks).lockInScope("0",ACTOR.clientId(),AGENT);
     }
 
-    @Test void managedPublicationCoversExistingEntitlementAndRollsBackInvalidSource() throws Exception {
-        publishExecutable("1.0.0",1);
-        var first=packageChange("INSTALL",null,"0","spv_pdf_1");finishInstall(first);first=current(first);
-        String sourceInstallation=text(object(first.get("target")),"skillInstallationId");
-        var previous=assertExternalPurpose(sourceInstallation,"1.0.0");
+    private byte[] instructionArchive() throws Exception {
         var out=new java.io.ByteArrayOutputStream();
         try(var zip=new java.util.zip.ZipOutputStream(out)) {
             zip.putNextEntry(new java.util.zip.ZipEntry("SKILL.md"));
             zip.write("---\nname: pdf-export\ndescription: export pdf\nmetadata:\n  version: \"2.0.0\"\n---\nUse native tools.\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             zip.closeEntry();
         }
-        byte[] archive=out.toByteArray();var packageProvider=provider(packages);when(packageProvider.getIfUnique()).thenReturn(packages);
+        return out.toByteArray();
+    }
+    private SkillPackagePublicationService publisher(cn.jia.agent.service.PositionAuthority.Scope publicationScope,
+            cn.jia.agent.service.PositionAuthority.Grant publicationGrant) {
+        var packageProvider=provider(packages);when(packageProvider.getIfUnique()).thenReturn(packages);
         // This slice proves upgrade/entitlement rollback; position ACL/locking has its own real-MySQL suite.
         var authority=mock(cn.jia.agent.service.PositionAuthority.class);
-        var publicationScope=new cn.jia.agent.service.PositionAuthority.Scope(ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn());
-        var publicationGrant=new cn.jia.agent.service.PositionAuthority.Grant("fixture-appointment",1,1,AGENT,1,null,true);
         when(authority.withSkillManagementAuthority(eq(publicationScope),eq(publicationGrant),any())).thenAnswer(invocation->
                 new org.springframework.transaction.support.TransactionTemplate(manager).execute(status->
                         ((java.util.function.Supplier<?>)invocation.getArgument(2)).get()));
-        var publisher=new SkillPackagePublicationService(market,packageProvider,authority,new CapabilityQuotePublication(sql.getMapper(CapabilityQuoteSpecMapper.class)));
-        var spec=new cn.jia.agent.skill.quote.CapabilityQuoteSpec("CAPABILITY_QUOTE_SPEC_V1","document.export","1",Map.of(),
+        return new SkillPackagePublicationService(market,packageProvider,authority,new CapabilityQuotePublication(sql.getMapper(CapabilityQuoteSpecMapper.class)));
+    }
+    private cn.jia.agent.skill.quote.CapabilityQuoteSpec exportSpec() {
+        return new cn.jia.agent.skill.quote.CapabilityQuoteSpec("CAPABILITY_QUOTE_SPEC_V1","document.export","1",Map.of(),
                 List.of(new cn.jia.agent.skill.quote.CapabilityQuoteSpec.CostDimension("inputs",cn.jia.agent.skill.quote.CapabilityQuoteSpec.Source.INPUT_COUNT,
                         null,cn.jia.agent.requirement.ConfirmedScope.ValueType.INTEGER,"unit/items",null,Set.of())),
                 List.of(new cn.jia.agent.skill.quote.CapabilityQuoteSpec.Bucket("all",Map.of("inputs",new cn.jia.agent.skill.quote.CapabilityQuoteSpec.Range("0",null,Set.of())))));
+    }
+    @Tag("fixed-partition") @Test void configuredPartitionInstallsAndExposesOnlyLivePricedSkill() throws Exception {
+        String tenant=ACTOR.tenantId(),client=ACTOR.clientId();
+        var publicationScope=new cn.jia.agent.service.PositionAuthority.Scope(ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn());
+        var publicationGrant=new cn.jia.agent.service.PositionAuthority.Grant("fixture-appointment",1,1,AGENT,1,null,true);
+        var publisher=publisher(publicationScope,publicationGrant);
+        var archive=instructionArchive();var spec=exportSpec();
+        var offer=new SkillPackagePublicationService.Publish("sp_pdf","spv_pdf_2","PDF","synthetic fixture","pdf-export","2.0.0",
+                5_000_000L,"NONE","[]",HexFormat.of().formatHex(SkillPackageStore.sha256(archive)),null,0,null,false,List.of(spec));
+        assertEquals("PUBLISHED",publisher.publish(publicationScope,publicationGrant,offer,archive).disposition());
+        var specs=new PublishedCapabilityQuoteSpecs(sql.getMapper(CapabilityQuoteSpecMapper.class));
+        assertEquals(List.of(new cn.jia.agent.service.AgentTaskRequirementEditService.CapabilityOption(
+                spec.capabilityId(),spec.version(),spec.fields())),specs.requirementOptions(tenant,client));
+        assertTrue(specs.requirementOptions("0",client).isEmpty());
+        assertTrue(externalSkills(ACTOR.ownerJiacn()).isEmpty());
+        var change=packageChange("INSTALL",null,"0","spv_pdf_2");
+        var target=object(change.get("target"));String id=text(target,"skillInstallationId");
+        var body=new java.io.ByteArrayOutputStream();
+        service.writePackage(proof(),id,length->body);
+        assertArrayEquals(archive,body.toByteArray());
+        assertTrue(indexablePurposes().isEmpty());
+        report(change,"PREPARED",null);var activating=current(change);
+        var applied=result(activating,evidence(activating,"APPLIED",null));
+        var receipt=service.result(proof(),applied);assertEquals(receipt,service.result(proof(),applied));
+        assertEquals(1,count("economy_skill_order"));
+        assertEquals(100_000_000L-Long.parseLong(text(object(change.get("price")),"amountMinor")),wallet());
+        assertTrue(externalSkills(ACTOR.ownerJiacn()).isEmpty(),"an installation is not a live channel");
+        catalog(current(change));assertEquals("SUCCEEDED",current(change).get("status"));
+        var purpose=assertExternalPurpose(id,"2.0.0");
+        assertEquals(List.of(purpose),service.citableSkillPurposes(tenant,client,AGENT));
+        var priced=new SkillManagementService.QuoteCapability(spec.capabilityId(),spec.version(),spec.specSha(),
+                "pdf-export","2.0.0",text(target,"packageSha256"),id);
+        assertEquals(Set.of(priced),service.quoteCapabilities(scope(),runtime.getRuntimeInstallationId(),runtime.getRuntimeHostId()));
+        policyChange("DISABLE",current(change));
+        assertTrue(externalSkills(ACTOR.ownerJiacn()).isEmpty());assertTrue(indexablePurposes().isEmpty());
+        assertTrue(service.citableSkillPurposes(tenant,client,AGENT).isEmpty());
+        assertTrue(service.quoteCapabilities(scope(),runtime.getRuntimeInstallationId(),runtime.getRuntimeHostId()).isEmpty());
+    }
+    @Tag("fixed-partition") @Test void configuredPartitionRejectsOtherTenantAndClientBeforeAnyMarketWrite() {
+        var request=quoteData();var before=businessSnapshot();
+        for(var other:List.of(new HostingRentHttp.Actor(ACTOR.actorId(),"0",ACTOR.clientId(),ACTOR.ownerJiacn()),
+                new HostingRentHttp.Actor(ACTOR.actorId(),ACTOR.tenantId(),"SM-client",ACTOR.ownerJiacn()))) {
+            assertFalse(writer.allows(other.tenantId(),other.clientId()));
+            assertEquals("SKILL_STATE_UNAVAILABLE",assertThrows(SkillMarketplaceException.class,
+                    ()->service.quote(other,"quote-other",request,false)).code());
+            assertEquals(before,businessSnapshot());
+        }
+    }
+    @Test void managedPublicationCoversExistingEntitlementAndRollsBackInvalidSource() throws Exception {
+        publishExecutable("1.0.0",1);
+        var first=packageChange("INSTALL",null,"0","spv_pdf_1");finishInstall(first);first=current(first);
+        String sourceInstallation=text(object(first.get("target")),"skillInstallationId");
+        var previous=assertExternalPurpose(sourceInstallation,"1.0.0");
+        var publicationScope=new cn.jia.agent.service.PositionAuthority.Scope(ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn());
+        var publicationGrant=new cn.jia.agent.service.PositionAuthority.Grant("fixture-appointment",1,1,AGENT,1,null,true);
+        var publisher=publisher(publicationScope,publicationGrant);
+        var archive=instructionArchive();var spec=exportSpec();
         var invalid=new SkillPackagePublicationService.Publish("sp_pdf","spv_pdf_2","PDF","synthetic fixture","pdf-export","2.0.0",5_000_000L,"NONE","[]",HexFormat.of().formatHex(SkillPackageStore.sha256(archive)),null,2,"missing-source",false,List.of(spec));
         assertEquals("SKILL_UPGRADE_SOURCE_INVALID",assertThrows(SkillMarketplaceException.class,()->publisher.publish(publicationScope,publicationGrant,invalid,archive)).code());
         assertEquals("spv_pdf_1",market.selectProductForUpdate("0",ACTOR.clientId(),"sp_pdf").getCurrentProductVersionId());
@@ -767,7 +827,7 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
             "expectedAgentVersion",Long.toString(versions.readOwned(ACTOR,AGENT)),"expectedSkillRevision",c.get("skillRevision")),false);
     }
     void finishInstall(Map<String,Object> c) {report(c,"PREPARED",null);report(current(c),"APPLIED",null);catalog(current(c));}
-    protected SkillCapabilityLookup.Scope scope(){return new SkillCapabilityLookup.Scope("0",ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT);}
+    protected SkillCapabilityLookup.Scope scope(){return new SkillCapabilityLookup.Scope(ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT);}
     @Test void coveredUpgradePreservesExactOldTaskReferenceAndClosesAdmissionOnlyAtActivation() throws Exception {
         publishExecutable("1.0.0",1);var first=packageChange("INSTALL",null,"0","spv_pdf_1");finishInstall(first);first=current(first);
         String old=text(object(first.get("target")),"skillInstallationId");
