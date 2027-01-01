@@ -1036,11 +1036,14 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
             sessionNativeProviderCredentialBinding.put(session.getId(), nativeProviderCredentialBinding);
             sessionControlledImageBountyExecution.put(session.getId(), controlledImageBountyExecution);
             sessionControlledImageV3.put(session.getId(),controlledImageV3);
+            java.util.function.Predicate<cn.jia.agent.service.RecommendationCatalogLookup.Observation> observedBinding =
+                    observation -> observation instanceof cn.jia.agent.security.AgentRuntimeAuthenticationService.RecommendationChannel channel
+                            && channel.issued(runtimeReceipt) && typedDeliberationSessionCurrent(session,result.getAgentId(),channel);
             if (typedDeliberationSessions != null) {
-                typedDeliberationSessions.register(session.getId(), sessionTenantId(session),
+                typedDeliberationSessions.registerObserved(session.getId(), sessionTenantId(session),
                         sessionJiacn(session), sessionClientId(session), result.getAgentId(),
                         payload.get("typedDeliberation"),
-                        () -> typedDeliberationSessionCurrent(session, result.getAgentId()));
+                        () -> typedDeliberationSessionCurrent(session, result.getAgentId()), observedBinding);
             }
             if (typedInspectionSessions != null) {
                 typedInspectionSessions.register(session.getId(), sessionTenantId(session),
@@ -1058,9 +1061,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
                             proof.scope().clientId(), proof.scope().ownerJiacn(), proof.scope().agentId()),
                     new cn.jia.agent.service.AgentManagedSessionLookup.SessionFence(proof.installationId(),
                             proof.hostId(), proof.scope().runtimeInstanceId(), proof.sessionGeneration()),
-                    skillExecution, () -> typedDeliberationSessionCurrent(session,result.getAgentId()),
-                    observation -> observation instanceof cn.jia.agent.security.AgentRuntimeAuthenticationService.RecommendationChannel channel
-                            && channel.issued(runtimeReceipt) && typedDeliberationSessionCurrent(session,result.getAgentId(),channel));
+                    skillExecution, () -> typedDeliberationSessionCurrent(session,result.getAgentId()),observedBinding);
             if(skillManagement!=null&&skillExecution!=null) {
                 try {skillManagement.capabilitiesChanged(proof);}
                 catch(RuntimeException unavailable) {log.warn("Skill catalog confirmation deferred: {}",unavailable.getClass().getSimpleName());}

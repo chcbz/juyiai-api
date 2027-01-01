@@ -233,6 +233,10 @@ public class AgentRuntimeAuthenticationService implements cn.jia.agent.service.A
         private Binding observed;
         private RecommendationChannel(Binding observed) { this.observed = observed; }
 
+        public String sessionId() {
+            return Thread.currentThread()==reader && observed!=null ? observed.sessionId() : null;
+        }
+
         // Object identity, never the equal public wire fields. A new bind after disconnect mints new receipts.
         public boolean issued(Receipt receipt) {
             if(Thread.currentThread()!=reader || observed==null || receipt==null)return false;
@@ -256,11 +260,9 @@ public class AgentRuntimeAuthenticationService implements cn.jia.agent.service.A
     }
 
     /** Preview only. A current session for a newer binding cannot stand in for the observed offer. */
-    public Map<String,Proof> currentBoundProofs(String tenant,String client,Map<String,Long> bindingsByAgent) {
-        var result=new java.util.HashMap<String,Proof>();
-        observeRecommendationChannels(tenant,client,bindingsByAgent.keySet(),bindingsByAgent,
-                (proof,channel)->result.put(proof.scope().agentId(),proof));
-        return Map.copyOf(result);
+    public void observeBoundChannels(String tenant,String client,Map<String,Long> bindingsByAgent,
+            java.util.function.BiConsumer<Proof,RecommendationChannel> read) {
+        observeRecommendationChannels(tenant,client,bindingsByAgent.keySet(),bindingsByAgent,read);
     }
 
     private void observeRecommendationChannels(String tenant,String client,Set<String> requested,

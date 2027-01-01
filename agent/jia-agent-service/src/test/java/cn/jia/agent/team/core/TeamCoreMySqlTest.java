@@ -96,8 +96,8 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
             return new TaskAssigneeAuthorityService.Target("0","client","owner-"+id,id,binding(id),policyRevision.get());
         });
         external=mock(AgentExternalServicePolicyService.class);
-        when(external.candidates(eq(S.owner()),eq("task"),isNull(),anyInt())).thenReturn(new AgentExternalServicePolicyService.Candidates(
-                List.of("a","b","c").stream().map(id->new AgentTaskTargetSummaryDTO(id,id,null,false,"ready")).toList(),null));
+        when(external.candidateIds(eq(S.owner()),eq("task"),isNull(),anyInt())).thenReturn(new AgentExternalServicePolicyService.CandidateIds(
+                List.of("a","b","c"),null));
         when(external.quoteTargets(eq(S.owner()),eq("task"),anyList(),anyBoolean())).thenAnswer(call->{
             List<String> ids=call.getArgument(2);
             return ids.stream().map(id->new AgentExternalServicePolicyService.QuoteTarget(id,"owner-"+id,binding(id),policyRevision.get())).toList();
@@ -233,33 +233,32 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
     }
     private int count(String kind) { return db.queryForObject("SELECT COUNT(*) FROM probe WHERE kind=?",Integer.class,kind); }
     @Test void recommendationReadsNextAuthorizedPageOnlyWithinBudgetAndDoesNotPageForManual() {
-        var first=new ArrayList<AgentTaskTargetSummaryDTO>();
-        for(int i=0;i<50;i++) first.add(new AgentTaskTargetSummaryDTO("0"+i,"Name",null,false,"ready"));
-        var next=new AgentExternalServicePolicyService.Candidates(List.of("a","b").stream()
-                .map(id->new AgentTaskTargetSummaryDTO(id,id,null,false,"ready")).toList(),null);
-        when(external.candidates(S.owner(),"task",null,50)).thenReturn(new AgentExternalServicePolicyService.Candidates(first,"049"));
-        when(external.candidates(S.owner(),"task","049",2)).thenReturn(next);
+        var first=new ArrayList<String>();
+        for(int i=0;i<50;i++) first.add("0"+i);
+        var next=new AgentExternalServicePolicyService.CandidateIds(List.of("a","b"),null);
+        when(external.candidateIds(S.owner(),"task",null,50)).thenReturn(new AgentExternalServicePolicyService.CandidateIds(first,"049"));
+        when(external.candidateIds(S.owner(),"task","049",2)).thenReturn(next);
         var request=new HashMap<>(preview()); request.remove("preferences"); request.put("mode","RECOMMENDED");
         var limited=tasks.post(S,PAYER,"PREVIEW","limited-preview-01","",request);
         assertEquals(List.of("TEAM_LIMIT"),limited.get("reasons"));
-        verify(external,never()).candidates(eq(S.owner()),eq("task"),eq("049"),anyInt());
+        verify(external,never()).candidateIds(eq(S.owner()),eq("task"),eq("049"),anyInt());
         when(policy.newOrder(S)).thenReturn(new TeamPolicy.Rules("r1","fee1",2,2,52,2,600,List.of(2),List.of("campaign:1"),true));
         var found=tasks.post(S,PAYER,"PREVIEW","paged-preview-0001","",request);
         assertEquals("160",found.get("totalWen"));
         assertEquals(preview().get("preferences"),found.get("assignments"));
-        verify(external).candidates(S.owner(),"task","049",2);
+        verify(external).candidateIds(S.owner(),"task","049",2);
         clearInvocations(external);
         confirmBody();
-        verify(external,never()).candidates(any(),anyString(),any(),anyInt());
+        verify(external,never()).candidateIds(any(),anyString(),any(),anyInt());
         assertEquals(0,count("HELD")); assertEquals(0,count("work"));
     }
     @Test void discoveryBatchesOnlineCandidatesButSigningLocksFreshCapabilities() {
-        var page=new ArrayList<AgentTaskTargetSummaryDTO>();
-        for (int i=0;i<128;i++) page.add(new AgentTaskTargetSummaryDTO("0"+i,"Name",null,false,"ready"));
-        for (String id:List.of("a","b")) page.add(new AgentTaskTargetSummaryDTO(id,id,null,false,"ready"));
-        when(external.candidates(S.owner(),"task",null,50)).thenReturn(new AgentExternalServicePolicyService.Candidates(page.subList(0,50),"049"));
-        when(external.candidates(S.owner(),"task","049",50)).thenReturn(new AgentExternalServicePolicyService.Candidates(page.subList(50,100),"099"));
-        when(external.candidates(S.owner(),"task","099",30)).thenReturn(new AgentExternalServicePolicyService.Candidates(page.subList(100,130),null));
+        var page=new ArrayList<String>();
+        for (int i=0;i<128;i++) page.add("0"+i);
+        for (String id:List.of("a","b")) page.add(id);
+        when(external.candidateIds(S.owner(),"task",null,50)).thenReturn(new AgentExternalServicePolicyService.CandidateIds(page.subList(0,50),"049"));
+        when(external.candidateIds(S.owner(),"task","049",50)).thenReturn(new AgentExternalServicePolicyService.CandidateIds(page.subList(50,100),"099"));
+        when(external.candidateIds(S.owner(),"task","099",30)).thenReturn(new AgentExternalServicePolicyService.CandidateIds(page.subList(100,130),null));
         when(policy.newOrder(S)).thenReturn(new TeamPolicy.Rules("r1","fee1",2,2,130,2,600,List.of(2),List.of("campaign:1"),true));
         var request=new HashMap<>(preview()); request.remove("preferences"); request.put("mode","RECOMMENDED");
         offlineAgents.addAll(List.of("a","b"));
@@ -315,17 +314,17 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         assertTrue(store.discoverCapabilities(List.of(),"campaign:1",slots,now).isEmpty()); assertTrue(capabilityReads.isEmpty());
     }
     @Test void shortlistFiltersOfflineAndUnpricedBeforeRankingAndKeepsOutOfBandPreference() {
-        var page=new ArrayList<AgentTaskTargetSummaryDTO>();
-        for (String id:List.of("a","b")) page.add(new AgentTaskTargetSummaryDTO(id,id,null,false,"ready"));
+        var page=new ArrayList<String>();
+        for (String id:List.of("a","b")) page.add(id);
         for (int i=0;i<10;i++) {
             String id="story-"+i; addRuntime(id);
-            page.add(new AgentTaskTargetSummaryDTO(id,id,null,false,"ready"));
+            page.add(id);
             db.update("INSERT INTO agent_team_capability VALUES ('0','client',?,?,?,'campaign:1','story','v1',?,1,1,1,?,0,?)",
                     "owner-"+id,id,binding(id),HASH,20+i,Long.MAX_VALUE);
         }
         offlineAgents.add("story-9");
         unpriced.add(new TeamBilling.Member("story","story-8","owner-story-8",binding("story-8")));
-        when(external.candidates(S.owner(),"task",null,50)).thenReturn(new AgentExternalServicePolicyService.Candidates(page,null));
+        when(external.candidateIds(S.owner(),"task",null,50)).thenReturn(new AgentExternalServicePolicyService.CandidateIds(page,null));
         var request=new HashMap<>(preview()); request.remove("preferences"); request.put("mode","RECOMMENDED");
         var ranked=tasks.post(S,PAYER,"PREVIEW","ranked-preview-001","",request);
         assertEquals(List.of(Map.of("slot","copy","agentId","b"),Map.of("slot","story","agentId","story-7")),ranked.get("assignments"));
@@ -336,15 +335,15 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         assertEquals(0,count("HELD")); assertEquals(0,count("work"));
     }
     @Test void denseRecommendationPricesBothBestTeamsAndNeverQuotesAPartialTie() {
-        var page=new ArrayList<AgentTaskTargetSummaryDTO>();
+        var page=new ArrayList<String>();
         for (int i=0;i<8;i++) {
             String id="story-"+i; addRuntime(id);
-            page.add(new AgentTaskTargetSummaryDTO(id,id,null,false,"ready"));
+            page.add(id);
             for (String slot:List.of("copy","story"))
                 db.update("INSERT INTO agent_team_capability VALUES ('0','client',?,?,?,'campaign:1',?,'v1',?,1,1,1,?,0,?)",
                         "owner-"+id,id,binding(id),slot,HASH,30-i,Long.MAX_VALUE);
         }
-        when(external.candidates(S.owner(),"task",null,50)).thenReturn(new AgentExternalServicePolicyService.Candidates(page,null));
+        when(external.candidateIds(S.owner(),"task",null,50)).thenReturn(new AgentExternalServicePolicyService.CandidateIds(page,null));
         // The second equally qualified combination is cheaper; a first-hit shortcut would overquote.
         doAnswer(call->{
             List<TeamBilling.Proposal> band=call.getArgument(3);

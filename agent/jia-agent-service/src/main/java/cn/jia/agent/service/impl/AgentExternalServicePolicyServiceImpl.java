@@ -59,14 +59,23 @@ public class AgentExternalServicePolicyServiceImpl implements AgentExternalServi
         if(row==null || !agent.equals(row.getAgentId())) throw failure(NOT_FOUND);
         return view(agent,row);
     }
-    public Candidates candidates(AgentTaskExecutionGrantService.Scope scope,String task,String after,int size) {
+    private record Page(List<AgentExternalServicePolicyDao.CandidateRow> rows,String next) {}
+    private Page page(AgentTaskExecutionGrantService.Scope scope,String task,String after,int size) {
         requireTask(scope,task);if(size<1||size>100) throw failure(BAD_REQUEST);
         if(after==null) after="";else if(!after.isEmpty()) exact(after,100);
         var rows=policies.candidates(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),after,size+1);
         boolean more=rows.size()>size;
         var page=rows.subList(0,Math.min(size,rows.size()));
-        var ready=pageReadiness(scope,page);
-        return new Candidates(page.stream().map(i->candidateSummary(scope,i,ready)).toList(),more?page.getLast().agentId():null);
+        return new Page(page,more?page.getLast().agentId():null);
+    }
+    public Candidates candidates(AgentTaskExecutionGrantService.Scope scope,String task,String after,int size) {
+        var page=page(scope,task,after,size);
+        var ready=pageReadiness(scope,page.rows());
+        return new Candidates(page.rows().stream().map(i->candidateSummary(scope,i,ready)).toList(),page.next());
+    }
+    public CandidateIds candidateIds(AgentTaskExecutionGrantService.Scope scope,String task,String after,int size) {
+        var page=page(scope,task,after,size);
+        return new CandidateIds(page.rows().stream().map(AgentExternalServicePolicyDao.CandidateRow::agentId).toList(),page.next());
     }
     public List<AgentTaskAssigneeCandidateDTO> recommendationCandidates(AgentTaskExecutionGrantService.Scope scope,String task) {
         requireTask(scope,task);

@@ -39,6 +39,22 @@ class AgentExternalServicePolicyServiceImplTest {
         assertEquals("online", service.recommendationCandidates(owner,"task").getFirst().target().availability());
     }
 
+    @Test void discoveryCursorChecksTaskOwnershipWithoutLoadingPublicReadiness() {
+        var live=mock(TaskDeliberationRuntimeLookup.class); service.setDeliberationRuntime(live);
+        assertThrows(AgentTaskExecutionGrantException.class,()->service.candidateIds(owner,"foreign",null,1));
+        verifyNoInteractions(policies);
+        when(tasks.findByTaskIdInOwnerScope("0","client","B","task")).thenReturn(new AgentTaskMetaEntity());
+        var a=new AgentExternalServicePolicyDao.CandidateRow("a","owner-a","A","online");
+        var b=new AgentExternalServicePolicyDao.CandidateRow("b","owner-b","B","online");
+        when(policies.candidates("0","client","B","",2)).thenReturn(List.of(a,b));
+        when(policies.candidates("0","client","B","a",2)).thenReturn(List.of(b));
+        assertEquals(new AgentExternalServicePolicyService.CandidateIds(List.of("a"),"a"),service.candidateIds(owner,"task",null,1));
+        assertEquals(new AgentExternalServicePolicyService.CandidateIds(List.of("b"),null),service.candidateIds(owner,"task","a",1));
+        verifyNoInteractions(live);
+        assertEquals("a",service.candidates(owner,"task",null,1).nextAfterAgentId());
+        verify(live).readyScopes(Set.of(new TaskDeliberationRuntimeLookup.Scope("0","client","owner-a","a")));
+    }
+
     @Test void independentSwitchesDefaultOffAndOriginalReceiptSurvivesLaterWrites() {
         assertFalse(service.read(owner,"one").enabled());
         var first=service.write(owner,"one","key-1",true,0);

@@ -21,6 +21,7 @@ import org.springframework.core.env.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import java.util.*;
+import java.util.function.Predicate;
 import java.util.concurrent.TimeUnit;
 import static cn.jia.agent.team.TeamFailure.*;
 import static cn.jia.agent.team.TeamJson.*;
@@ -113,27 +114,29 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
     @Override public boolean available(TeamScope scope,String template,Target target) {
         return acceptsNewWork(scope,target.executor()) && accepting(scope,template,target);
     }
-    private boolean supports(TeamScope scope,String template,Target t) {
-        var e=t.executor();
-        return scope.tenantId().equals(e.tenantId()) && scope.clientId().equals(e.clientId())
-                && ready(scope) && PROTOCOL.equals(t.capabilityRevision()) && safe(e.agentId())
-                && (template.equals("notice:1") || enabled("native-promotion") && Set.of("campaign:1","campaign-trio:1").contains(template));
+    private boolean supports(TeamScope scope,String template) {
+        return ready(scope) && (template.equals("notice:1")
+                || enabled("native-promotion") && Set.of("campaign:1","campaign-trio:1").contains(template));
     }
-    /** Discovery already joined the active capability to its exact runtime binding. No proof is cached
-     * or used for signing, dispatch, receipt lookup or any other request. */
-    @Override public Set<Target> declaredForDiscovery(TeamScope scope,String template,List<Target> targets) {
-        var eligible=targets.stream().filter(t->acceptsNewWork(scope,t.executor()) && supports(scope,template,t)).toList();
-        if (eligible.isEmpty()) return Set.of();
+    private static boolean inScope(TeamScope scope,TeamState.Executor e) {
+        return scope.tenantId().equals(e.tenantId()) && scope.clientId().equals(e.clientId()) && safe(e.agentId());
+    }
+    /** Share one authenticated channel observation across discussion readiness and the native declaration.
+     * Only the route digest is retained for matching slots in this preview. */
+    @Override public Map<TeamState.Executor,Predicate<Target>> discover(TeamScope scope,String template,
+            Map<String,TeamState.Executor> executors,TaskDeliberationRuntimeLookup runtime) {
+        if (!supports(scope,template)) return Map.of();
         var bindings=new HashMap<String,Long>();
-        for (var target:eligible) bindings.put(target.executor().agentId(),target.executor().bindingId());
-        var proofs=auth.currentBoundProofs(scope.tenantId(),scope.clientId(),bindings);
-        var result=new HashSet<Target>();
-        for (var target:eligible) {
-            var e=target.executor();
-            var proof=proofs.get(e.agentId());
-            if (matches(e,proof) && target.routeDigest().equals(routeDigest(proof.installationId(),proof.hostId()))
-                    && declared(proof,template)) result.add(target);
-        }
+        for (var e:executors.values()) if (inScope(scope,e) && acceptsNewWork(scope,e)) bindings.put(e.agentId(),e.bindingId());
+        if (bindings.isEmpty()) return Map.of();
+        var result=new LinkedHashMap<TeamState.Executor,Predicate<Target>>();
+        auth.observeBoundChannels(scope.tenantId(),scope.clientId(),bindings,(proof,channel)->{
+            var e=executors.get(proof.scope().agentId());
+            var subject=new TaskDeliberationRuntimeLookup.Scope(e.tenantId(),e.clientId(),e.ownerJiacn(),e.agentId());
+            if (!matches(e,proof) || !runtime.readyForRecommendation(subject,channel.sessionId(),channel) || !declared(proof,template)) return;
+            String digest=routeDigest(proof.installationId(),proof.hostId());
+            result.put(e,t->PROTOCOL.equals(t.capabilityRevision()) && digest.equals(t.routeDigest()));
+        });
         return result;
     }
     private boolean accepting(TeamScope scope,String template,Target target) {
@@ -145,7 +148,7 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
     }
     private Proof online(TeamScope scope,String template,Target t) {
         var e=t.executor();
-        if (!supports(scope,template,t)) return null;
+        if (!inScope(scope,e) || !supports(scope,template) || !PROTOCOL.equals(t.capabilityRevision())) return null;
         var cap=teams.capability(e,template,t.slot(),now(),false);
         if (cap==null || !PROTOCOL.equals(cap.revision()) || !t.routeDigest().equals(cap.routeDigest())) return null;
         var proof=registered(e);

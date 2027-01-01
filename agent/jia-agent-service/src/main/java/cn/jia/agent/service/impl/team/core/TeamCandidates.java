@@ -9,6 +9,7 @@ import cn.jia.agent.team.*;
 import cn.jia.agent.team.TeamState.*;
 import org.springframework.stereotype.Service;
 import java.util.*;
+import java.util.function.Predicate;
 import static cn.jia.agent.team.TeamFailure.*;
 import static cn.jia.agent.service.impl.team.core.TeamRequests.*;
 
@@ -17,11 +18,15 @@ import static cn.jia.agent.service.impl.team.core.TeamRequests.*;
 public class TeamCandidates {
     public interface Route {
         boolean available(TeamScope scope,String template,TeamState.Target target);
-        /** Preview only, after the exact runtime binding and active slots have been read together. */
-        default Set<Target> declaredForDiscovery(TeamScope scope,String template,List<Target> targets) {
-            var declared=new HashSet<Target>();
-            for (var t:targets) if (available(scope,template,t)) declared.add(t);
-            return declared;
+        /** Request-local preview only. The returned predicates match slots on already online executors. */
+        default Map<Executor,Predicate<Target>> discover(TeamScope s,String template,Map<String,Executor> executors,
+                                                       TaskDeliberationRuntimeLookup runtime) {
+            var scopes=new HashSet<TaskDeliberationRuntimeLookup.Scope>();
+            executors.values().forEach(e->scopes.add(scope(e)));
+            var ready=runtime.readyScopes(scopes);
+            var result=new LinkedHashMap<Executor,Predicate<Target>>();
+            for (var e:executors.values()) if (ready.contains(scope(e))) result.put(e,t->available(s,template,t));
+            return result;
         }
     }
     private final AgentExternalServicePolicyService policy;
@@ -132,8 +137,8 @@ public class TeamCandidates {
             String after=null;
             int remaining=discover;
             do {
-                var page=policy.candidates(s.owner(),s.taskId(),after,Math.min(50,remaining));
-                page.items().forEach(c->ids.add(c.agentId()));
+                var page=policy.candidateIds(s.owner(),s.taskId(),after,Math.min(50,remaining));
+                ids.addAll(page.items());
                 remaining-=page.items().size();
                 String next=page.nextAfterAgentId();
                 if (next!=null && (page.items().isEmpty() || next.equals(after))) throw unavailable();
@@ -149,23 +154,17 @@ public class TeamCandidates {
             if (lock) for (String id:ids) locked.put(id,authority.lockForAssignment(s.tenantId(),s.clientId(),s.ownerJiacn(),id));
             var exact=policy.quoteTargets(s.owner(),s.taskId(),List.copyOf(ids),lock);
             var executors=new LinkedHashMap<String,Executor>();
-            var requested=new HashSet<TaskDeliberationRuntimeLookup.Scope>();
             for (var q:exact) {
                 if (!ids.contains(q.agent()) || executors.containsKey(q.agent()) || !TeamPlan.id(q.provider()) || q.binding()<=0
                         || (s.ownerJiacn().equals(q.provider()) ? q.externalPolicyRevision()!=0 : q.externalPolicyRevision()<=0)) throw stale();
                 var e=new Executor(s.tenantId(),s.clientId(),q.provider(),q.agent(),q.binding());
                 executors.put(q.agent(),e);
-                if (discover>0) requested.add(scope(e));
             }
-            // Observe the live session set once per recommendation. Signing still rechecks under lock.
-            var ready=discover>0?runtime.readyScopes(requested):Set.of();
             var slots=template.slots();
             boolean batch=discover>0 && !lock;
-            final Map<Executor,Map<String,TeamStore.Discovered>> capabilities;
-            if (batch) {
-                var online=executors.values().stream().filter(e->ready.contains(scope(e))).toList();
-                capabilities=store.discoverCapabilities(online,template.id(),slots,System.currentTimeMillis());
-            } else capabilities=Map.of();
+            var routes=batch?route.discover(s,template.id(),executors,runtime):Map.<Executor,Predicate<Target>>of();
+            var capabilities=batch?store.discoverCapabilities(List.copyOf(routes.keySet()),template.id(),slots,System.currentTimeMillis())
+                    :Map.<Executor,Map<String,TeamStore.Discovered>>of();
             var result=new TreeMap<Pick,Ranked>();
             for (var q:exact) {
                 var e=executors.get(q.agent());
@@ -178,26 +177,20 @@ public class TeamCandidates {
                 var offered=capabilities.get(e);
                 if (batch) {
                     if (offered==null) continue;
-                } else if (checkRuntime && !(discover>0?ready.contains(scope(e)):runtime.ready(scope(e)))) continue;
+                } else if (checkRuntime && !runtime.ready(scope(e))) continue;
                 String profile=batch?null:displayName(e);
                 for (String slot:slots) {
                     var observed=batch?offered.get(slot):null;
-                    if (batch && observed==null) continue;
+                    if (batch && (observed==null || observed.expiresAt()<=System.currentTimeMillis())) continue;
                     var cap=batch?observed.capability():store.capability(e,template.id(),slot,System.currentTimeMillis(),lock);
                     if (cap==null || !TeamPlan.id(cap.revision()) || !cap.routeDigest().matches("[0-9a-f]{64}")
                             || cap.quality()<0 || cap.queue()<0) continue;
                     String name=batch?observed.name():profile;
                     var target=new Target(slot,e,q.externalPolicyRevision(),cap.revision(),cap.routeDigest(),
                             TeamPlan.id(name)?name:e.agentId(),cap.recruiter());
-                    if (checkRuntime && !batch && !route.available(s,template.id(),target)) continue;
+                    if (checkRuntime && !(batch?routes.get(e).test(target):route.available(s,template.id(),target))) continue;
                     result.put(new Pick(slot,e.agentId()),new Ranked(target,cap.quality(),cap.queue()));
                 }
-            }
-            if (batch && !result.isEmpty()) {
-                var declared=route.declaredForDiscovery(s,template.id(),result.values().stream().map(Ranked::target).toList());
-                long now=System.currentTimeMillis();
-                result.values().removeIf(r->!declared.contains(r.target())
-                        || capabilities.get(r.target().executor()).get(r.target().slot()).expiresAt()<=now);
             }
             // Discovery uses the latest offer for this exact slot and executor. T1 instead
             // verifies the previously frozen offer in hold; do not reselect or reprice it.

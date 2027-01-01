@@ -27,6 +27,24 @@ class TypedDeliberationSessionRegistryTest {
         assertFalse(registry.readyScopes(requested).contains(new cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope("0","client","owner-0","agent-0")));
     }
 
+    @Test void recommendationRequiresExactRegistrationAndRejectsReplacementDuringObservation() {
+        var target=new cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope("0","client","owner","agent");
+        var other=new cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope("0","client","other","agent");
+        var observation=new cn.jia.agent.service.RecommendationCatalogLookup.Observation() {};
+        var raw=TypedDeliberationDeclarationTest.declaration("READY");
+        registry.register("s","0","owner","client","agent",raw);
+        assertFalse(registry.readyForRecommendation(target,"s",observation));
+        registry.registerObserved("s","0","owner","client","agent",raw,()->{throw new AssertionError("second read");},o->o==observation);
+        assertTrue(registry.readyForRecommendation(target,"s",observation));
+        assertFalse(registry.readyForRecommendation(other,"s",observation));
+        assertFalse(registry.readyForRecommendation(target,"other",observation));
+        assertFalse(registry.readyForRecommendation(target,"s",new cn.jia.agent.service.RecommendationCatalogLookup.Observation() {}));
+        registry.registerObserved("s","0","owner","client","agent",raw,()->true,o->{registry.remove("s");return true;});
+        assertFalse(registry.readyForRecommendation(target,"s",observation));
+        registry.registerObserved("s","0","owner","client","agent",TypedDeliberationDeclarationTest.declaration("UNAVAILABLE"),()->true,o->true);
+        assertFalse(registry.readyForRecommendation(target,"s",observation));
+    }
+
     @Test void assignmentReadinessRequiresDiscussionProtocolAndLiveBindingNotOutputFormats() {
         var executor = new cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope("0", "client", "owner", "agent");
         assertFalse(registry.ready(executor));

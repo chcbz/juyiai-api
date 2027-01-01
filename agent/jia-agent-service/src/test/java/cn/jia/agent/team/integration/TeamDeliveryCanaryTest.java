@@ -264,19 +264,21 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals(1,db.update("UPDATE agent_runtime SET status='online' WHERE tenant_id=? AND client_id=? AND agent_id=?",TENANT,CLIENT,id));
             var receipt=auth.bind("channel-"+x,proof,()->true);
             assertEquals(proof,auth.currentRegisteredProof(TENANT,CLIENT,id));
-            registerDiscussion("channel-"+x,id,own,proof);
+            registerDiscussion("channel-"+x,id,own,receipt);
             if(indexed && id.equals(SKILLED)) {
                 InstalledPurposeHttpFixture.register(skillSessions,auth,"channel-"+x,receipt);
             }
             sessions.add(Map.of("session",sess,"receipt",receipt));
         }
     }
-    private void registerDiscussion(String channel,String id,String own,AgentRuntimeAuthenticationService.Proof proof) {
-        ready.register(channel,TENANT,own,CLIENT,id,Map.of("schemaVersion",5,"state","READY",
+    private void registerDiscussion(String channel,String id,String own,AgentRuntimeAuthenticationService.Receipt receipt) {
+        ready.registerObserved(channel,TENANT,own,CLIENT,id,Map.of("schemaVersion",5,"state","READY",
                     "carrier","CHAT_MESSAGE_FINAL_SIDECAR_V5","referenceModes",List.of("NONE","AVAILABLE"),
                     "outcomeKinds",List.of("ANSWER","CLARIFY","ACTION_REQUEST","REVISION_REQUEST","SUBMISSION_REQUEST"),
                     "engine","CODEX_APP_SERVER_NATIVE_OUTPUT_SCHEMA","strictNoToolsVerified",false,"toolPolicy","read-only-constrained"),
-                    ()->proof.equals(auth.currentRegisteredProof(TENANT,CLIENT,id)));
+                    ()->auth.isCurrentBinding(channel,TENANT,CLIENT,own,id,receipt.runtimeInstanceId()),
+                    o->o instanceof AgentRuntimeAuthenticationService.RecommendationChannel observed && observed.issued(receipt)
+                            && observed.matches(channel,TENANT,CLIENT,own,id,receipt.runtimeInstanceId()));
         assertTrue(ready.ready(new TaskDeliberationRuntimeLookup.Scope(TENANT,CLIENT,own,id)));
     }
     private void tick() {
@@ -1133,8 +1135,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 } else {
                     var proof=auth.currentRegisteredProof(TENANT,CLIENT,b);
                     ready.remove("channel-b"); auth.disconnect("channel-b");
-                    auth.bind("channel-b-new",proof,()->true);
-                    registerDiscussion("channel-b-new",b,lead,proof);
+                    registerDiscussion("channel-b-new",b,lead,auth.bind("channel-b-new",proof,()->true));
                     queue.boot(true,true);
                     long readyAt=System.currentTimeMillis();
                     ResidentQueue.await("runtime retry after scheduler warmup",()->db.queryForObject(
@@ -1654,8 +1655,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var proof=auth.currentRegisteredProof(TENANT,CLIENT,id);
         ready.remove("channel-a");
         auth.disconnect("channel-a");
-        auth.bind("channel-a-reconnected",proof,()->true);
-        registerDiscussion("channel-a-reconnected",id,worker,proof);
+        registerDiscussion("channel-a-reconnected",id,worker,auth.bind("channel-a-reconnected",proof,()->true));
         assertEquals(proof,auth.currentRegisteredProof(TENANT,CLIENT,id));
         assertTrue(ready.ready(executor));
         var staleChannel=request("/previews","preview-new-channel-001",preview(),OWNER,PAYER,200);
@@ -1665,7 +1665,15 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         rejectStale(old,"confirm-new-channel-001");
         poll(true);
         var other="agt_"+"b".repeat(32);
-        assertEquals(Set.of(other),auth.currentBoundProofs(TENANT,CLIENT,Map.of(id,binding(id)+1,other,binding(other))).keySet());
+        var observedIds=new HashSet<String>();
+        auth.observeBoundChannels(TENANT,CLIENT,Map.of(id,binding(id)+1,other,binding(other)),(p,ch)->observedIds.add(p.scope().agentId()));
+        assertEquals(Set.of(other),observedIds);
+        // Reusing the wire ID and declaring native work again cannot revive a previous discussion receipt.
+        auth.disconnect("channel-a-reconnected");
+        var replacement=auth.bind("channel-a-reconnected",proof,()->true);
+        poll(true);
+        assertNoRecommendedTeam("stale-discussion");
+        registerDiscussion("channel-a-reconnected",id,worker,replacement);
         assertEquals(true,request("/previews","auto-preview-renewed",recommendedPreview(),OWNER,PAYER,200).get("available"));
         old=manualConfirmation("preview-renewed-channel-001");
         var environment=services.getEnvironment();

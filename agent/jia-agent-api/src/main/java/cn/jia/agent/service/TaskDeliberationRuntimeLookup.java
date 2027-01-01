@@ -9,6 +9,11 @@ public interface TaskDeliberationRuntimeLookup {
     record Scope(String tenantId, String clientId, String ownerJiacn, String agentId) { }
     boolean ready(Scope scope);
 
+    /** Only for the currently observed authenticated socket. No session evidence implies no match. */
+    default boolean readyForRecommendation(Scope scope,String sessionId,RecommendationCatalogLookup.Observation observation) {
+        return false;
+    }
+
     /** Request-local observation only, never an admission token. */
     default Set<Scope> readyScopes(Set<Scope> requested) {
         return requested.stream().filter(this::ready).collect(Collectors.toUnmodifiableSet());

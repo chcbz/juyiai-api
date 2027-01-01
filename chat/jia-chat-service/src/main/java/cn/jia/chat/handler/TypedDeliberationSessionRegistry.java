@@ -1,6 +1,8 @@
 package cn.jia.chat.handler;
 
 import cn.jia.agent.service.TaskDeliberationRuntimeLookup;
+import cn.jia.agent.service.RecommendationCatalogLookup.Observation;
+import java.util.function.Predicate;
 import java.util.HashSet;
 import java.util.Set;
 import org.springframework.stereotype.Component;
@@ -19,7 +21,7 @@ public final class TypedDeliberationSessionRegistry implements cn.jia.agent.serv
     public record Scope(String tenantId, String ownerJiacn, String clientId) { }
     public record Session(String sessionId, Scope scope, String agentId,
             TypedDeliberationDeclaration declaration, long registeredAt,
-            BooleanSupplier currentBinding) { }
+            BooleanSupplier currentBinding, Predicate<Observation> observedBinding) { }
     public record Ready(String sessionId, String agentId, List<String> supportedOperations,
             Map<String, Object> frozenDeclaration) { }
 
@@ -40,10 +42,16 @@ public final class TypedDeliberationSessionRegistry implements cn.jia.agent.serv
 
     public void register(String sessionId, String tenantId, String ownerJiacn, String clientId,
             String agentId, Object rawDeclaration, BooleanSupplier currentBinding) {
+        registerObserved(sessionId,tenantId,ownerJiacn,clientId,agentId,rawDeclaration,currentBinding,ignored -> false);
+    }
+
+    public void registerObserved(String sessionId, String tenantId, String ownerJiacn, String clientId,
+            String agentId, Object rawDeclaration, BooleanSupplier currentBinding, Predicate<Observation> observedBinding) {
         Session value = new Session(exact(sessionId, 100),
                 new Scope(exact(tenantId, 50), exact(ownerJiacn, 50), exact(clientId, 50)),
                 exact(agentId, 100), TypedDeliberationDeclaration.parse(rawDeclaration),
-                System.currentTimeMillis(), Objects.requireNonNull(currentBinding, "currentBinding"));
+                System.currentTimeMillis(), Objects.requireNonNull(currentBinding, "currentBinding"),
+                Objects.requireNonNull(observedBinding, "observedBinding"));
         sessions.put(key(value.sessionId(), value.agentId()), value);
     }
 
@@ -101,6 +109,16 @@ public final class TypedDeliberationSessionRegistry implements cn.jia.agent.serv
             else if (session.declaration().state() == TypedDeliberationDeclaration.State.READY) ready.add(target);
         }
         return Set.copyOf(ready);
+    }
+
+    /** Authentication has already excluded ambiguous channels. Still require this exact registration and live socket. */
+    @Override public boolean readyForRecommendation(TaskDeliberationRuntimeLookup.Scope target,String sessionId,Observation observation) {
+        if (sessionId==null || observation==null) return false;
+        String key=key(sessionId,target.agentId());
+        Session session=sessions.get(key);
+        return session!=null && session.scope().equals(new Scope(target.tenantId(),target.ownerJiacn(),target.clientId()))
+                && session.declaration().state()==TypedDeliberationDeclaration.State.READY
+                && session.observedBinding().test(observation) && sessions.get(key)==session;
     }
 
     /** Observation only. Discussion readiness does not require file-generation
