@@ -2082,6 +2082,51 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 VALUES (?,'USER',?,?,?,?,'agent-self-hosted',1,50,60,'ACTIVE',1,60001,?,1,?,?,1,1)
                 ""","expired-"+x,"user-"+provider(agent),"persona-"+x,agent,Long.toString(binding(agent)),"intent-"+x,tenant,client));
     }
+    private void assertSingleQuoteAfterExpiry(String version,boolean scoped) throws Exception {
+        String path="@"+taskPath()+"/quotes";
+        String other="agt_"+"a".repeat(32);
+        var intent=Map.<String,Object>of("expectedTaskVersion",version,"agentIds",List.of(other,SKILLED));
+        var old=request(path,"prior-single",intent,OWNER,PAYER,200);
+        var price=(Map<?,?>)((List<?>)old.get("quotes")).getLast();
+        assertEquals(scoped?"7":"1",((Map<?,?>)price.get("amount")).get("amountMinor"));
+        expiredRent(TENANT,CLIENT,"b");
+        expiredRent("other-tenant",CLIENT,"a");
+        var before=offerCounts();
+        leaseReads.set(0);
+        assertEquals(old,request(path,"prior-single",intent,OWNER,PAYER,200));
+        assertEquals(0,leaseReads.get());
+        var freshQuote=request(path,"new-single",intent,OWNER,PAYER,200);
+        var rows=(List<?>)freshQuote.get("quotes");
+        assertEquals(2,rows.size());
+        var denied=(Map<?,?>)rows.getLast();
+        assertEquals(SKILLED,denied.get("agentId"));
+        assertEquals("UNAVAILABLE",denied.get("state"));
+        assertEquals("CANDIDATE_UNAVAILABLE",denied.get("unavailableReason"));
+        for(String field:List.of("amount","quoteId","estimateSummary"))assertNull(denied.get(field));
+        var peer=(Map<?,?>)rows.getFirst();
+        assertEquals(other,peer.get("agentId"));
+        assertEquals(denied.get("recommendationId"),peer.get("recommendationId"));
+        if(scoped)assertEquals("CAPABILITY_MISMATCH",peer.get("unavailableReason"));
+        else assertEquals("1",((Map<?,?>)peer.get("amount")).get("amountMinor"));
+        assertEquals(1,leaseReads.get());
+        assertEquals(freshQuote,request(path,"new-single",intent,OWNER,PAYER,200));
+        assertEquals(1,leaseReads.get());
+        assertEquals(List.of(before.get(0)+1,before.get(1)+(scoped?0:1),before.get(2)),offerCounts());
+        var payment=new AgentTaskExecutionGrantService.Payment(PAYER,(String)price.get("quoteId"),(String)price.get("recommendationId"));
+        var rejected=assertThrows(cn.jia.agent.hosting.HostingRentApplicationException.class,()->assignments.assignForDeliberation(
+                scope.owner(),scope.taskId(),"expired-single-assign",SKILLED,Long.parseLong(version),scoped?2:1,payment));
+        assertEquals(409,rejected.status());
+        assertUnsigned();
+    }
+    @Test void ordinaryOrderExpiredRentCannotIssueSingleFallback() throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a");startHttp();
+        assertSingleQuoteAfterExpiry("0",false);
+    }
+    @Test void ordinaryOrderExpiredRentCannotIssueSingleGroupPrice() throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a");startHttp();
+        confirmAndPrice();
+        assertSingleQuoteAfterExpiry("1",true);
+    }
     @Test void ordinaryOrderExpiredRentCannotProvideLastRequiredSlot() throws Exception {
         fresh=true;notice=true;setup("owner-b","owner-a");startHttp();
         var old=manualConfirmation(PREVIEW);
