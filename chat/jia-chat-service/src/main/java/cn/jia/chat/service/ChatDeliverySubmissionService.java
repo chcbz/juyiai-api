@@ -159,7 +159,7 @@ public class ChatDeliverySubmissionService {
             var binding=bindings.lock(new ChatBountyBindingStore.Scope(scope.tenantId(),scope.ownerJiacn(),scope.clientId()),row.taskId());
             if(binding==null || binding.conversationId()==null || !scope.conversationId().equals(Long.toString(binding.conversationId()))
                     || row.assignmentRevision()!=binding.assignmentRevision())throw rejected("DELIVERY_ASSIGNMENT_CHANGED");
-            var conversation=conversations.lockScopedById(scope.ownerJiacn(),scope.clientId(),scope.conversationId());
+            var conversation=conversations.lockScopedById(scope.tenantId(),scope.ownerJiacn(),scope.clientId(),scope.conversationId());
             if(conversation==null || conversation.getDeletedAt()!=null || !scope.tenantId().equals(conversation.getTenantId())
                     || !scope.ownerJiacn().equals(conversation.getJiacn()) || !scope.clientId().equals(conversation.getClientId())
                     || conversation.getId()==null || !scope.conversationId().equals(Long.toString(conversation.getId()))

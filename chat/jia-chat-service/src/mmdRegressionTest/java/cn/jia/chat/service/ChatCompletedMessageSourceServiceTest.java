@@ -12,6 +12,7 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
 class ChatCompletedMessageSourceServiceTest {
+    static final String TENANT="t22grey";
     static final String TEXT="原始文字\n第二行  \n";
     static final class Fixture {
         final ChatDeliberationService deliberations=mock(ChatDeliberationService.class);
@@ -19,17 +20,17 @@ class ChatCompletedMessageSourceServiceTest {
         final ChatDeliberationDao dao=mock(ChatDeliberationDao.class);
         final TypedInspectionSessionRegistry sessions=mock(TypedInspectionSessionRegistry.class);
         final ChatCompletedMessageSourceStore messages=mock(ChatCompletedMessageSourceStore.class);
-        final ChatTypedDeliberationStore.Scope scope=new ChatTypedDeliberationStore.Scope("0","owner","client","42",1);
-        final ChatSelectedOutputFinalizationService.Scope owner=new ChatSelectedOutputFinalizationService.Scope("0","client","owner");
+        final ChatTypedDeliberationStore.Scope scope=new ChatTypedDeliberationStore.Scope(TENANT,"owner","client","42",1);
+        final ChatSelectedOutputFinalizationService.Scope owner=new ChatSelectedOutputFinalizationService.Scope(TENANT,"client","owner");
         final AtomicReference<ChatTypedDeliberationStore.Outcome> row=new AtomicReference<>();
         final AtomicReference<ChatTypedDeliberationStore.PendingQuestion> pending=new AtomicReference<>();
         final AtomicReference<ChatDispatchOutboxEntity> event=new AtomicReference<>();
-        final ChatTurnEntity turn=new ChatTurnEntity().setTenantId("0").setOwnerJiacn("owner").setClientId("client")
+        final ChatTurnEntity turn=new ChatTurnEntity().setTenantId(TENANT).setOwnerJiacn("owner").setClientId("client")
                 .setConversationId("42").setConversationGeneration(1L).setRequestId("request").setRequestRevision(1L)
                 .setTurnId("turn").setDispatchId("dispatch").setSnapshotId("snapshot").setContextDigest("sha256:"+"a".repeat(64))
                 .setTargetAgentId("agent").setRoute("CHAT");
         final ChatContextSnapshotEntity snapshot=new ChatContextSnapshotEntity().setSnapshotId("snapshot")
-                .setTenantId("0").setOwnerJiacn("owner").setClientId("client").setConversationId("42").setConversationGeneration(1L)
+                .setTenantId(TENANT).setOwnerJiacn("owner").setClientId("client").setConversationId("42").setConversationGeneration(1L)
                 .setRequestId("request").setRequestRevision(1L).setTargetAgentId("agent").setRoute("CHAT")
                 .setContextDigest("sha256:"+"a".repeat(64)).setFactsManifestJson(CanonicalContextJson.write(Map.of("task",Map.of("id","task"),
                         "typedDeliberation",Map.of("schemaVersion",5,"availableSources",List.of(),"inspectedSourceRefIds",List.of(),
@@ -38,7 +39,8 @@ class ChatCompletedMessageSourceServiceTest {
                                         "parametersSchema",Map.of("$schema","https://json-schema.org/draft/2020-12/schema","type","object","properties",Map.of(),"additionalProperties",false),
                                         "inputMimeTypes",List.of("text/plain"),"minSources",0,"maxSources",32,"outputMimeTypes",List.of("text/plain")))))));
         final ChatActionFinalService finals=new ChatActionFinalService(store,dao,sessions);
-        final ChatCompletedMessageSourceService service=new ChatCompletedMessageSourceService(deliberations,store,finals,messages);
+        final ChatCompletedMessageSourceService service=new ChatCompletedMessageSourceService(deliberations,store,finals,messages,
+                new cn.jia.core.security.FixedTenantAdmissionPolicy(scope.tenantId(),scope.clientId()));
         ChatCompletedMessageSourceService.Command command;
         Fixture(){this("ANSWER");}
         Fixture(String kind) { this(kind,"ANSWER".equals(kind)); }
@@ -51,19 +53,19 @@ class ChatCompletedMessageSourceServiceTest {
             when(store.insertPending(any())).thenAnswer(i->{pending.set(i.getArgument(0));return 1;});
             when(store.findPendingByOutcome(eq(scope),anyString(),eq(false))).thenAnswer(i->pending.get());
             when(dao.insertOutbox(any())).thenAnswer(i->{event.set(i.getArgument(0));return 1;});
-            when(dao.findOutboxById(eq("0"),eq("owner"),eq("client"),anyString())).thenAnswer(i->event.get());
-            when(dao.findTurn("0","owner","client","turn")).thenReturn(turn);
-            when(dao.findSnapshot("0","owner","client","snapshot")).thenReturn(snapshot);
+            when(dao.findOutboxById(eq(TENANT),eq("owner"),eq("client"),anyString())).thenAnswer(i->event.get());
+            when(dao.findTurn(TENANT,"owner","client","turn")).thenReturn(turn);
+            when(dao.findSnapshot(TENANT,"owner","client","snapshot")).thenReturn(snapshot);
             var raw=new LinkedHashMap<String,Object>();raw.put("schemaVersion",5);raw.put("kind",kind);raw.put("text",TEXT);
             raw.put("deliverable",Boolean.TRUE.equals(deliverable));raw.put("deliveryRelation",null);raw.put("revision",null);
             raw.put("clarification","CLARIFY".equals(kind)?Map.of("question","用途？","requiredFacts",List.of("用途")):null);
             raw.put("action","ACTION_REQUEST".equals(kind)?Map.of("actionId","write-document","instruction","整理","sourceRefIds",List.of(),"parameters",Map.of()):null);
             var prepared=finals.prepare(turn,snapshot,TEXT,5,CanonicalContextJson.write(raw),null);
             finals.persist(prepared,9,12);turn.setFinalMessageId(9L).setFinalDigest(prepared.validated().finalDigest());
-            when(deliberations.getRequest("0","owner","client","request")).thenReturn(request("COMPLETED","FINAL_PERSISTED","9"));
+            when(deliberations.getRequest(TENANT,"owner","client","request")).thenReturn(request("COMPLETED","FINAL_PERSISTED","9"));
             var metadata=Map.of("requestId","request","turnId","turn","contextSnapshotId","snapshot","finalDigest",row.get().finalDigest(),
                     "dispatchId","dispatch","targetAgentId","agent","agentId","agent","route","CHAT","outcomeId",row.get().outcomeId());
-            when(messages.find("0","owner","client","task","42",1,9)).thenReturn(new ChatCompletedMessageSourceStore.Message(TEXT,
+            when(messages.find(TENANT,"owner","client","task","42",1,9)).thenReturn(new ChatCompletedMessageSourceStore.Message(TEXT,
                     CanonicalContextJson.write(metadata),"ASSISTANT","agent"));
             command=new ChatCompletedMessageSourceService.Command("task","42",3,"request",
                     new SelectedOutputFinalizationDigest.MessageSource("turn","9","snapshot",row.get().finalDigest()),sha(TEXT),"Text","final");
@@ -74,6 +76,16 @@ class ChatCompletedMessageSourceServiceTest {
                     new ChatDeliberationService.TurnView("turn","request","1","42","1","agent","snapshot","dispatch","CHAT",turnState,
                             "1","0",null,messageId,"1","2")),List.of());
         }
+    }
+    @Test void wrongPartitionIsDeniedBeforeLookingUpAnyMessage() {
+        Fixture f=new Fixture();
+        for(var owner:List.of(new ChatSelectedOutputFinalizationService.Scope("other","client","owner"),
+                new ChatSelectedOutputFinalizationService.Scope(TENANT,"other","owner"),
+                new ChatSelectedOutputFinalizationService.Scope("0","client","owner"))) {
+            assertEquals(ChatDeliberationException.Reason.NOT_FOUND_OR_FORBIDDEN,
+                    assertThrows(ChatDeliberationException.class,()->f.service.resolve(owner,f.command)).reason());
+        }
+        verifyNoInteractions(f.deliberations,f.messages,f.store,f.dao);
     }
     @Test void actualFinalReaderAuthenticatesSnapshotAndPreservesOriginalUtf8WithoutExecutionOrWrites() {
         Fixture f=new Fixture();var resolved=f.service.resolve(f.owner,f.command);
@@ -86,7 +98,7 @@ class ChatCompletedMessageSourceServiceTest {
     @Test void incompleteRequestsTurnsAndDifferentMessageCannotBePromoted() {
         for(var request:List.of(new Fixture().request("RUNNING","FINAL_PERSISTED","9"),
                 new Fixture().request("COMPLETED","STREAMING","9"),new Fixture().request("COMPLETED","FINAL_PERSISTED","10"))) {
-            Fixture f=new Fixture();when(f.deliberations.getRequest("0","owner","client","request")).thenReturn(request);
+            Fixture f=new Fixture();when(f.deliberations.getRequest(TENANT,"owner","client","request")).thenReturn(request);
             assertThrows(ChatDeliberationException.class,()->f.service.resolve(f.owner,f.command));verifyNoInteractions(f.messages);
         }
     }
@@ -115,11 +127,11 @@ class ChatCompletedMessageSourceServiceTest {
     }
     @Test void messageAclContentMetadataAndDisplayedHashMustMatch() {
         Fixture f=new Fixture();assertThrows(ChatDeliberationException.class,()->f.service.resolve(
-                new ChatSelectedOutputFinalizationService.Scope("0","client","another"),f.command));
+                new ChatSelectedOutputFinalizationService.Scope(TENANT,"client","another"),f.command));
         for(var stored:Arrays.asList(null,new ChatCompletedMessageSourceStore.Message(TEXT,"{}","ASSISTANT","agent"),
                 new ChatCompletedMessageSourceStore.Message("changed","{}","ASSISTANT","agent"),
                 new ChatCompletedMessageSourceStore.Message(TEXT,"not-json","ASSISTANT","agent"))) {
-            Fixture g=new Fixture();when(g.messages.find("0","owner","client","task","42",1,9)).thenReturn(stored);
+            Fixture g=new Fixture();when(g.messages.find(TENANT,"owner","client","task","42",1,9)).thenReturn(stored);
             assertThrows(ChatDeliberationException.class,()->g.service.resolve(g.owner,g.command));
         }
         Fixture h=new Fixture();var c=h.command;

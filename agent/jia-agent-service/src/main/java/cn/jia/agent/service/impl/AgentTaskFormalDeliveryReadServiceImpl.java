@@ -9,6 +9,7 @@ import cn.jia.agent.entity.AgentTaskMetaEntity;
 import cn.jia.agent.exception.AgentTaskCollaborationException;
 import cn.jia.agent.service.AgentTaskFormalDeliveryReadService;
 import cn.jia.agent.state.AgentTaskFormalDeliveryState;
+import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import org.springframework.transaction.annotation.Transactional;
@@ -22,7 +23,7 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Browser-owner read model for immutable R2 delivery batches.
  *
- * <p>The collaboration tenant is the task owner identity. This service never accepts an actor
+ * <p>The process partition and task owner identity are separate authorities. This service never accepts an actor
  * supplied by a caller: its exact tenant/client/task scope is used for every DAO read. A read can
  * race with an owner decision; callers receive the current root/work-item versions and must use
  * them for a later decision CAS.</p>
@@ -34,10 +35,12 @@ public class AgentTaskFormalDeliveryReadServiceImpl implements AgentTaskFormalDe
 
     private final AgentTaskFormalDeliveryDao deliveryDao;
     private final AgentTaskMetaDao taskMetaDao;
+    private final FixedTenantAdmissionPolicy partition;
 
     @Inject
     public AgentTaskFormalDeliveryReadServiceImpl(AgentTaskFormalDeliveryDao deliveryDao,
-            AgentTaskMetaDao taskMetaDao) {
+            AgentTaskMetaDao taskMetaDao, FixedTenantAdmissionPolicy partition) {
+        this.partition = Objects.requireNonNull(partition, "partition");
         this.deliveryDao = Objects.requireNonNull(deliveryDao, "deliveryDao");
         this.taskMetaDao = Objects.requireNonNull(taskMetaDao, "taskMetaDao");
     }
@@ -46,10 +49,7 @@ public class AgentTaskFormalDeliveryReadServiceImpl implements AgentTaskFormalDe
     @Transactional(readOnly = true, rollbackFor = Exception.class)
     public List<AgentTaskFormalDeliveryViewDTO> listForTaskOwner(
             String tenantId, String clientId, String ownerJiacn, String taskId) {
-        requireScope(tenantId, clientId, ownerJiacn, taskId);
-        AgentTaskMetaEntity task = taskMetaDao.findByTaskIdInOwnerScope(
-                tenantId, clientId, ownerJiacn, taskId);
-        requireTask(task, tenantId, clientId, ownerJiacn, taskId);
+        var task = authorizedTask(tenantId, clientId, ownerJiacn, taskId);
         List<AgentTaskFormalDeliveryEntity> deliveries = deliveryDao.listTaskDeliveries(
                 tenantId, clientId, taskId, MAX_DELIVERIES);
         if (deliveries == null || deliveries.size() > MAX_DELIVERIES) {
@@ -219,8 +219,13 @@ public class AgentTaskFormalDeliveryReadServiceImpl implements AgentTaskFormalDe
         }
     }
 
-    private static void requireScope(String tenantId, String clientId, String ownerJiacn, String taskId) {
-        if (!"0".equals(tenantId) || !exact(clientId, 50) || "0".equals(clientId)
+    private void requireScope(String tenantId, String clientId, String ownerJiacn, String taskId) {
+        try {
+            partition.requireAdmitted(tenantId, clientId);
+        } catch (IllegalArgumentException outsidePartition) {
+            throw notFound();
+        }
+        if ("0".equals(clientId)
                 || !exact(ownerJiacn, 50) || "0".equals(ownerJiacn) || !exact(taskId, 100)) {
             throw notFound();
         }

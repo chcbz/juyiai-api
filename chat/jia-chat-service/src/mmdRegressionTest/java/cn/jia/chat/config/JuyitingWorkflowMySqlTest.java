@@ -167,7 +167,8 @@ class JuyitingWorkflowMySqlTest {
             probeMediaRootLock(); throw marker;
         });
         var reader = lockingReadProxy(new ChatCompletedMessageSourceService(deliberations,
-                mock(ChatTypedDeliberationStore.class), mock(ChatActionFinalService.class), mock(ChatCompletedMessageSourceStore.class)));
+                mock(ChatTypedDeliberationStore.class), mock(ChatActionFinalService.class), mock(ChatCompletedMessageSourceStore.class),
+                new cn.jia.core.security.FixedTenantAdmissionPolicy("0","client")));
         var command = new ChatCompletedMessageSourceService.Command("task","42",1,"request",
                 new cn.jia.agent.service.SelectedOutputFinalizationDigest.MessageSource("turn","9","snapshot","sha256:"+"a".repeat(64)),
                 "b".repeat(64),"Text","final");

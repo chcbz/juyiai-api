@@ -14,7 +14,22 @@ class AgentTaskFormalDeliveryWindowTest {
     final AgentTaskFormalDeliveryDao dao = mock(AgentTaskFormalDeliveryDao.class);
     final AgentTaskMetaDao tasks = mock(AgentTaskMetaDao.class);
     final AgentTaskWorkItemDao work = mock(AgentTaskWorkItemDao.class);
-    final AgentTaskFormalDeliveryReadServiceImpl service = new AgentTaskFormalDeliveryReadServiceImpl(dao, tasks);
+    final AgentTaskFormalDeliveryReadServiceImpl service = new AgentTaskFormalDeliveryReadServiceImpl(
+            dao, tasks, new cn.jia.core.security.FixedTenantAdmissionPolicy("0", "client"));
+
+    @Test void configuredPartitionIsRequiredBeforeAnyOwnerOrDeliveryLookup() {
+        var scoped = new AgentTaskFormalDeliveryReadServiceImpl(
+                dao, tasks, new cn.jia.core.security.FixedTenantAdmissionPolicy("tenant", "client"));
+        for (String tenant : List.of("0", "other", "tenant ")) {
+            assertThrows(AgentTaskCollaborationException.class, () -> scoped.listForTaskOwner(tenant,"client","owner","task"));
+            assertThrows(AgentTaskCollaborationException.class, () -> scoped.currentForTaskOwner(tenant,"client","owner","task",true));
+            assertThrows(AgentTaskCollaborationException.class, () -> scoped.historyForTaskOwner(tenant,"client","owner","task",null));
+        }
+        assertThrows(AgentTaskCollaborationException.class, () -> scoped.listForTaskOwner("tenant","other","owner","task"));
+        assertThrows(AgentTaskCollaborationException.class, () -> scoped.historyForTaskOwner("tenant","client","0","task",null));
+        verifyNoInteractions(tasks,dao);
+    }
+
     void authorize() {
         var task = new AgentTaskMetaEntity().setTaskId("task").setOwnerJiacn("owner").setTaskVersion(7L);
         task.setTenantId("0"); task.setClientId("client");

@@ -3,6 +3,7 @@ package cn.jia.chat.service;
 import cn.jia.agent.service.AgentSelectedOutputFinalizationService;
 import cn.jia.agent.service.SelectedOutputFinalizationDigest;
 import cn.jia.chat.deliberation.ChatTypedDeliberationStore;
+import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import cn.jia.core.util.JsonUtil;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -24,9 +25,11 @@ public class ChatCompletedMessageSourceService {
     private final ChatTypedDeliberationStore outcomes;
     private final ChatActionFinalService finals;
     private final ChatCompletedMessageSourceStore messages;
+    private final FixedTenantAdmissionPolicy partition;
     public ChatCompletedMessageSourceService(ChatDeliberationService deliberations,
             ChatTypedDeliberationStore outcomes,
-            ChatActionFinalService finals, ChatCompletedMessageSourceStore messages) {
+            ChatActionFinalService finals, ChatCompletedMessageSourceStore messages, FixedTenantAdmissionPolicy partition) {
+        this.partition=Objects.requireNonNull(partition);
         this.deliberations=Objects.requireNonNull(deliberations); this.outcomes=Objects.requireNonNull(outcomes); this.finals=Objects.requireNonNull(finals);
         this.messages=Objects.requireNonNull(messages);
     }
@@ -87,8 +90,10 @@ public class ChatCompletedMessageSourceService {
             throw unavailable();
         }
     }
-    private static void validate(ChatSelectedOutputFinalizationService.Scope owner, Command c) {
-        if(owner==null || !"0".equals(owner.tenantId())) throw unavailable();
+    private void validate(ChatSelectedOutputFinalizationService.Scope owner, Command c) {
+        if(owner==null || "0".equals(owner.clientId())) throw unavailable();
+        try { partition.requireAdmitted(owner.tenantId(),owner.clientId()); }
+        catch(IllegalArgumentException outsidePartition) { throw unavailable(); }
         id(owner.ownerJiacn(),50); id(owner.clientId(),50);
         if("0".equals(owner.ownerJiacn()) || c==null || c.messageSource()==null || c.expectedAssignmentRevision()<0
                 || c.expectedAssignmentRevision()>9_007_199_254_740_991L) throw unavailable();

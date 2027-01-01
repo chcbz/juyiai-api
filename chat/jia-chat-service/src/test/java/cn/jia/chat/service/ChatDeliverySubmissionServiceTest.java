@@ -148,6 +148,24 @@ class ChatDeliverySubmissionServiceTest {
         verify(operations,never()).create(any(),any(),any(),any(),any(),any(),any(),any(),anyLong(),anyLong(),any(),any());verifyNoInteractions(submissions,bindings);
     }
     @Test void missingContextIsRetryableNotNullBasis() {consumer();when(contexts.require(scope,"request",1)).thenThrow(new IllegalStateException("missing"));assertThrows(IllegalStateException.class,()->service.consume(claim));verifyNoInteractions(submissions);}
+    @Test void nonzeroPartitionLocksOnlyTheOriginalConversation() {
+        var tenantScope=new ChatTypedDeliberationStore.Scope("tenant","owner","client","123",1);
+        var saved=new ChatTypedDeliberationStore.Outcome("outcome",tenantScope,"request",1,"turn","task",1,101,digest,
+                "ANSWER",row.text(),"{}","{}","{}","[]",1);
+        var original=new ChatTypedDeliberationStore.Admission("admission",tenantScope,"input-key","request-digest",
+                "body-digest","CHAT","task",1,null,null,"request",1,100,"[\"turn\"]","[]","ADMITTED",0,1,1);
+        doReturn(new ChatDeliverySubmissionService.Candidate(saved,original,"agent",candidate.targets())).when(service).load(any());
+        event.setTenantId("tenant").setEventId(ChatDeliverySubmissionService.eventId(saved))
+                .setPayloadJson(CanonicalContextJson.write(ChatDeliverySubmissionService.payload(saved,"agent")));
+        doAnswer(call->((AgentTaskMutationTransaction.LockedTaskMutation<?>)call.getArgument(4)).apply(
+                new AgentTaskMetaEntity().setTaskVersion(7L).setRewardStatus("running").setAssignedAgentId("agent")))
+                .when(tasks).executeWithLockedTaskRootInOwnerScope(eq("tenant"),eq("client"),eq("owner"),eq("task"),any());
+        var binding=mock(ChatBountyBindingStore.Binding.class);when(binding.conversationId()).thenReturn(123L);when(binding.assignmentRevision()).thenReturn(1L);
+        when(bindings.lock(new ChatBountyBindingStore.Scope("tenant","owner","client"),"task")).thenReturn(binding);
+        assertEquals("DELIVERY_CONVERSATION_CHANGED",assertThrows(ChatDeliverySubmissionService.Rejected.class,()->service.consume(claim)).code());
+        verify(conversations,only()).lockScopedById("tenant","owner","client","123");
+        verifyNoInteractions(reviews,submissions,outbox);
+    }
     @Test void foreignConversationCannotStartASubmission() {
         current("foreign");
         assertEquals("DELIVERY_CONVERSATION_CHANGED",assertThrows(ChatDeliverySubmissionService.Rejected.class,()->service.consume(claim)).code());

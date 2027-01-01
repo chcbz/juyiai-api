@@ -178,6 +178,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private ChatActionFinalService discussionFinals;
     private ChatTaskDeliveryReviewReadService reviewReads;
     private ChatTypedReviewContextStore reviewContexts;
+    private ChatCompletedMessageSourceService messageSources;
     private ChatTaskDispatchOriginService dispatchOrigins;
     private List<Map<String,Object>> installationEscrows=List.of();
     private AgentExternalServicePolicyService external;
@@ -2465,6 +2466,13 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertNull(view.get("submissionProgress"));
             assertEquals("READY",view.get("state"));var answer=(Map<?,?>)view.get("outcome");
             assertEquals(turn.finalMessageId(),answer.get("assistantMessageId"));assertEquals(false,answer.get("deliverable"));
+            assertFalse(answer.containsKey("messageSource"));
+            var exactSource=new SelectedOutputFinalizationDigest.MessageSource(turn.turnId(),turn.finalMessageId(),
+                    turn.contextSnapshotId(),(String)answer.get("finalDigest"));
+            var command=new ChatCompletedMessageSourceService.Command(taskId,conversation,Long.parseLong(review.assignmentRevision()),
+                    id,exactSource,ChatDeliveryReviewContract.sha((String)answer.get("text")),"议事成果 1","result");
+            assertEquals(ChatDeliberationException.Reason.NOT_FOUND_OR_FORBIDDEN,assertThrows(ChatDeliberationException.class,
+                    ()->messageSources.resolve(new ChatSelectedOutputFinalizationService.Scope(TENANT,CLIENT,OWNER),command)).reason());
             assertEquals(ChatDeliberationException.Reason.NOT_FOUND_OR_FORBIDDEN,assertThrows(ChatDeliberationException.class,
                     ()->discussionAuthority.incoming("0",CLIENT,provider(SKILLED),SKILLED,turn.dispatchId())).reason());
             assertEquals(ChatDeliberationException.Reason.NOT_FOUND_OR_FORBIDDEN,assertThrows(ChatDeliberationException.class,
@@ -2488,7 +2496,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM chat_dispatch_outbox WHERE event_type='DELIVERY_REQUESTED'",Integer.class));
         for(String table:List.of("chat_selected_output_finalization","agent_task_formal_delivery","chat_task_delivery_review_operation"))
             assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
-        System.out.println("POINT_REVIEW frozen=4 foreignDenied=8 submissions=0 deliveries=0 decisions=0");
+        System.out.println("POINT_REVIEW frozen=4 foreignDenied=8 promotionDenied=4 submissions=0 deliveries=0 decisions=0");
         System.out.println("POINT_REPLIES confirmed=4 duplicates=4 replayOnly=4 heldWen=19");
     }
 
@@ -2545,7 +2553,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         deliberation.setTaskMembers(new cn.jia.agent.service.usage.TaskDiscussionMembershipService(executions));
         var outcomes=new cn.jia.chat.deliberation.JdbcChatTypedDeliberationStore(db);
         var deliveries=transactional(new AgentTaskFormalDeliveryReadServiceImpl(
-                new AgentTaskFormalDeliveryDaoImpl(sql.getMapper(AgentTaskFormalDeliveryMapper.class)),meta),AgentTaskFormalDeliveryReadService.class);
+                new AgentTaskFormalDeliveryDaoImpl(sql.getMapper(AgentTaskFormalDeliveryMapper.class)),meta,partition),AgentTaskFormalDeliveryReadService.class);
         var operations=new ChatSelectedOutputFinalizationStore(db);
         var reviews=new ChatTaskDeliveryReviewReadService(db,deliveries,operations);
         var beans=services.getBeanFactory();
@@ -2560,6 +2568,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         discussionFinals=finals;
         var turns=transactional(deliberation,ChatDeliberationService.class);
         discussionTurns=turns;
+        messageSources=transactional(new ChatCompletedMessageSourceService(turns,outcomes,finals,
+                new ChatCompletedMessageSourceStore(db),partition),ChatCompletedMessageSourceService.class);
         outbox.setDispatchAuthority(dispatch);outbox.setDeliberation(turns);
         discussionOutbox=transactional(outbox,ChatDeliberationOutboxService.class);
         managed.handler.setChatDeliberationService(turns);
