@@ -144,7 +144,8 @@ public class AgentExternalServicePolicyServiceImpl implements AgentExternalServi
         return i;
     }
     private void requireTask(AgentTaskExecutionGrantService.Scope scope,String task) {
-        exact(task,100);if(tasks.findByTaskIdInOwnerScope(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),task)==null) throw failure(NOT_FOUND);
+        exact(task,100);
+        if (!tasks.existsInOwnerScope(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),task)) throw failure(NOT_FOUND);
     }
     private static Policy view(String agent,AgentExternalServicePolicyEntity row) {
         return new Policy(agent,row!=null&&Boolean.TRUE.equals(row.getEnabled()),row==null?"0":row.getRevision().toString());

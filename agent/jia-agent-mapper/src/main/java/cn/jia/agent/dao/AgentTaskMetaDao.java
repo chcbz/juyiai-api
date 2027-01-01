@@ -17,7 +17,10 @@ public interface AgentTaskMetaDao extends IBaseDao<AgentTaskMetaEntity> {
 
     AgentTaskMetaEntity findByTaskId(String tenantId, String clientId, String taskId);
 
-    /** Strict task access: tenant is fixed to 0 and the authenticated owner is explicit. */
+    /** Non-locking authority check only. The same exact owner scope as the full task projection. */
+    boolean existsInOwnerScope(String tenantId, String clientId, String ownerJiacn, String taskId);
+
+    /** Strict task access in the business partition with the authenticated owner. */
     AgentTaskMetaEntity findByTaskIdInOwnerScope(
             String tenantId, String clientId, String ownerJiacn, String taskId);
 

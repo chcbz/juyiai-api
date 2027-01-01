@@ -30,7 +30,7 @@ class AgentExternalServicePolicyServiceImplTest {
         doAnswer(i->{AgentExternalServicePolicyEntity row=i.getArgument(0);latest.put(row.getAgentId(),row);receipts.put(row.getIdempotencyKey(),row);return null;}).when(policies).insert(any());
     }
     @Test void onlineCandidateWithoutNativeReadinessIsUnavailableAndCanRecover() {
-        when(tasks.findByTaskIdInOwnerScope("0","client","B","task")).thenReturn(new AgentTaskMetaEntity());
+        when(tasks.existsInOwnerScope("0","client","B","task")).thenReturn(true);
         var row=new AgentExternalServicePolicyDao.CandidateRow("external-agent","executor-owner","Agent","online");
         when(policies.candidates("0","client","B","",101)).thenReturn(List.of(row));
         assertEquals("unavailable", service.recommendationCandidates(owner,"task").getFirst().target().availability());
@@ -43,7 +43,7 @@ class AgentExternalServicePolicyServiceImplTest {
         var live=mock(TaskDeliberationRuntimeLookup.class); service.setDeliberationRuntime(live);
         assertThrows(AgentTaskExecutionGrantException.class,()->service.candidateIds(owner,"foreign",null,1));
         verifyNoInteractions(policies);
-        when(tasks.findByTaskIdInOwnerScope("0","client","B","task")).thenReturn(new AgentTaskMetaEntity());
+        when(tasks.existsInOwnerScope("0","client","B","task")).thenReturn(true);
         var a=new AgentExternalServicePolicyDao.CandidateRow("a","owner-a","A","online");
         var b=new AgentExternalServicePolicyDao.CandidateRow("b","owner-b","B","online");
         when(policies.candidates("0","client","B","",2)).thenReturn(List.of(a,b));
@@ -71,6 +71,19 @@ class AgentExternalServicePolicyServiceImplTest {
         assertEquals(409,assertThrows(AgentTaskExecutionGrantException.class,()->service.write(owner,"one","key",false,0)).status());
         assertEquals(404,assertThrows(AgentTaskExecutionGrantException.class,()->service.write(new AgentTaskExecutionGrantService.Scope("0","client","C"),"one","c-key",true,0)).status());
     }
+    @Test void taskAuthorityIsRecheckedBeforeEveryCandidateAndPriceRead() {
+        when(tasks.existsInOwnerScope("0","client","B","task")).thenReturn(true,false);
+        assertTrue(service.recommendationCandidates(owner,"task").isEmpty());
+        assertEquals(404,assertThrows(AgentTaskExecutionGrantException.class,()->service.recommendationCandidates(owner,"task")).status());
+        assertEquals(404,assertThrows(AgentTaskExecutionGrantException.class,()->service.quoteTargets(owner,"task",List.of("one"),false)).status());
+        assertEquals(404,assertThrows(AgentTaskExecutionGrantException.class,()->service.assignedTarget(owner,"task")).status());
+        verify(tasks,times(4)).existsInOwnerScope("0","client","B","task");
+        verifyNoMoreInteractions(tasks);
+        verify(policies).candidates("0","client","B","",101);
+        verifyNoMoreInteractions(policies);
+        verifyNoInteractions(grants);
+    }
+
     @Test void foreignTaskCannotEnumerateCandidatesAndResponseContainsNoRuntimeSecrets() {
         assertThrows(AgentTaskExecutionGrantException.class,()->service.candidates(owner,"foreign",null,50));
         verify(policies,never()).candidates(any(),any(),any(),any(),anyInt());
@@ -81,7 +94,7 @@ class AgentExternalServicePolicyServiceImplTest {
     @Test void recommendationDiscoveryUsesTaskAuthorityAndAllAuthorizedPages() throws Exception {
         assertThrows(AgentTaskExecutionGrantException.class,()->service.recommendationCandidates(owner,"foreign"));
         verify(policies,never()).candidates(any(),any(),any(),any(),anyInt());
-        when(tasks.findByTaskIdInOwnerScope("0","client","B","task")).thenReturn(new AgentTaskMetaEntity());
+        when(tasks.existsInOwnerScope("0","client","B","task")).thenReturn(true);
         var rows=java.util.stream.IntStream.range(0,101).mapToObj(n->new AgentExternalServicePolicyDao.CandidateRow(
                 String.format("agent-%03d",n),"external-private-owner",String.format("agent-%03d",n),null)).toList();
         when(policies.candidates("0","client","B","",101)).thenReturn(rows);

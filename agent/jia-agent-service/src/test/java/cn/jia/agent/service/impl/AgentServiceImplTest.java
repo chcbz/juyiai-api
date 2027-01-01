@@ -1762,17 +1762,6 @@ class AgentServiceImplTest extends BaseMockTest {
 
     @Test
     void listTaskAssigneeCandidatesPreservesAuthorityWithoutScoring() {
-        AgentTaskMetaEntity meta = new AgentTaskMetaEntity();
-        meta.setId(1L);
-        meta.setTaskId("task-001");
-        meta.setTenantId("0"); meta.setOwnerJiacn("jiacn");
-        meta.setClientId("fixture-client_id-1");
-        meta.setRewardStatus(AgentConstants.TASK_STATUS_OPEN);
-        meta.setTaskVersion(0L);
-        meta.setRequiredAbilities("[\"planning\"]");
-        when(agentTaskMetaDao.findByTaskIdInOwnerScope("0", "fixture-client_id-1", "jiacn", "task-001"))
-                .thenReturn(meta);
-
         AgentRuntimeEntity planner = ownedAgent("agent-wuyong", "吴用", AgentConstants.STATUS_ONLINE,
                 "[\"planning\",\"analysis\"]");
         AgentRuntimeEntity executor = ownedAgent("agent-linchong", "林冲", AgentConstants.STATUS_ONLINE,
@@ -1801,7 +1790,9 @@ class AgentServiceImplTest extends BaseMockTest {
         assertEquals(List.of("planning", "analysis"), result.stream().filter(c -> "agent-wuyong".equals(c.target().agentId())).findFirst().orElseThrow().abilities());
         verify(agentTaskMetaDao, never()).findByAgentInOwnerScope(anyString(), anyString(), anyString(), anyString(), anyInt());
         verify(externalServicePolicies, never()).assignedTarget(any(), anyString());
-        verify(externalServicePolicies).recommendationCandidates(any(), org.mockito.ArgumentMatchers.eq("task-001"));
+        verify(externalServicePolicies).recommendationCandidates(
+                new cn.jia.agent.service.AgentTaskExecutionGrantService.Scope("0","fixture-client_id-1","jiacn"),"task-001");
+        verify(agentTaskMetaDao, never()).findByTaskIdInOwnerScope(anyString(), anyString(), anyString(), anyString());
         verify(agentRuntimeDao, never()).findRosterByOwner("0", "fixture-client_id-1", "jiacn", null, null);
     }
 
@@ -1842,16 +1833,6 @@ class AgentServiceImplTest extends BaseMockTest {
 
     @Test
     void listTaskAssigneeCandidatesPreservesPublicOrder() {
-        AgentTaskMetaEntity meta = new AgentTaskMetaEntity();
-        meta.setId(1L);
-        meta.setTaskId("task-001");
-        meta.setTenantId("0"); meta.setOwnerJiacn("jiacn");
-        meta.setClientId("fixture-client_id-1");
-        meta.setRewardStatus(AgentConstants.TASK_STATUS_OPEN);
-        meta.setTaskVersion(0L);
-        meta.setRequiredAbilities("[\"planning\",\"execution\"]");
-        when(agentTaskMetaDao.findByTaskIdInOwnerScope("0", "fixture-client_id-1", "jiacn", "task-001"))
-                .thenReturn(meta);
         AgentRuntimeEntity planner = ownedAgent("agent-wuyong", "吴用", AgentConstants.STATUS_ONLINE,
                 "[\"planning\"]");
         AgentRuntimeEntity executor = ownedAgent("agent-linchong", "林冲", AgentConstants.STATUS_ONLINE,
@@ -1868,10 +1849,6 @@ class AgentServiceImplTest extends BaseMockTest {
 
     @Test
     void taskAssigneeCandidatePagesAreNotTruncatedAndExternalPrivacyIsPreserved() {
-        AgentTaskMetaEntity meta = new AgentTaskMetaEntity();
-        meta.setId(1L); meta.setTaskId("task-001"); meta.setTenantId("0"); meta.setClientId("fixture-client_id-1");
-        meta.setOwnerJiacn("jiacn"); meta.setRewardStatus(AgentConstants.TASK_STATUS_OPEN); meta.setTaskVersion(0L);
-        when(agentTaskMetaDao.findByTaskIdInOwnerScope("0", "fixture-client_id-1", "jiacn", "task-001")).thenReturn(meta);
         var first = java.util.stream.IntStream.range(0, 5).mapToObj(i -> new cn.jia.agent.entity.AgentTaskTargetSummaryDTO(
                 "external-" + i, "External " + i, "Provider", false, "online")).toList();
         var last = new cn.jia.agent.entity.AgentTaskTargetSummaryDTO("external-5", "External 5", "Provider", false, "online");

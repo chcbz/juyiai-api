@@ -116,6 +116,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private static final String PREVIEW="preview-request-001", CONFIRM="confirm-request-001";
     private JdbcTemplate db;
     private final AtomicInteger leaseReads=new AtomicInteger();
+    private final AtomicInteger ownershipReads=new AtomicInteger(), fullRootReads=new AtomicInteger(), sharedRootReads=new AtomicInteger();
     private final AtomicInteger capabilityReads=new AtomicInteger(), runtimeReads=new AtomicInteger(), installationReads=new AtomicInteger();
     private TeamTasks tasks;
     private AgentTaskExecutionGrantService assignments;
@@ -429,9 +430,14 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var config = new MybatisConfiguration(); config.setMapUnderscoreToCamelCase(true);
         if (skillPeer!=null) config.addMapper(HallRequestDraftMapper.class);
         if (fresh || competingTeams) config.addInterceptor(new InstalledPurposeHttpFixture.CompletedReads(sql->{
-            String query=sql.replaceAll("\\s+"," ").toLowerCase(Locale.ROOT);
+            String query=sql.strip().replaceAll("\\s+"," ").toLowerCase(Locale.ROOT);
             if (query.contains(" from agent_personal_workspace_execution ") && query.contains("execution_protocol_version=6"))
                 ordinaryQueueReads.incrementAndGet();
+            if (query.startsWith("select exists (select 1 from agent_task_meta ")) ownershipReads.incrementAndGet();
+            if (query.startsWith("select * from agent_task_meta ")) {
+                fullRootReads.incrementAndGet();
+                if (query.endsWith(" for share")) sharedRootReads.incrementAndGet();
+            }
             if (query.contains(" from economy_hosting_lease ")) leaseReads.incrementAndGet();
             if (query.contains(" from agent_runtime where ")) runtimeReads.incrementAndGet();
             if (query.contains(" from agent_runtime_v1_installation where ")) installationReads.incrementAndGet();
@@ -1227,7 +1233,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         request(path,key,Map.of("expectedTaskVersion","1","agentIds",ids),OWNER,PAYER,409);
         request(path,key,Map.of("expectedTaskVersion","0","agentIds",List.of(ids.getFirst(),"agt_"+"f".repeat(32))),OWNER,PAYER,404);
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_task_quote",Integer.class));
+        int beforePrice=ownershipReads.get();
         var result=request(path,key,intent,OWNER,PAYER,200);
+        assertEquals(2,ownershipReads.get()-beforePrice,"quote target read and locked recheck");
+        System.out.println("PRICE_AUTHORITY initial=1 recheck=1");
         assertEquals(scope.taskId(),result.get("taskId"));
         assertEquals("0",result.get("taskVersion"));
         var rows=(List<?>)result.get("quotes");
@@ -1838,6 +1847,19 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(false,page.get("available"),reason);
         assertEquals(List.of("NOT_ELIGIBLE"),page.get("reasons"),reason);
     }
+    @Test void ordinaryOrderCandidateAuthorityRequiresExactOwnerPartitionAndTask() throws Exception {
+        fresh=true;notice=true;
+        var meta=new AgentTaskMetaDaoImpl();setup("owner-b","owner-a",meta);
+        String id=scope.taskId();
+        assertTrue(meta.existsInOwnerScope(TENANT,CLIENT,OWNER,id));
+        assertFalse(meta.existsInOwnerScope("T22GREY",CLIENT,OWNER,id));
+        assertFalse(meta.existsInOwnerScope(TENANT,"Client",OWNER,id));
+        assertFalse(meta.existsInOwnerScope(TENANT,CLIENT,"Buyer",id));
+        assertFalse(meta.existsInOwnerScope(TENANT,CLIENT,OWNER,"0"+id));
+        assertThrows(IllegalArgumentException.class,()->meta.existsInOwnerScope(TENANT,CLIENT,OWNER,id+" "));
+        assertThrows(IllegalArgumentException.class,()->meta.existsInOwnerScope(TENANT,CLIENT,"0",id));
+        assertUnsigned();
+    }
     @Test void ordinaryOrderSkillOwnerReadAndLockUseSameIdentity() throws Exception {
         fresh=true;notice=true;setup("owner-b","owner-a");
         var actor=new Actor("user-owner-b",TENANT,CLIENT,"owner-b");
@@ -2247,12 +2269,19 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var detail=request(path,"",null,OWNER,PAYER,200);
         assertEquals(id,detail.get("id"));assertEquals("open",detail.get("status"));
         assertEquals(version,detail.get("taskVersion"));
+        int beforePicker=ownershipReads.get();
         var candidates=exchange(path+"/assignee-candidates?pageSize=50","",null,OWNER,PAYER,Set.of(200));
+        assertEquals(1,ownershipReads.get()-beforePicker);
         var rows=(List<Map<String,Object>>)candidates.body().get("items");
         assertEquals(2,rows.size());
         for (var row:rows) assertEquals(false,row.get("isMine"));
         var ids=rows.stream().map(row->(String)row.get("agentId")).sorted().toList();
+        int beforeRanking=ownershipReads.get(), roots=fullRootReads.get(), shared=sharedRootReads.get();
         var ranked=exchange(path+"/recommend","",Map.of("expectedTaskVersion",version),OWNER,PAYER,Set.of(200));
+        assertEquals(2,ownershipReads.get()-beforeRanking,"initial and final candidate authority");
+        assertEquals(2,sharedRootReads.get()-shared,"initial and final locked task snapshots");
+        assertEquals(2,fullRootReads.get()-roots,"no extra full task read for discovery");
+        System.out.println("HALL_AUTHORITY picker=1 ranking=2 shared=2 extraFull=0");
         if (matched) assertRanked(ranked.body(),true);
         else assertEquals("NO_MATCH",ranked.body().get("state"));
         for(var item:(List<Map<String,Object>>)ranked.body().get("recommendations")) {

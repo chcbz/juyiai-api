@@ -1481,7 +1481,7 @@ public class AgentServiceImpl implements AgentService, cn.jia.agent.service.reco
 
     @Override
     public List<AgentTaskAssigneeCandidateDTO> listTaskAssigneeCandidates(String taskId) {
-        requireTask(taskId); // Owner authority only; recommendation does not consume task detail.
+        // The discovery policy checks exact task ownership before enumerating any candidate.
         String clientId = resolveCurrentClientId();
         String ownerJiacn = resolveCurrentJiacn();
         var scope = new cn.jia.agent.service.AgentTaskExecutionGrantService.Scope(resolveCurrentTenantId(), clientId, ownerJiacn);

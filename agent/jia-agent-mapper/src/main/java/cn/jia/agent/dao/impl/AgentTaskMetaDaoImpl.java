@@ -36,6 +36,13 @@ public class AgentTaskMetaDaoImpl extends BaseDaoImpl<AgentTaskMetaMapper, Agent
     }
 
     @Override
+    public boolean existsInOwnerScope(String tenantId, String clientId, String ownerJiacn, String taskId) {
+        requireExactOwnerScope(tenantId, clientId, ownerJiacn);
+        requireExactId(taskId, "taskId", 100);
+        return baseMapper.existsExactByOwnerTaskScope(tenantId, clientId, ownerJiacn, taskId);
+    }
+
+    @Override
     public AgentTaskMetaEntity findByTaskIdInOwnerScope(
             String tenantId, String clientId, String ownerJiacn, String taskId) {
         requireExactOwnerScope(tenantId, clientId, ownerJiacn);

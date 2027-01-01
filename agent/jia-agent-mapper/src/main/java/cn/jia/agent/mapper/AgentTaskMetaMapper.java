@@ -31,8 +31,7 @@ public interface AgentTaskMetaMapper extends BaseMapper<AgentTaskMetaEntity> {
             @Param("clientId") String clientId,
             @Param("taskId") String taskId);
 
-    @Select("""
-            SELECT *
+    String EXACT_OWNER_TASK = """
             FROM agent_task_meta
             WHERE tenant_id = #{tenantId}
               AND client_id = #{clientId}
@@ -47,7 +46,17 @@ public interface AgentTaskMetaMapper extends BaseMapper<AgentTaskMetaEntity> {
               AND CAST(task_id AS BINARY) = CAST(#{taskId} AS BINARY)
               AND OCTET_LENGTH(task_id) = OCTET_LENGTH(#{taskId})
             LIMIT 1
-            """)
+            """;
+    String EXACT_OWNER_ROOT = "SELECT * " + EXACT_OWNER_TASK;
+
+    @Select("SELECT EXISTS (SELECT 1 " + EXACT_OWNER_TASK + ")")
+    boolean existsExactByOwnerTaskScope(
+            @Param("tenantId") String tenantId,
+            @Param("clientId") String clientId,
+            @Param("ownerJiacn") String ownerJiacn,
+            @Param("taskId") String taskId);
+
+    @Select(EXACT_OWNER_ROOT)
     AgentTaskMetaEntity findExactByOwnerTaskScope(
             @Param("tenantId") String tenantId,
             @Param("clientId") String clientId,
@@ -190,23 +199,6 @@ public interface AgentTaskMetaMapper extends BaseMapper<AgentTaskMetaEntity> {
             @Param("clientId") String clientId,
             @Param("taskId") String taskId);
 
-    String EXACT_OWNER_ROOT = """
-            SELECT *
-            FROM agent_task_meta
-            WHERE tenant_id = #{tenantId}
-              AND client_id = #{clientId}
-              AND owner_jiacn = #{ownerJiacn}
-              AND task_id = #{taskId}
-              AND CAST(tenant_id AS BINARY) = CAST(#{tenantId} AS BINARY)
-              AND OCTET_LENGTH(tenant_id) = OCTET_LENGTH(#{tenantId})
-              AND CAST(client_id AS BINARY) = CAST(#{clientId} AS BINARY)
-              AND OCTET_LENGTH(client_id) = OCTET_LENGTH(#{clientId})
-              AND CAST(owner_jiacn AS BINARY) = CAST(#{ownerJiacn} AS BINARY)
-              AND OCTET_LENGTH(owner_jiacn) = OCTET_LENGTH(#{ownerJiacn})
-              AND CAST(task_id AS BINARY) = CAST(#{taskId} AS BINARY)
-              AND OCTET_LENGTH(task_id) = OCTET_LENGTH(#{taskId})
-            LIMIT 1
-            """;
     @Select(EXACT_OWNER_ROOT + " FOR UPDATE")
     AgentTaskMetaEntity findExactByOwnerTaskScopeForUpdate(
             @Param("tenantId") String tenantId,
