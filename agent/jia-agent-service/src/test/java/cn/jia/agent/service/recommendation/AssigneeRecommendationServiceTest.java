@@ -51,7 +51,11 @@ class AssigneeRecommendationServiceTest {
         org.mockito.Mockito.doAnswer(i->{List<CapabilityDocuments.Doc> docs=i.getArgument(1);var h=new CandidateRankFusion.Hit("b",docs.stream().filter(d->d.agentId().equals("b")).findFirst().orElseThrow().evidenceKey(),1.7,CapabilityIndexWriter.GENERATION);
             var query=i.<java.util.function.Supplier<CapabilitySearch.QueryVector>>getArgument(3).get();boolean hybrid=query.value()!=null;return new CapabilitySearch.Result(hybrid?"HYBRID":"LEXICAL_ONLY",CandidateRankFusion.fuse(Set.of("a","b"),List.of(h),hybrid?List.of(h):List.of()),hybrid?List.of():List.of(query.missingReason()));}).when(search).retrieve(anySet(),anyList(),anyString(),any());
         var good=service.recommend(actor,"task",new Request("7"));assertEquals("READY",good.state());assertEquals(List.of("b","a"),good.recommendations().stream().map(r->r.agent().agentId()).toList());assertEquals(CandidateRankFusion.VERSION,good.rankingVersion());
+        var external=good.recommendations().getFirst().agent();var owned=good.recommendations().getLast().agent();
+        assertFalse(external.boundToMe());assertFalse(external.canOperate());
+        assertTrue(owned.boundToMe());assertTrue(owned.canOperate());
         doReturn(Mono.error(new TaskFeatureEncoder.Unavailable())).when(vectors).encode(eq(actor),any());var degraded=service.recommend(actor,"task",new Request("7"));assertEquals("DEGRADED",degraded.state());assertFalse(degraded.recommendations().getFirst().evidence().isEmpty());
+        assertEquals(external,degraded.recommendations().getFirst().agent());
     }
     @Test void candidateReadMeasuresOnlyActualReadsIncludingEmptyAndAuthorityFailure(){
         var registry=io.micrometer.observation.ObservationRegistry.create();

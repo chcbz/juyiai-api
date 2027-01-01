@@ -106,7 +106,8 @@ public final class AssigneeRecommendationService {
             if(skillRows==null) throw new Failure(503,"RECOMMENDATION_UNAVAILABLE");
             var citations=new LinkedHashMap<String,CapabilityDocuments.Citation>();
             for(var c:CapabilityDocuments.observe(actor,row,skillRows,generation)) citations.put(c.doc().evidenceKey(),c);
-            var a=new Agent(t.agentId(),t.displayName(),t.availability(),row.abilities(),true,t.isMine(),t.providerDisplayName());
+            // Permission to offer work to an external Agent is not permission to operate it.
+            var a=new Agent(t.agentId(),t.displayName(),t.availability(),row.abilities(),t.isMine(),t.isMine(),t.providerDisplayName());
             if(observed.put(t.agentId(),new CandidateFacts(a,row.skillProviderOwnerJiacn(),Map.copyOf(citations)))!=null)
                 throw new Failure(503,"RECOMMENDATION_UNAVAILABLE");
         }

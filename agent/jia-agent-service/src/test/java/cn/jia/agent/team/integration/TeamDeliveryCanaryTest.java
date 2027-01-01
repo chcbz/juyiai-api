@@ -2039,18 +2039,23 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var ids=rows.stream().map(row->(String)row.get("agentId")).sorted().toList();
         var ranked=exchange(path+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,Set.of(200));
         assertRanked(ranked.body(),true);
+        for(var item:(List<Map<String,Object>>)ranked.body().get("recommendations")) {
+            var agent=(Map<?,?>)item.get("agent");
+            assertEquals(false,agent.get("boundToMe"));assertEquals(false,agent.get("canOperate"));
+            assertEquals(List.of(),agent.get("abilities"));
+        }
         var priced=exchange(path+"/quotes",key,Map.of("expectedTaskVersion","1","agentIds",ids),OWNER,PAYER,Set.of(200));
         assertEquals(expected,priced.body());
         for (var reply:List.of(ranked,priced)) {
             assertEquals(id,reply.body().get("taskId"));assertEquals("1",reply.body().get("taskVersion"));
         }
-        String dir=System.getProperty("cyf.quoteWireFixture");
+        String dir=System.getProperty("cyf.hallWireDirectory");
         if (dir==null) return;
         var json=new ObjectMapper().writeValueAsString(Map.of("task",Map.of("id",id,"status",detail.get("status"),"taskVersion",detail.get("taskVersion")),
                 "candidates",candidates.envelope(),"recommend",ranked.envelope(),"quotes",priced.envelope()));
         assertFalse(json.contains(baseMark)||json.contains(changeMark)||json.contains(INLINE_NOTICE));
         for(var source:sources()) assertFalse(json.contains(source.fileId()));
-        Path folder=Files.createDirectories(Path.of(dir).resolveSibling("owned-hall-wire"));
+        Path folder=Files.createDirectories(Path.of(dir));
         Files.writeString(folder.resolve(key+".json"),json,java.nio.file.StandardOpenOption.CREATE_NEW);
         System.out.println("HALL_WIRE_SHA256 "+key+" "+sha(json));
     }

@@ -1192,6 +1192,8 @@ tasks.register('taskQuoteRegression', Test) {
     classpath = taskQuoteRegressionSourceSet.runtimeClasspath
     if (project.findProperty('teamDeliveryRegression') == 'true') {
         inputs.file(rootProject.file('starter/src/main/resources/application-grey.properties'))
+        // Synthetic Hall response pairs belong to this regression's reports, never to the JAR.
+        systemProperty 'cyf.hallWireDirectory', layout.buildDirectory.dir('test-results/taskQuoteRegression/owned-hall-wire').get().asFile.absolutePath
         // The isolated Runtime lives in a separate checkout; do not reuse another pin's test result.
         outputs.upToDateWhen { false }
         outputs.doNotCacheIf('External team Runtime and private MySQL fixture') { true }
