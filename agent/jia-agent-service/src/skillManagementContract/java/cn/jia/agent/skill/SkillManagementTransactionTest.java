@@ -5,6 +5,7 @@ import cn.jia.task.scheduling.*;
 import cn.jia.task.mapper.ScheduledWorkMapper;
 import cn.jia.agent.dao.*;
 import cn.jia.agent.skill.quote.MeasuredCostProfile.Slot;
+import cn.jia.agent.requirement.ConfirmedScope;
 import cn.jia.agent.dao.impl.*;
 import cn.jia.agent.entity.*;
 import cn.jia.agent.hosting.*;
@@ -474,10 +475,41 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
                 "cost withdrawal is not execution revocation");
         assertEquals(current,assertExternalPurpose(slot.installId(),slot.skillVersion()),
                 "withdrawing a quote spec must not erase the installed purpose");
+        assertAssignmentAfterWithdrawal(slot,current(upgrade));
         authentication.disconnect("session-1");
         assertTrue(externalSkills(ACTOR.ownerJiacn()).isEmpty());
         assertTrue(indexablePurposes().isEmpty());
         assertEquals(expectedBindings,read(db.findAuthorization(ACTOR.tenantId(),ACTOR.clientId(),auth.getInstallationId()).getPackageJson().getBytes(java.nio.charset.StandardCharsets.UTF_8),"PackageRef").get("quoteSpecBindings"));
+    }
+    private boolean coversSingleItem(RegisteredPricingProfiles registry,Slot slot) {
+        var target=new TaskAssigneeAuthorityService.Target(ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT,7,1L);
+        var items=List.of(new ConfirmedScope.WorkItem("output",slot.capabilityId(),slot.capabilityVersion(),Map.of(),Map.of(),List.of(),List.of()));
+        var payload=new ConfirmedScope.Payload(ConfirmedScope.VERSION,items,"export");
+        var inputs="a".repeat(64);
+        var confirmed=new ConfirmedScope(1,payload.requirementDigest("export","",inputs),payload.digest(inputs),inputs,
+                ConfirmedScope.VERSION,1,items,"export");
+        return registry.coversAtAssignment(target,confirmed);
+    }
+    /** Follow the actual policy transitions, including the gap before a new catalog arrives. */
+    private void assertAssignmentAfterWithdrawal(Slot slot,Map<String,Object> installed) {
+        var registry=new RegisteredPricingProfiles(jdbc,service);
+        Supplier<Boolean> covered=()->tx.execute(status->coversSingleItem(registry,slot));
+        long before=wallet();
+        assertTrue(covered.get(),"withdrawing cost semantics alone does not revoke existing coverage");
+        var disabled=policyChange("DISABLE",installed);
+        assertFalse(covered.get(),"stale enabled catalog cannot keep an installation eligible");
+        assertTrue(externalSkills(ACTOR.ownerJiacn()).isEmpty());
+        assertTrue(indexablePurposes().isEmpty());
+        report(disabled,"APPLIED",null);catalog(current(disabled));
+        var enable=policyChange("ENABLE",current(disabled));
+        assertFalse(covered.get(),"requesting enable is not acknowledgement");
+        assertTrue(indexablePurposes().isEmpty());
+        report(enable,"APPLIED",null);catalog(current(enable));
+        assertExternalPurpose(slot.installId(),slot.skillVersion());
+        assertTrue(covered.get());
+        assertTrue(service.quoteCapabilities(scope(),runtime.getRuntimeInstallationId(),runtime.getRuntimeHostId()).isEmpty(),
+                "restoring purpose and execution must not republish withdrawn pricing");
+        assertEquals(before,wallet());
     }
     /** Real published version -> installed binding -> authenticated report -> SQL read, no Runtime probe. */
     private java.util.function.Supplier<Map<String,cn.jia.agent.security.RegisteredPricingProfiles.Observed>> assertRegisteredCostProfile(Slot slot) throws Exception {
@@ -487,6 +519,9 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         java.util.function.Supplier<Map<String,cn.jia.agent.security.RegisteredPricingProfiles.CapabilityObserved>> capabilityRead=
                 ()->capabilityRegistry.readCapabilities("0",ACTOR.clientId(),List.of(capabilityTarget),false);
         var capabilityFacts=capabilityRead.get();
+        assertThrows(IllegalStateException.class,()->coversSingleItem(capabilityRegistry,slot));
+        tx.executeWithoutResult(status->assertTrue(coversSingleItem(capabilityRegistry,slot),
+                "single-item assignment must not query an uninitialized cost-report schema"));
         assertEquals(1,capabilityFacts.get(AGENT).capabilities().size(),"capability SQL must work before cost-report migration");
         assertEquals(runtime.getRuntimeInstallationId(),capabilityFacts.get(AGENT).installation());
         assertThrows(UnsupportedOperationException.class,()->capabilityFacts.get(AGENT).capabilities().clear());
@@ -569,6 +604,7 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         assertThrows(IllegalStateException.class,()->registry.read("0",ACTOR.clientId(),List.of(target),true));
         assertThrows(SkillMarketplaceException.class,()->service.lockCostProfileBindings(scope(),fence.runtimeInstallationId(),fence.hostId(),List.of(slot)));
         assertCostProfileFinishLocks(slot,()->assertEquals(read.get(),registry.read("0",ACTOR.clientId(),List.of(target),true)));
+        assertCostProfileFinishLocks(slot,()->assertTrue(coversSingleItem(capabilityRegistry,slot)));
         var installedCapabilities=service.quoteCapabilities(scope(),fence.runtimeInstallationId(),fence.hostId());
         assertCostProfileFinishLocks(slot,()->assertEquals(installedCapabilities,
                 service.lockQuoteCapabilities(scope(),fence.runtimeInstallationId(),fence.hostId())));
