@@ -2070,6 +2070,54 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                   AND c.state='CAPTURED' AND c.terminal_transaction_id IS NOT NULL AND t.outcome='CAPTURED'
                 """,Integer.class,TENANT,CLIENT,OWNER,scope.taskId(),PAYER,offer.get("quoteId"),reserve));
     }
+    // Only add a denial to the private rent projection. Do not change the live channel, offer or policy.
+    private void expiredRent(String x) {
+        String agent="agt_"+x.repeat(32);
+        assertEquals(1,db.update("""
+                INSERT INTO economy_hosting_lease(lease_id,principal_type,principal_id,persona_code,agent_id,binding_id,
+                  plan_id,plan_version,amount_wen,period_seconds,status,paid_from,paid_through,latest_intent_id,
+                  version,tenant_id,client_id,create_time,update_time)
+                VALUES (?,'USER',?,?,?,?,'agent-self-hosted',1,50,60,'ACTIVE',1,60001,?,1,?,?,1,1)
+                ""","expired-"+x,"user-"+provider(agent),"persona-"+x,agent,Long.toString(binding(agent)),"intent-"+x,TENANT,CLIENT));
+    }
+    @Test void ordinaryOrderExpiredRentCannotProvideLastRequiredSlot() throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a");startHttp();
+        var old=manualConfirmation(PREVIEW);
+        expiredRent("a");
+        rejectStale(old,"expired-rent-confirm");
+        for(var draft:List.of(preview(),recommendedPreview())) {
+            var result=request("/previews","expired-rent-"+draft.get("mode"),draft,OWNER,PAYER,200);
+            assertEquals(false,result.get("available"));
+            assertEquals(List.of("NOT_ELIGIBLE"),result.get("reasons"));
+            assertEquals(List.of(),result.get("candidates"));
+            assertFalse(result.containsKey("quoteId"));
+        }
+        request("/operations/request",PREVIEW,null,OWNER,PAYER,409);
+        request("/previews",PREVIEW,preview(),OWNER,PAYER,409);
+        for (String table:List.of("agent_team_plan","economy_task_quote"))
+            assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+        assertUnsigned();
+    }
+    @Test void ordinaryOrderExpiredRentExcludedBeforeAutomaticTeamRanking() throws Exception {
+        fresh=true;notice=true;competingTeams=true;setup("owner-b","owner-a");startHttp();
+        var draft=recommendedPreview();
+        var prior=confirmation("rent-before-expiry-001",draft);
+        assertEquals(preview().get("preferences"),prior.get("assignments"));
+        expiredRent("a");
+        var result=request("/previews",PREVIEW,draft,OWNER,PAYER,200);
+        var offer=confirmationFields(result);
+        assertEquals(List.of("Agent-b","Agent-c","Agent-d"),((List<Map<String,Object>>)result.get("candidates"))
+                .stream().map(row->(String)row.get("name")).sorted().toList());
+        assertEquals(List.of(Map.of("slot","base","agentId","agt_"+"b".repeat(32)),
+                Map.of("slot","change","agentId","agt_"+"d".repeat(32))),offer.get("assignments"));
+        assertNotEquals(prior.get("quoteId"),offer.get("quoteId"));
+        assertEquals(result,request("/operations/request",PREVIEW,null,OWNER,PAYER,200));
+        assertUnsigned();
+        confirmOnce(offer);
+        expiredRent("d"); // Already signed: do not break delivery authorization or a buyer's refund.
+        cancelOnly=true;finishSignedOrder();
+        assertEquals(0,balance("earn-agt_"+"d".repeat(32)));
+    }
     @Test void ordinaryOrderTiedTeamsPublishOnlyTheSelectedQuoteAndSettleOnce() throws Exception {
         fresh=true;notice=true;competingTeams=true;setup("owner-b","owner-a");startHttp();
         var picker=request("@"+taskPath()+"/assignee-candidates?pageSize=50","",null,OWNER,PAYER,200);
