@@ -136,11 +136,9 @@ public class TeamMandates implements TeamPorts.Recruitment {
             var offers=policy.billing().selectableOffers(s.billing(),scope.template().id(),members);
             if (offers==null) throw unavailable();
             var selectable=permitted.stream().filter(match->match.targets().stream().allMatch(t->offers.contains(t.member()))).toList();
-            var frozen=choose(selectable,decimal(body,"maxTotalWen"),selected->{
-                var plan=scope.template().compile(assignments(selected.targets()),scope.example().sources(),rules.maxParallel());
-                return plans.quote(s,m.payer(),scope.facts(),rules,plan,"DELEGATED",selected.targets(),map(body.get("replacementPolicy")),
-                        scope.alternates(),m.id(),m.digest(),m.expiresAt());
-            });
+            var terms=new Terms(s,m.payer(),scope.facts(),rules,"DELEGATED",map(body.get("replacementPolicy")),
+                    scope.alternates(),m.id(),m.digest(),m.expiresAt());
+            var frozen=plans.choose(terms,scope.template(),scope.example().sources(),selectable,decimal(body,"maxTotalWen"));
             plans.persist(s,frozen);
             String opId=id("op_");
             var result=signing.sign(s,root,m.payer(),frozen,opId,key,m,rules);

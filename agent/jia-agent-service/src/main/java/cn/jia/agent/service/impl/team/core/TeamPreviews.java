@@ -50,10 +50,8 @@ public class TeamPreviews {
         if (valid.isEmpty()) return unavailable(replacement,pool.truncated()?"TEAM_LIMIT":"NOT_ELIGIBLE");
         Frozen best;
         try {
-            best=choose(valid,Long.MAX_VALUE,match->{
-                var plan=template.compile(assignments(match.targets()),sources,rules.maxParallel());
-                return plans.quote(s,payer,facts,rules,plan,mode,match.targets(),replacement,alternates,"","",Long.MAX_VALUE);
-            });
+            var terms=new Terms(s,payer,facts,rules,mode,replacement,alternates,"","",Long.MAX_VALUE);
+            best=plans.choose(terms,template,sources,valid,Long.MAX_VALUE);
         } catch (TeamFailure exhausted) {
             if (!"TEAM_LIMIT".equals(exhausted.code())) throw exhausted;
             return unavailable(replacement,exhausted.code());

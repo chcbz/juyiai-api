@@ -128,16 +128,20 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         };
         when(money.availableOffers(eq(S.billing()),anyString(),anyList())).thenAnswer(offers);
         when(money.selectableOffers(eq(S.billing()),anyString(),anyList())).thenAnswer(offers);
-        when(money.quote(eq(S.billing()),eq(PAYER),eq("campaign:1"),anyString(),anyList(),anyLong())).thenAnswer(call->{
-            List<TeamBilling.Member> members=call.getArgument(4);
-            return new TeamBilling.Quote("quote",call.getArgument(3),"fee1",500,call.getArgument(5),List.of(
-                    new TeamBilling.Line(members.getFirst(),"o1",101,5,96),new TeamBilling.Line(members.getLast(),"o2",59,2,57)),160,7,HASH);
+        when(money.quoteBest(eq(S.billing()),eq(PAYER),eq("campaign:1"),anyList(),anyLong(),anyLong())).thenAnswer(call->{
+            if (call.<Long>getArgument(5)<160) return Optional.empty();
+            var first=call.<List<TeamBilling.Proposal>>getArgument(3).getFirst();
+            var members=first.members();
+            return Optional.of(new TeamBilling.Quote("quote",first.planDigest(),"fee1",500,call.getArgument(4),List.of(
+                    new TeamBilling.Line(members.getFirst(),"o1",101,5,96),new TeamBilling.Line(members.getLast(),"o2",59,2,57)),160,7,HASH));
         });
-        when(money.quote(eq(S.billing()),eq(PAYER),eq("campaign-trio:1"),anyString(),anyList(),anyLong())).thenAnswer(call->{
-            List<TeamBilling.Member> members=call.getArgument(4);
-            return new TeamBilling.Quote("trio",call.getArgument(3),"fee1",500,call.getArgument(5),List.of(
+        when(money.quoteBest(eq(S.billing()),eq(PAYER),eq("campaign-trio:1"),anyList(),anyLong(),anyLong())).thenAnswer(call->{
+            if (call.<Long>getArgument(5)<200) return Optional.empty();
+            var first=call.<List<TeamBilling.Proposal>>getArgument(3).getFirst();
+            var members=first.members();
+            return Optional.of(new TeamBilling.Quote("trio",first.planDigest(),"fee1",500,call.getArgument(4),List.of(
                     new TeamBilling.Line(members.getFirst(),"copy",101,5,96),new TeamBilling.Line(members.get(1),"faq",40,2,38),
-                    new TeamBilling.Line(members.getLast(),"story",59,2,57)),200,9,HASH);
+                    new TeamBilling.Line(members.getLast(),"story",59,2,57)),200,9,HASH));
         });
         when(money.hold(eq(S.billing()),eq(PAYER),eq("quote"),anyString())).thenAnswer(call->{
             db.update("INSERT INTO probe VALUES ('HELD','one')");
@@ -326,24 +330,26 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         when(external.candidates(S.owner(),"task",null,50)).thenReturn(new AgentExternalServicePolicyService.Candidates(page,null));
         // The second equally qualified combination is cheaper; a first-hit shortcut would overquote.
         doAnswer(call->{
-            List<TeamBilling.Member> members=call.getArgument(4);
-            long gross=members.getFirst().agentId().equals("story-1")?91:101;
-            long fee=gross/20;
-            return new TeamBilling.Quote("quote",call.getArgument(3),"fee1",500,call.getArgument(5),List.of(
-                    new TeamBilling.Line(members.getFirst(),"o1",gross,fee,gross-fee),
-                    new TeamBilling.Line(members.getLast(),"o2",59,2,57)),gross+59,fee+2,HASH);
-        }).when(money).quote(eq(S.billing()),eq(PAYER),eq("campaign:1"),anyString(),anyList(),anyLong());
+            List<TeamBilling.Proposal> band=call.getArgument(3);
+            assertEquals(List.of("story-0","story-1"),band.stream().map(p->p.members().getFirst().agentId()).toList());
+            var winner=band.getLast();
+            return Optional.of(new TeamBilling.Quote("quote",winner.planDigest(),"fee1",500,call.getArgument(4),List.of(
+                    new TeamBilling.Line(winner.members().getFirst(),"o1",91,4,87),
+                    new TeamBilling.Line(winner.members().getLast(),"o2",59,2,57)),150,6,HASH));
+        }).when(money).quoteBest(eq(S.billing()),eq(PAYER),eq("campaign:1"),anyList(),anyLong(),anyLong());
         var request=new HashMap<>(preview()); request.remove("preferences"); request.put("mode","RECOMMENDED");
         var result=tasks.post(S,PAYER,"PREVIEW","dense-preview-0001","",request);
         assertEquals("150",result.get("totalWen"));
         assertEquals(List.of(Map.of("slot","copy","agentId","story-1"),Map.of("slot","story","agentId","story-0")),result.get("assignments"));
         assertEquals(8,((List<?>)result.get("candidates")).size());
-        verify(money,times(2)).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        verify(money).quoteBest(any(),anyString(),anyString(),anyList(),anyLong(),anyLong());
         clearInvocations(money);
         db.update("UPDATE agent_team_capability SET quality_score=30 WHERE tenant_id='0' AND client_id='client' AND template_id='campaign:1'");
+        // The 72 search edges fit; the complete 56-way tie exceeds the independent pricing budget.
+        when(policy.newOrder(S)).thenReturn(new TeamPolicy.Rules("r1","fee1",3,2,80,2,600,List.of(2,3),List.of("campaign:1"),true));
         var tied=tasks.post(S,PAYER,"PREVIEW","dense-preview-0002","",request);
         assertEquals(List.of("TEAM_LIMIT"),tied.get("reasons"));
-        verify(money,never()).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        verify(money,never()).quoteBest(any(),anyString(),anyString(),anyList(),anyLong(),anyLong());
         assertEquals(0,count("HELD")); assertEquals(0,count("work"));
     }
     @Test void faqCannotBeDroppedOrUpsoldWhenLiveCapacityChanges() {
@@ -405,7 +411,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->operations.lookup(S,PAYER,"PREVIEW",PREVIEW)).code());
         assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->tasks.post(S,PAYER,"PREVIEW",PREVIEW,"",preview())).code());
         verify(money,times(4)).previewAvailable(S.billing(),PAYER,"quote",digest);
-        verify(money).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        verify(money).quoteBest(any(),anyString(),anyString(),anyList(),anyLong(),anyLong());
         assertEquals(0,count("HELD"));
     }
     @Test void unquotedAndSignedReceiptsDoNotRequireAPreviewQuote() {
@@ -449,12 +455,13 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         var lead=new TeamState.Executor("0","client","owner-b","b",binding("b"));
         var pinned=new TeamPorts.Recruitment.Proposal(id,1,"campaign:1",Map.of("copy","b","story","a"));
         assertEquals("NOT_ELIGIBLE",assertThrows(TeamFailure.class,()->mandates.propose(S,lead,pinned)).code());
-        verify(money,never()).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        verify(money,never()).quoteBest(any(),anyString(),anyString(),anyList(),anyLong(),anyLong());
         assertEquals("ACTIVE",tasks.mandate(S,PAYER,id).get("status"));
         mandates.recruit(S,id,1);
         verify(money,times(2)).selectableOffers(S.billing(),"campaign:1",List.of(copy,top,backup));
-        verify(money).quote(eq(S.billing()),eq(PAYER),eq("campaign:1"),anyString(),eq(List.of(copy,backup)),anyLong());
-        verify(money).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        verify(money).quoteBest(eq(S.billing()),eq(PAYER),eq("campaign:1"),
+                argThat(band->band.size()==1 && band.getFirst().members().equals(List.of(copy,backup))),anyLong(),eq(160L));
+        verify(money).quoteBest(any(),anyString(),anyString(),anyList(),anyLong(),anyLong());
         assertEquals(1,count("HELD"));
     }
     @Test void selectableOffersCannotAddAgentsOrSubstituteAnotherBinding() {
@@ -463,7 +470,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
                 new TeamBilling.Member("story","a","owner-a",99),new TeamBilling.Member("story","c","owner-c",binding("c"))))
                 .when(money).selectableOffers(eq(S.billing()),eq("campaign:1"),anyList());
         assertEquals("NOT_ELIGIBLE",assertThrows(TeamFailure.class,()->mandates.recruit(S,id,1)).code());
-        verify(money,never()).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        verify(money,never()).quoteBest(any(),anyString(),anyString(),anyList(),anyLong(),anyLong());
         assertEquals("ACTIVE",tasks.mandate(S,PAYER,id).get("status"));
     }
     @Test void changedAuthorizationCannotProbeOffersOrQuote() {
@@ -471,7 +478,18 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         policyRevision.incrementAndGet();
         assertEquals("MANDATE_STALE",assertThrows(TeamFailure.class,()->mandates.recruit(S,id,1)).code());
         verify(money,never()).selectableOffers(any(),anyString(),anyList());
-        verify(money,never()).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        verify(money,never()).quoteBest(any(),anyString(),anyString(),anyList(),anyLong(),anyLong());
+    }
+    @Test void onlyOverBudgetCanAdvanceToTheNextAuthorizedBand() {
+        var id=authorizeRankedStories();
+        doReturn(Optional.empty()).when(money).quoteBest(eq(S.billing()),eq(PAYER),eq("campaign:1"),
+                argThat(band->band.size()==1 && band.getFirst().members().getLast().agentId().equals("a")),anyLong(),eq(160L));
+        var signed=mandates.recruit(S,id,1);
+        assertEquals(signed,mandates.recruit(S,id,1));
+        verify(money,times(2)).quoteBest(eq(S.billing()),eq(PAYER),eq("campaign:1"),anyList(),anyLong(),eq(160L));
+        verify(money).quoteBest(eq(S.billing()),eq(PAYER),eq("campaign:1"),
+                argThat(band->band.size()==1 && band.getFirst().members().getLast().agentId().equals("c")),anyLong(),eq(160L));
+        assertEquals(1,count("HELD"));
     }
     @Test void failedFormalQuoteRollsBackWithoutTryingAnotherAuthorizedCandidate() {
         var id=authorizeRankedStories();
@@ -479,9 +497,9 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         doAnswer(call->{
             db.update("INSERT INTO probe VALUES ('QUOTE','one')");
             throw failure;
-        }).when(money).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        }).when(money).quoteBest(any(),anyString(),anyString(),anyList(),anyLong(),anyLong());
         assertSame(failure,assertThrows(TaskBillingException.class,()->mandates.recruit(S,id,1)));
-        verify(money).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        verify(money).quoteBest(any(),anyString(),anyString(),anyList(),anyLong(),anyLong());
         assertEquals("ACTIVE",tasks.mandate(S,PAYER,id).get("status"));
         assertEquals(0,count("QUOTE")); assertEquals(0,count("HELD"));
     }
@@ -566,7 +584,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         long next=recruitAt();
         assertTrue(next>=before+1000 && next<original.expiresAt());
         assertEquals(original,store.mandate(S,id)); assertNull(store.run(S));
-        verify(money,never()).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        verify(money,never()).quoteBest(any(),anyString(),anyString(),anyList(),anyLong(),anyLong());
         verify(money,never()).hold(any(),anyString(),anyString(),anyString());
         assertEquals(0,count("work")); assertEquals(0,count("HELD"));
         assertEquals(TeamWakeups.Outcome.SUPERSEDED,recovery.process(hint));
@@ -604,14 +622,14 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         assertTrue(recruitAt()>before && recruitAt()<=System.currentTimeMillis()+30000);
         assertEquals(original,store.mandate(S,id));
         verify(money,never()).selectableOffers(any(),anyString(),anyList());
-        verify(money,never()).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        verify(money,never()).quoteBest(any(),anyString(),anyString(),anyList(),anyLong(),anyLong());
         assertEquals(0,count("HELD")); assertEquals(0,count("work"));
         unavailableSlots.clear(); db.update("UPDATE agent_team_mandate SET recruit_at=2");
         var retry=nextRecruit();
         assertEquals(TeamWakeups.Outcome.SIGNED,recovery.process(retry));
         assertEquals(TeamWakeups.Outcome.SUPERSEDED,recovery.process(retry));
         assertEquals(store.mandate(S,id).operationId(),mandates.recruit(S,id,1).get("operationId"));
-        verify(money).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        verify(money).quoteBest(any(),anyString(),anyString(),anyList(),anyLong(),anyLong());
         verify(money).hold(any(),anyString(),anyString(),anyString());
         assertEquals(1,count("HELD"));
     }
@@ -623,7 +641,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         unavailableSlots.clear(); db.update("UPDATE agent_team_mandate SET recruit_at=1,expires_at=2");
         assertEquals(TeamWakeups.Outcome.EXPIRED,recovery.process(nextRecruit()));
         assertEquals("EXPIRED",store.mandate(S,id).status());
-        verify(money,never()).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        verify(money,never()).quoteBest(any(),anyString(),anyString(),anyList(),anyLong(),anyLong());
         assertEquals(0,count("HELD"));
     }
     @Test void offlineDoesNotMaskChangedAuthorizationOrPermitAnotherCandidate() {
@@ -657,7 +675,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         var retry=nextRecruit();
         tasks.post(S,PAYER,"REVOKE","revoke-mandate-001",id,Map.of("mandateVersion","1"));
         assertEquals(TeamWakeups.Outcome.SUPERSEDED,recovery.process(retry));
-        verify(money).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        verify(money).quoteBest(any(),anyString(),anyString(),anyList(),anyLong(),anyLong());
         verify(money,never()).hold(any(),anyString(),anyString(),anyString());
         assertEquals(0,count("work"));
     }

@@ -325,6 +325,41 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
         assertFalse(locked(A,()->funds.previewAvailable(A,"payer",next.quoteId(),NEW)));
     }
 
+    @Test void completeBandPublishesOnlyTheCheapestWithinBudgetAndPreservesTieOrder() {
+        var band=List.of(new Proposal(PLAN,PAIR),new Proposal(NEW,List.of(COPY,ALT)));
+        assertThrows(IllegalTransactionStateException.class,()->funds.quoteBest(A,"payer","campaign:1",band,Long.MAX_VALUE,160));
+        assertTrue(locked(A,()->funds.quoteBest(A,"payer","campaign:1",band,Long.MAX_VALUE,159)).isEmpty());
+        assertEquals(0,number("SELECT COUNT(*) FROM economy_task_quote"));
+        var tied=locked(A,()->funds.quoteBest(A,"payer","campaign:1",band,Long.MAX_VALUE,160)).orElseThrow();
+        assertEquals(PLAN,tied.planDigest());
+        assertEquals(1,number("SELECT COUNT(*) FROM economy_task_quote"));
+        publish(ALT,1,49);
+        var cheaper=locked(A,()->funds.quoteBest(A,"payer","campaign:1",band,Long.MAX_VALUE,160)).orElseThrow();
+        assertEquals(NEW,cheaper.planDigest());
+        assertEquals(150,cheaper.totalWen());
+        assertEquals(ALT,cheaper.lines().getLast().member());
+        assertEquals(2,number("SELECT COUNT(*) FROM economy_task_quote"));
+        assertTrue(locked(A,()->funds.previewAvailable(A,"payer",tied.quoteId(),PLAN)));
+        assertEquals(1000,balance("wallet"));
+        assertEquals(0,number("SELECT COUNT(*) FROM economy_transaction"));
+        assertEquals(150,hold(A,cheaper).totalWen());
+        assertEquals(850,balance("wallet"));
+    }
+
+    @Test void failedLaterOfferOrAbortedOuterTransactionLeavesNoPublishedQuote() {
+        var band=List.of(new Proposal(PLAN,PAIR),new Proposal(NEW,List.of(COPY,ALT)));
+        assertThrows(IllegalStateException.class,()->mutate(A,()->{
+            assertTrue(funds.quoteBest(A,"payer","campaign:1",band,Long.MAX_VALUE,160).isPresent());
+            assertEquals(1,number("SELECT COUNT(*) FROM economy_task_quote"));
+            throw new IllegalStateException("stop before saving plan");
+        }));
+        withdraw(ALT,1);
+        assertThrows(TaskBillingException.class,()->locked(A,()->funds.quoteBest(A,"payer","campaign:1",band,Long.MAX_VALUE,160)));
+        assertEquals(0,number("SELECT COUNT(*) FROM economy_task_quote"));
+        assertEquals(0,number("SELECT COUNT(*) FROM economy_transaction"));
+        assertEquals(1000,balance("wallet"));
+    }
+
     @Test void selectionUsesCurrentHeadsAfterSnapshotAndCanQuoteAndHoldTheSurvivors() {
         withdraw(ALT,1);
         var independent=new TransactionTemplate(manager);

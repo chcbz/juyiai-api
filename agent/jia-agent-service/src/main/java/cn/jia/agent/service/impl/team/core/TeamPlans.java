@@ -71,27 +71,54 @@ public class TeamPlans {
         return digest(Map.of("payer",payer,"catalogue",catalogue,"replacementPolicy",replacement,"alternates",bindings(alternates),
                 "participants",plan.participants(),"nodes",plan.nodes(),"sources",plan.sources(),"mandate",mandate));
     }
-    /** Matches arrive quality descending / queue ascending. Compare complete prices only inside
-     * the best affordable quality band. Never sign a partially searched mandate. */
-    public static Frozen choose(List<Match> ranked,long ceiling,java.util.function.Function<Match,Frozen> quote) {
-        Frozen best=null;
-        long quality=0;
-        int evaluated=0;
-        for (var match:ranked) {
-            if (best!=null && match.quality()!=quality) break;
-            if (++evaluated>32) throw new TeamFailure("TEAM_LIMIT");
-            var candidate=quote.apply(match);
-            if (candidate.quote().totalWen()>ceiling) continue;
-            if (best==null || candidate.quote().totalWen()<best.quote().totalWen()) {
-                best=candidate; quality=match.quality();
-            }
+    /** Shared commitments for one initial comparison or one replacement. */
+    public record Terms(TeamScope scope,String payer,TeamMaterials.Facts facts,TeamPolicy.Rules rules,String mode,
+                        Map<String,Object> replacement,List<Target> alternates,String mandateId,String scopeDigest,long deadline) {
+        long expiry() { return Math.min(deadline,System.currentTimeMillis()+rules.quoteSeconds()*1000L); }
+
+        private Draft draft(TeamPlan plan,List<Target> targets) {
+            distinct(targets);
+            String binding=bindingDigest(plan,targets);
+            String authority=authority(payer,facts.catalogue(),plan,replacement,alternates,scopeDigest);
+            String digest=planDigest(scope,facts.version(),facts.revision(),facts.requirement(),plan,binding,rules.revision(),mode,authority);
+            return new Draft(plan,targets,binding,authority,new TeamBilling.Proposal(digest,targets.stream().map(Target::member).toList()));
         }
-        if (best==null) throw new TeamFailure(ranked.isEmpty()?"NOT_ELIGIBLE":"BUDGET_EXCEEDED");
-        return best;
+
+        private Frozen freeze(Draft draft,TeamBilling.Quote quote,long limit) {
+            var proposal=draft.proposal();
+            verifyQuote(quote,proposal.planDigest(),proposal.members(),rules.feeRevision(),limit,System.currentTimeMillis());
+            return new Frozen(id("plan_"),proposal.planDigest(),draft.plan(),mode,rules.revision(),payer,facts.version(),facts.revision(),
+                    facts.requirement(),facts.catalogue(),draft.binding(),draft.authority(),replacement,draft.targets(),alternates,quote,mandateId);
+        }
     }
-    public Frozen quote(TeamScope s,String payer,TeamMaterials.Facts facts,TeamPolicy.Rules rules,TeamPlan plan,String mode,
-                        List<Target> targets,Map<String,Object> replacement,List<Target> alternates,String mandateId,String scopeDigest,long deadline) {
-        return priced(s,payer,facts,rules,plan,mode,targets,replacement,alternates,mandateId,scopeDigest,deadline,null);
+    private record Draft(TeamPlan plan,List<Target> targets,String binding,String authority,TeamBilling.Proposal proposal) {}
+
+    /** Only a complete quality band may win. A mandate can move down a band solely on price. */
+    public Frozen choose(Terms terms,TeamTemplates.Template template,List<TeamPlan.Source> sources,List<Match> ranked,long ceiling) {
+        if (ranked.isEmpty()) throw new TeamFailure("NOT_ELIGIBLE");
+        long limit=terms.expiry();
+        for (int start=0; start<ranked.size();) {
+            int end=start;
+            while (end<ranked.size() && ranked.get(end).quality()==ranked.get(start).quality()) {
+                if (++end>32) throw new TeamFailure("TEAM_LIMIT");
+            }
+            var drafts=new LinkedHashMap<String,Draft>();
+            for (var match:ranked.subList(start,end)) {
+                var plan=template.compile(assignments(match.targets()),sources,terms.rules().maxParallel());
+                var draft=terms.draft(plan,match.targets());
+                drafts.put(draft.proposal().planDigest(),draft);
+            }
+            var proposals=drafts.values().stream().map(Draft::proposal).toList();
+            var offer=policy.billing().quoteBest(terms.scope().billing(),terms.payer(),template.id(),proposals,limit,ceiling);
+            if (offer.isPresent()) {
+                var quote=offer.get();
+                var winner=drafts.get(quote.planDigest());
+                if (winner==null || quote.totalWen()>ceiling) throw unavailable();
+                return terms.freeze(winner,quote,limit);
+            }
+            start=end;
+        }
+        throw new TeamFailure("BUDGET_EXCEEDED");
     }
     /** Only the new seats need a new offer. Never derive the base allocation from a browser payload. */
     public Frozen quoteReplacement(Current current,TeamMaterials.Facts facts,TeamPolicy.Rules rules,TeamPlan plan,
@@ -99,29 +126,17 @@ public class TeamPlans {
         var f=current.frozen(); var run=current.run();
         if (!"HELD".equals(run.holdState()) || run.allocationRevision()<=0 || !run.planId().equals(f.planId())
                 || !f.quote().allocationDigest().equals(run.allocationDigest()) || !plan.template().equals(f.plan().template())) throw stale();
-        var next=priced(current.scope(),f.payerUserId(),facts,rules,plan,f.mode(),targets,replacement,alternates,
-                f.mandateId(),scopeDigest,deadline,run);
+        var terms=new Terms(current.scope(),f.payerUserId(),facts,rules,f.mode(),replacement,alternates,f.mandateId(),scopeDigest,deadline);
+        var draft=terms.draft(plan,targets);
+        long limit=terms.expiry();
+        var quote=policy.billing().quoteReplacement(current.scope().billing(),f.payerUserId(),plan.template(),
+                draft.proposal().planDigest(),draft.proposal().members(),limit,run.allocationRevision(),run.allocationDigest());
+        var next=terms.freeze(draft,quote,limit);
         for (var previous:f.quote().lines()) {
             if (next.target(previous.member().slot()).member().equals(previous.member()) && !next.quote().lines().contains(previous))
                 throw new TeamFailure("ALLOCATION_STALE");
         }
         return next;
-    }
-    private Frozen priced(TeamScope s,String payer,TeamMaterials.Facts facts,TeamPolicy.Rules rules,TeamPlan plan,String mode,
-                          List<Target> targets,Map<String,Object> replacement,List<Target> alternates,String mandateId,
-                          String scopeDigest,long deadline,Run held) {
-        distinct(targets);
-        String binding=bindingDigest(plan,targets);
-        String authority=authority(payer,facts.catalogue(),plan,replacement,alternates,scopeDigest);
-        String digest=planDigest(s,facts.version(),facts.revision(),facts.requirement(),plan,binding,rules.revision(),mode,authority);
-        long limit=Math.min(deadline,System.currentTimeMillis()+rules.quoteSeconds()*1000L);
-        var members=targets.stream().map(Target::member).toList();
-        var quote=held==null ? policy.billing().quote(s.billing(),payer,plan.template(),digest,members,limit)
-                : policy.billing().quoteReplacement(s.billing(),payer,plan.template(),digest,members,limit,
-                        held.allocationRevision(),held.allocationDigest());
-        verifyQuote(quote,digest,members,rules.feeRevision(),limit,System.currentTimeMillis());
-        return new Frozen(id("plan_"),digest,plan,mode,rules.revision(),payer,facts.version(),facts.revision(),facts.requirement(),
-                facts.catalogue(),binding,authority,replacement,targets,alternates,quote,mandateId);
     }
     public static void verifyQuote(TeamBilling.Quote q,String digest,List<TeamBilling.Member> expected,String feeRevision,long limit,long now) {
         if (q==null || !TeamPlan.id(q.quoteId()) || !digest.equals(q.planDigest()) || !feeRevision.equals(q.feeRevision())

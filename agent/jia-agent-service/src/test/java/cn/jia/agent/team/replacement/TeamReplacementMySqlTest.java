@@ -35,6 +35,12 @@ class TeamReplacementMySqlTest extends SkillManagementMySqlFixture {
     private static Target actor(String slot,String id,long binding) {
         return new Target(slot,new Executor("0","client","provider",id,binding),1,"cap","a".repeat(64),id,false);
     }
+    private TeamBilling.Quote priceLines(String digest,List<TeamBilling.Member> line,long limit) {
+        db.update("INSERT INTO probe VALUES (?)",price);
+        return new TeamBilling.Quote("quote",digest,"fee",0,limit,List.of(
+                new TeamBilling.Line(line.getFirst(),"o1",101,0,101),new TeamBilling.Line(line.getLast(),"o2",price,0,price)),
+                101+price,0,line.getLast().agentId().repeat(64));
+    }
     @BeforeEach void setup() throws Exception {
         String schema="swap_"+UUID.randomUUID().toString().replace("-","");
         admin.execute("CREATE DATABASE "+schema+" CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin");
@@ -55,20 +61,20 @@ class TeamReplacementMySqlTest extends SkillManagementMySqlFixture {
         var facts=new TeamMaterials.Facts(8,1,"req","cat",List.of()); when(materials.facts(s,root)).thenReturn(facts);
         var alt=actor("story","c",3); var pick=new TeamCandidates.Pick("story","c");
         when(candidates.pool(eq(s),any(),eq(List.of(pick)),eq(0),anyBoolean())).thenReturn(new TeamCandidates.Pool(Map.of(pick,new TeamCandidates.Ranked(alt,9,0)),false));
-        var plan=TeamTemplates.resolve("campaign:1",List.of("shots","social")).compile(Map.of("copy","a","story","b"),
+        var template=TeamTemplates.resolve("campaign:1",List.of("shots","social"));
+        var plan=template.compile(Map.of("copy","a","story","b"),
                 List.of(new TeamPlan.Source("brief","file","1","a".repeat(64),10)),2);
-        org.mockito.stubbing.Answer<TeamBilling.Quote> priceLines=call->{
-            List<TeamBilling.Member> line=call.getArgument(4); db.update("INSERT INTO probe VALUES (?)",price);
-            return new TeamBilling.Quote("quote",call.getArgument(3),"fee",0,call.getArgument(5),List.of(
-                    new TeamBilling.Line(line.getFirst(),"o1",101,0,101),new TeamBilling.Line(line.getLast(),"o2",price,0,price)),
-                    101+price,0,line.getLast().agentId().repeat(64));
-        };
-        when(billing.quote(eq(s.billing()),eq("payer"),anyString(),anyString(),anyList(),anyLong())).thenAnswer(priceLines);
+        when(billing.quoteBest(eq(s.billing()),eq("payer"),eq("campaign:1"),anyList(),anyLong(),eq(Long.MAX_VALUE))).thenAnswer(call->{
+            var proposal=call.<List<TeamBilling.Proposal>>getArgument(3).getFirst();
+            return Optional.of(priceLines(proposal.planDigest(),proposal.members(),call.getArgument(4)));
+        });
         when(billing.quoteReplacement(eq(s.billing()),eq("payer"),eq("campaign:1"),anyString(),anyList(),anyLong(),
-                eq(1L),eq("b".repeat(64)))).thenAnswer(priceLines);
-        var frozen=plans.quote(s,"payer",facts,rules,plan,"MANUAL",List.of(actor("copy","a",1),actor("story","b",2)),
+                eq(1L),eq("b".repeat(64)))).thenAnswer(call->priceLines(call.getArgument(3),call.getArgument(4),call.getArgument(5)));
+        var terms=new TeamPlans.Terms(s,"payer",facts,rules,"MANUAL",
                 Map.of("enabled",true,"lockedSlots",List.of(),"alternates",List.of(Map.of("slot","story","agentId","c")),
                         "maxChanges",1,"expiresAtMs",Long.toString(Long.MAX_VALUE)),List.of(alt),"","",Long.MAX_VALUE);
+        var initial=new TeamCandidates.Match(List.of(actor("copy","a",1),actor("story","b",2)),10,0);
+        var frozen=plans.choose(terms,template,plan.sources(),List.of(initial),Long.MAX_VALUE);
         var r=new Run(frozen.planId(),1,7,"team1_old",1,2,4,false,true,true,0,1,"reserve",1,"b".repeat(64),"HELD","FAILED",0);
         c=new Current(s,r,frozen,List.of(new NodeRef("merge","merge","",0),new NodeRef("shots","shots","",0),new NodeRef("social","social","1",0)));
         tx.executeWithoutResult(status->{
@@ -106,7 +112,7 @@ class TeamReplacementMySqlTest extends SkillManagementMySqlFixture {
         assertEquals(2,next.allocationRevision()); assertEquals("reserve",next.reserveTransactionId());
         assertFalse(next.initialized()); assertFalse(next.replacementEnabled());
         assertEquals(1,store.due("0","client",TeamWakeups.Kind.INIT,1,System.currentTimeMillis()).size());
-        verify(billing,times(1)).quote(any(),anyString(),anyString(),anyString(),anyList(),anyLong());
+        verify(billing).quoteBest(any(),anyString(),anyString(),anyList(),anyLong(),anyLong());
         verify(billing,times(2)).quoteReplacement(eq(s.billing()),eq("payer"),eq("campaign:1"),anyString(),anyList(),anyLong(),
                 eq(1L),eq(c.run().allocationDigest()));
         var order=inOrder(graph,grants,billing);

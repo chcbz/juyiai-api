@@ -17,6 +17,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 import static cn.jia.economy.team.TeamPrice.*;
@@ -78,8 +79,22 @@ public class TeamBillingService implements TeamBilling {
     }
 
     @Override public Quote quote(Task task,String payer,String template,String plan,List<Member> members,long expiresAtMs) {
+        return quoteBest(task,payer,template,List.of(new Proposal(plan,members)),expiresAtMs,Long.MAX_VALUE).orElseThrow();
+    }
+
+    @Override public Optional<Quote> quoteBest(Task task,String payer,String template,List<Proposal> proposals,
+                                               long expiresAtMs,long ceilingWen) {
         var s = new TeamStore(db,gate,task);
-        return TeamSnapshot.prepare(s,s.control(false),json,payer,template,plan,members,expiresAtMs,null,null).publish(s,json);
+        var control = s.control(false);
+        require(!proposals.isEmpty());
+        TeamSnapshot best = null;
+        for (var proposal : proposals) {
+            var candidate = TeamSnapshot.prepare(s,control,json,payer,template,proposal.planDigest(),proposal.members(),
+                    expiresAtMs,null,null);
+            long amount = candidate.quote().totalWen();
+            if (amount<=ceilingWen && (best==null || amount<best.quote().totalWen())) best = candidate;
+        }
+        return best==null ? Optional.empty() : Optional.of(best.publish(s,json));
     }
 
     @Override public Quote quoteReplacement(Task task,String payer,String template,String plan,List<Member> members,

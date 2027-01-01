@@ -1,6 +1,7 @@
 package cn.jia.economy.task;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 /** Internal team-only boundary. Under the owning task lock and the caller's transaction.
@@ -29,6 +30,13 @@ public interface TeamBilling {
     default Set<Member> selectableOffers(TaskBillingService.Task task, String template, List<Member> members) {
         return Set.of();
     }
+    record Proposal(String planDigest, List<Member> members) {
+        public Proposal { members = List.copyOf(members); }
+    }
+    /** One complete quality band, in preference order. Publish only the cheapest affordable plan.
+     * Empty means all prices exceed the ceiling; any invalid offer fails the whole comparison. */
+    Optional<Quote> quoteBest(TaskBillingService.Task task, String payerUserId, String template,
+                              List<Proposal> proposals, long expiresAtMs, long ceilingWen);
     /** Quote by published offer; maximum validity is set by Agent, provider may shorten. */
     Quote quote(TaskBillingService.Task task, String payerUserId, String template, String planDigest,
                 List<Member> members, long expiresAtMs);
