@@ -295,7 +295,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         // The notice driver runs two isolated sessions per process, each with its own runtime root.
         if (competingTeams) {
             poll(announceOnly,sessions.subList(0,2),httpDirectory);
-            poll(announceOnly,sessions.subList(2,4),httpDirectory.resolve("other-providers"));
+            // The notice driver expects a change reader in the first session of each pair.
+            poll(announceOnly,List.of(sessions.get(3),sessions.get(2)),httpDirectory.resolve("other-providers"));
         } else poll(announceOnly,sessions,httpDirectory);
     }
     private void poll(boolean announceOnly,List<Map<String,Object>> providers,Path root) throws Exception {
@@ -305,6 +306,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     }
     private String provider(String id) { return switch(id) {case "agt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"->worker;case "agt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"->lead;case "agt_dddddddddddddddddddddddddddddddd"->"owner-d";default->"owner-c";}; }
     private String worker,lead;
+    private String expectedWorkerAgent="agt_"+"a".repeat(32);
     private TeamBilling money;
     private TeamBilling.Usage usage;
     private TeamMeterReconciliation meter;
@@ -1406,7 +1408,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals("CAPTURED",request("","",null,OWNER,PAYER,200).get("holdState"));
         assertEquals("completed",request("@"+taskPath(),"",null,OWNER,PAYER,200).get("status"));
         assertEquals(trio?1800:1840,balance("test-wallet"));
-        assertEquals(trio?0:57,balance("earn-"+a));assertEquals(96,balance("earn-"+b));
+        assertEquals(trio?0:57,balance("earn-"+expectedWorkerAgent));assertEquals(96,balance("earn-"+b));
         if(trio){assertEquals(57,balance("earn-"+d));assertEquals(38,balance("earn-"+c));}
         assertEquals(trio?9:7,db.queryForObject("SELECT balance_wen FROM economy_account WHERE purpose='PLATFORM_FEE'",Long.class));
         if (receiptRequired) settleAcceptedCosts();
@@ -1505,7 +1507,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(state,request("","",null,OWNER,PAYER,200).get("holdState"));
         boolean paid="CAPTURED".equals(state), refunded="RELEASED".equals(state);
         assertEquals(refunded?2000:1840,balance("test-wallet"));
-        assertEquals(paid?57:0,balance("earn-agt_"+"a".repeat(32)));
+        assertEquals(paid?57:0,balance("earn-"+expectedWorkerAgent));
         assertEquals(paid?96:0,balance("earn-agt_"+"b".repeat(32)));
         assertEquals(paid?7:0,db.queryForObject("SELECT COALESCE(SUM(balance_wen),0) FROM economy_account WHERE purpose='PLATFORM_FEE'",Long.class));
         assertEquals(paid?160:0,db.queryForObject("SELECT captured_wen FROM economy_escrow",Long.class));
@@ -2199,6 +2201,38 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         expiredRent(TENANT,CLIENT,"d"); // Already signed: do not break delivery authorization or a buyer's refund.
         cancelOnly=true;finishSignedOrder();
         assertEquals(0,balance("earn-agt_"+"d".repeat(32)));
+    }
+    @Test void ordinaryOrderOptOutRecommendsAnotherProviderAndPaysOnlySignedTeam() throws Exception {
+        competingTeams=true;
+        var offers=pricedTeamOffers(new AgentTaskMetaDaoImpl());
+        assertEquals(preview().get("preferences"),offers.team().get("assignments"));
+        var draft=recommendedPreview();
+        for(String field:List.of("taskVersion","requirementRevision")) draft.put(field,offers.team().get(field));
+        String former="agt_"+"a".repeat(32), other="agt_"+"c".repeat(32), replacement="agt_"+"d".repeat(32);
+        policy(former,false,1);
+        rejectPriorTeam(offers.team(),draft,"confirm-former-team");
+        var entries=(List<Map<String,Object>>)request("@"+taskPath()+"/assignee-candidates?pageSize=50","",null,OWNER,PAYER,200).get("items");
+        var ids=entries.stream().map(row->(String)row.get("agentId")).sorted().toList();
+        assertEquals(List.of(SKILLED,other,replacement),ids);
+        var prices=request("@"+taskPath()+"/quotes","updated-list",Map.of("expectedTaskVersion","1","agentIds",ids),OWNER,PAYER,200);
+        var rows=(List<Map<String,Object>>)prices.get("quotes");
+        assertEquals(ids,rows.stream().map(row->(String)row.get("agentId")).toList());
+        assertEquals("7",((Map<?,?>)rows.getFirst().get("amount")).get("amountMinor"));
+        for(var row:rows.subList(1,3)) assertEquals("CAPABILITY_MISMATCH",row.get("unavailableReason"));
+
+        // A single-agent mismatch need not disqualify a provider from an approved team role.
+        var result=request("/previews",PREVIEW,draft,OWNER,PAYER,200);
+        var offer=confirmationFields(result);
+        assertEquals(List.of(Map.of("slot","base","agentId",SKILLED),
+                Map.of("slot","change","agentId",replacement)),offer.get("assignments"));
+        assertNotEquals(offers.team().get("quoteId"),offer.get("quoteId"));
+        assertEquals(result,request("/operations/request",PREVIEW,null,OWNER,PAYER,200));
+        assertUnsigned();
+        expectedWorkerAgent=replacement;
+        finishPricedTeam(offer);
+        assertEquals("owner-d",db.queryForObject("SELECT executor_owner_jiacn FROM agent_team_target WHERE plan_id=? AND slot='change' AND agent_id=?",
+                String.class,offer.get("planId"),replacement));
+        for(String id:List.of(former,other)) assertEquals(0,balance("earn-"+id));
     }
     @Test void ordinaryOrderTiedTeamsPublishOnlyTheSelectedQuoteAndSettleOnce() throws Exception {
         fresh=true;notice=true;competingTeams=true;setup("owner-b","owner-a");startHttp();
