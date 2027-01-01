@@ -110,6 +110,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private static final String CREATE="@/agent/tasks/creation-operations/v2";
     private static final String PREVIEW="preview-request-001", CONFIRM="confirm-request-001";
     private JdbcTemplate db;
+    private final AtomicInteger capabilityReads=new AtomicInteger(), runtimeReads=new AtomicInteger(), installationReads=new AtomicInteger();
     private TeamTasks tasks;
     private AgentTaskExecutionGrantService assignments;
     private TeamOperations operations;
@@ -313,7 +314,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         String dbName="team_"+UUID.randomUUID().toString().replace("-","");
         admin.execute("CREATE DATABASE "+dbName+" CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin");
         var source=source(dbName);
-        db=new JdbcTemplate(source);
+        db=new JdbcTemplate(source) {
+            @Override public <T> List<T> query(String sql,org.springframework.jdbc.core.RowMapper<T> mapper,Object... args) {
+                if (competingTeams && sql.contains("FROM agent_team_capability ")) capabilityReads.incrementAndGet();
+                return super.query(sql,mapper,args);
+            }
+        };
         var initializer=new TeamPlanSchemaInitializer(db);
         initializer.afterPropertiesSet(); initializer.afterPropertiesSet();
         store=new TeamStore(db);
@@ -351,6 +357,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             OrdinaryScopePricing.schema(source);
         } else db.update("insert into agent_task_meta(task_id,owner_jiacn,tenant_id,client_id,task_version) values('task','buyer',?,?,7)",TENANT,CLIENT);
         var config = new MybatisConfiguration(); config.setMapUnderscoreToCamelCase(true);
+        if (competingTeams) config.addInterceptor(new InstalledPurposeHttpFixture.CompletedReads(sql->{
+            String query=sql.replaceAll("\\s+"," ").toLowerCase(Locale.ROOT);
+            if (query.contains(" from agent_runtime where ")) runtimeReads.incrementAndGet();
+            if (query.contains(" from agent_runtime_v1_installation where ")) installationReads.incrementAndGet();
+        }));
         for (Class<?> mapper : List.of(AgentTaskArtifactMapper.class, AgentTaskMetaMapper.class, AgentTaskMemberMapper.class,
                 PersonalWorkspaceFileMapper.class, PersonalWorkspaceVersionMapper.class, PersonalWorkspaceOperationMapper.class,
                 PersonalWorkspaceTaskFileLinkMapper.class, AgentTaskFundingMapper.class,
@@ -1958,8 +1969,13 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(4,entries.size());
         assertIndependentQuotes(entries);
         var draft=recommendedPreview();
+        capabilityReads.set(0); runtimeReads.set(0); installationReads.set(0);
         var result=request("/previews",PREVIEW,draft,OWNER,PAYER,200);
         var offer=confirmationFields(result);
+        assertEquals(List.of(1,1,1),List.of(capabilityReads.get(),runtimeReads.get(),installationReads.get()),
+                "automatic preview: capabilities, runtime rows, installations");
+        assertEquals(List.of("Agent-a","Agent-b","Agent-c","Agent-d"),((List<Map<String,Object>>)result.get("candidates"))
+                .stream().map(row->(String)row.get("name")).sorted().toList());
         // A and D have identical quality, queue depth and price for the change slot.
         // C is cheaper but belongs to a lower quality band.
         assertEquals(4,((List<?>)result.get("candidates")).size());
