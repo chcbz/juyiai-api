@@ -46,7 +46,7 @@ public class TeamSigning {
         if (delegated!=f.mode().equals("DELEGATED") || !payer.equals(f.payerUserId()) || !f.policyRevision().equals(rules.revision())
                 || !rules.templates().contains(team.template()) || team.participants().size()>rules.maxMembers()
                 || team.parallelism()>rules.maxParallel() || !rules.feeRevision().equals(f.quote().feeRevision())
-                || f.quote().expiresAtMs()<=now || f.taskVersion()!=root.getTaskVersion() || store.run(s)!=null) throw stale();
+                || f.quote().expiresAtMs()<=now || f.taskVersion()!=root.getTaskVersion() || store.hasRun(s)) throw stale();
         var active=store.mandate(s,null);
         if (delegated && (!mandate.equals(active) || !mandate.payer().equals(payer) || !mandate.id().equals(f.mandateId()) || mandate.expiresAt()<=now))
             throw new TeamFailure("MANDATE_STALE");

@@ -38,6 +38,12 @@ public class TeamStore {
         if (rows.size()>1) throw new IllegalStateException("Ambiguous team fact");
         return rows.isEmpty()?null:rows.getFirst();
     }
+    /** First signing holds the task root. Locking a missing run would lock a gap shared with
+     * other tasks before the member locks, blocking their INSERT while they hold those members. */
+    public boolean hasRun(TeamScope s) {
+        return Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM agent_team_run WHERE "+S+")",
+                Boolean.class,args(s)));
+    }
     public Run run(TeamScope s) {
         return one("SELECT "+RUN+" FROM agent_team_run WHERE "+S+" FOR UPDATE", (r,i)->new Run(
                 r.getString(1),r.getLong(2),r.getLong(3),r.getString(4),r.getLong(5),r.getLong(6),r.getLong(7),
