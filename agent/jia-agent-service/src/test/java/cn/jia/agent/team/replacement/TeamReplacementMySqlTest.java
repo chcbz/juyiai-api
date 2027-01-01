@@ -118,6 +118,7 @@ class TeamReplacementMySqlTest extends SkillManagementMySqlFixture {
         var next=store.run(s); assertEquals(2,next.generation()); assertEquals(8,next.assignmentRevision());
         assertEquals(2,next.allocationRevision()); assertEquals("reserve",next.reserveTransactionId());
         assertFalse(next.initialized()); assertFalse(next.replacementEnabled());
+        assertEquals(1,next.changes());
         assertEquals(1,store.due("0","client",TeamWakeups.Kind.INIT,1,System.currentTimeMillis()).size());
         verify(billing).quoteBest(any(),anyString(),anyString(),anyList(),anyLong(),anyLong());
         verify(billing,times(2)).quoteReplacement(eq(s.billing()),eq("payer"),eq("campaign:1"),anyString(),anyList(),anyLong(),
@@ -204,6 +205,7 @@ class TeamReplacementMySqlTest extends SkillManagementMySqlFixture {
         stalePreview("preview-000000001");
         assertEquals(receipt,ops.lookup(s,"payer","SWAP_CONFIRM","confirm-000000001"));
         assertEquals(receipt,service.post(s,"payer","SWAP_CONFIRM","confirm-000000001",confirm));
+        assertEquals(1,store.run(s).changes());
         verify(billing,times(1)).reassign(any(),anyString(),eq(1L),anyString(),anyString(),anyString());
     }
     @Test void previewCannotCommitAfterHistoricalContributionOrUnknownExecution() {

@@ -8,7 +8,7 @@ import org.springframework.stereotype.Service;
 import java.util.*;
 import static cn.jia.agent.team.TeamFailure.*;
 
-/** No synthetic fee or capability fallback. Existing reads/close do not consult the new-order switch. */
+/** No synthetic fee or capability fallback. New-order policy never blocks existing reads or closure. */
 @Service
 public class TeamPolicy {
     public record Rules(String revision,String feeRevision,int maxMembers,int maxParallel,int searchBudget,
@@ -44,12 +44,20 @@ public class TeamPolicy {
                 && Arrays.asList(env.getProperty("cyf.team.grey-task-ids", "").split(",",-1)).contains(s.taskId());
     }
     // Do not put the supply switch in isolatedScope: signed runs still need their native route.
-    boolean greySupplyClosed() {
-        return env.matchesProfiles("grey") && !"true".equals(get("supply.enabled"));
+    private boolean acceptingOrders() {
+        return "true".equals(get("enabled")) && dispatchEnabled()
+                && (!env.matchesProfiles("grey") || "true".equals(get("supply.enabled")));
+    }
+    private int maxChanges() { return number("max-changes",0,100); }
+
+    /** Action hint only. Never run new-order readiness checks on a signed team's read path. */
+    public boolean mayPreviewReplacement(int used) {
+        if (!acceptingOrders()) return false;
+        try { return used<maxChanges(); }
+        catch (NumberFormatException | TeamFailure invalidLimit) { return false; }
     }
     public Rules newOrder(TeamScope s) {
-        if (!isolatedScope(env,s) || greySupplyClosed()) throw unavailable();
-        if (!"true".equals(get("enabled")) || !dispatchEnabled()) throw unavailable();
+        if (!isolatedScope(env,s) || !acceptingOrders()) throw unavailable();
         if (usage.getIfUnique()==null) throw unavailable();
         billing();
         var found=EnumSet.noneOf(TeamPorts.Part.class);
@@ -69,7 +77,7 @@ public class TeamPolicy {
                     || preferred.stream().anyMatch(i->i<2 || i>8)
                     || !TeamTemplates.ALL.stream().map(TeamTemplates.Template::id).toList().containsAll(templates)) throw unavailable();
             return new Rules(get("policy-revision"),get("fee-revision"),number("max-members",2,8),number("max-parallel",1,8),
-                    number("search-budget",1,10000),number("max-changes",0,100),number("quote-seconds",1,3600),
+                    number("search-budget",1,10000),maxChanges(),number("quote-seconds",1,3600),
                     preferred,templates,"true".equals(get("recommendation-enabled")));
         } catch (NumberFormatException malformed) { throw unavailable(); }
     }

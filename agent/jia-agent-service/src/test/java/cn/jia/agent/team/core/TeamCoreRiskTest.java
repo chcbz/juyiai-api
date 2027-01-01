@@ -74,6 +74,28 @@ class TeamCoreRiskTest {
         assertTrue(TeamPolicy.isolatedScope(env,s)); assertTrue(policy.dispatchEnabled()); assertSame(billing,policy.billing());
     }
 
+    @Test void replacementHintUsesCurrentLimitWithoutBillingOrProviderProbes() {
+        var env=new MockEnvironment().withProperty("cyf.team.enabled","true").withProperty("cyf.team.dispatch-enabled","true");
+        var empty=new DefaultListableBeanFactory();
+        var gate=new TeamPolicy(env,empty.getBeanProvider(TeamBilling.class),empty.getBeanProvider(TeamPorts.Provider.class),
+                empty.getBeanProvider(TeamBilling.Usage.class));
+        assertFalse(gate.mayPreviewReplacement(0));
+        for (String limit:List.of("0","-1","101","invalid")) {
+            env.setProperty("cyf.team.max-changes",limit);
+            assertFalse(gate.mayPreviewReplacement(0));
+        }
+        env.setProperty("cyf.team.max-changes","2");
+        assertTrue(gate.mayPreviewReplacement(1));assertFalse(gate.mayPreviewReplacement(2));
+        env.setProperty("cyf.team.max-changes","1");
+        assertFalse(gate.mayPreviewReplacement(1));assertFalse(gate.mayPreviewReplacement(2));
+        for (String key:List.of("cyf.team.enabled","cyf.team.dispatch-enabled")) {
+            env.setProperty(key,"false");assertFalse(gate.mayPreviewReplacement(0));
+            env.setProperty(key,"true");assertTrue(gate.mayPreviewReplacement(0));
+        }
+        env.setActiveProfiles("grey");assertFalse(gate.mayPreviewReplacement(0));
+        env.setProperty("cyf.team.supply.enabled","true");assertTrue(gate.mayPreviewReplacement(0));
+    }
+
     @Test void closedWireAndNoIdentityInjection() {
         for (String bad : List.of("{\"a\":1,\"a\":1}", "{} {}", "{\"a\":null}", "{\"a\":1.0}", "{\"a\":\"\\ud800\"}")) {
             assertThrows(TeamFailure.class, () -> TeamJson.object(bad));

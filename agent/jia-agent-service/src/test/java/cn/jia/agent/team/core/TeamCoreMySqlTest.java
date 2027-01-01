@@ -593,6 +593,8 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         recovery.process(recovery.due("0","client",TeamWakeups.Kind.INIT,1).getFirst());
         var dispatch=mock(TeamPorts.Dispatch.class);
         when(policy.provider(TeamPorts.Dispatch.class)).thenReturn(dispatch);
+        // The owner disabled automatic changes. Manual review is independent of that consent.
+        when(policy.mayPreviewReplacement(0)).thenReturn(true);
         for (String reason:List.of("DEPENDENCY","FAILED","TEAM_LIMIT")) {
             access.locked(S,(root,c)->{
                 var r=c.run();
@@ -611,6 +613,15 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
             assertEquals("FAILED".equals(reason),actions.contains("RECOVER_FAILED"));
             assertEquals("HELD",snapshot.get("holdState"));
             assertEquals(3,((List<?>)snapshot.get("nodes")).size());
+            if ("FAILED".equals(reason)) {
+                when(policy.mayPreviewReplacement(0)).thenReturn(false);
+                clearInvocations(policy);
+                var restricted=(List<?>)tasks.snapshot(S,PAYER).get("allowedActions");
+                assertFalse(restricted.contains("PREVIEW_REPLACEMENT"));
+                assertTrue(restricted.containsAll(List.of("CANCEL","RECOVER_FAILED")));
+                verify(policy,never()).newOrder(any());
+                when(policy.mayPreviewReplacement(0)).thenReturn(true);
+            }
         }
         assertEquals(1,count("HELD")); assertEquals(3,count("work"));
     }
