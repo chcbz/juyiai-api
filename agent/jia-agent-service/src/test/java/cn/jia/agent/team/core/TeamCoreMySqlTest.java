@@ -41,6 +41,9 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
     private TeamPolicy policy;
     private AgentExternalServicePolicyService external;
     private TeamAuthority access;
+    private final AgentTaskMemberDao members=mock(AgentTaskMemberDao.class);
+    private final PersonalWorkspaceTaskLinkDao links=mock(PersonalWorkspaceTaskLinkDao.class);
+    private final PersonalWorkspaceDao workspace=mock(PersonalWorkspaceDao.class);
     private TeamRecovery recovery;
     private final AtomicReference<AgentTaskExecutionGrantEntity> parent=new AtomicReference<>();
     private final AtomicBoolean detached=new AtomicBoolean();
@@ -162,13 +165,12 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         var catalogue=mock(AgentTaskExecutionGrantService.class);
         when(catalogue.snapshotTaskInputsWithinLockedTask(S.owner(),"task")).thenReturn(new AgentTaskExecutionGrantService.InputCatalogue(HASH,
                 List.of(new AgentTaskExecutionGrantService.AuthorizedInput("file",1,"INPUT","text/plain",7,HASH))));
-        var workspace=mock(PersonalWorkspaceDao.class);
         var file=new PersonalWorkspaceFileEntity().setFileId("file").setOwnerJiacn("buyer").setState("ACTIVE")
                 .setSourceKind("UPLOAD").setOriginKind("USER_UPLOAD").setDisplayName("Brief");
         file.setTenantId("0"); file.setClientId("client");
         when(workspace.lockFile("0","client","buyer","file")).thenReturn(file);
         when(workspace.findFile("0","client","buyer","file")).thenReturn(file);
-        var materials=new TeamMaterials(catalogue,requirements,workspace,mock(PersonalWorkspaceTaskLinkDao.class));
+        var materials=new TeamMaterials(catalogue,requirements,workspace,links);
         var grants=mock(AgentTaskExecutionGrantDao.class);
         when(grants.findByGrantForUpdate(eq("0"),eq("client"),eq("buyer"),eq("task"),anyString())).thenAnswer(call->parent.get());
         doAnswer(call->{
@@ -188,7 +190,6 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
             row.setTenantId("0"); row.setClientId("client"); items.put(item.getWorkItemId(),row);
             return db.update("INSERT INTO probe VALUES ('work',?)",item.getWorkItemId());
         });
-        var members=mock(AgentTaskMemberDao.class);
         var plans=new TeamPlans(policy,store);
         access=new TeamAuthority(tx,store,plans,candidates,policy,materials,grants,work,members);
         var signing=new TeamSigning(store,policy,materials,candidates,grants,members,work,mock(AgentLegacyTaskCompatibilityService.class),mock(FundedBountyLegacyGuard.class));
@@ -635,6 +636,59 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
             }
         }
         assertEquals(1,count("HELD")); assertEquals(3,count("work"));
+    }
+    @Test void answeringWhilePausedDoesNotResumeOrAuthorizeAnotherParticipant() {
+        var signed=tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",confirmBody());
+        String plan=(String)signed.get("planId");
+        recovery.process(recovery.due("0","client",TeamWakeups.Kind.INIT,1).getFirst());
+        when(policy.dispatchEnabled()).thenReturn(true);
+        var lead=new AgentTaskMemberEntity().setTaskId("task").setOwnerJiacn("buyer").setAgentId("b")
+                .setMemberRole("coordinator").setMemberStatus("working");
+        lead.setTenantId("0");lead.setClientId("client");
+        when(members.findByTaskAndAgentForUpdate("0","client","buyer","task","b")).thenReturn(lead);
+        var version=new PersonalWorkspaceVersionEntity().setOwnerJiacn("buyer").setFileId("file").setVersion(1)
+                .setContentHash(HASH).setByteLength(7L).setContentMimeType("text/plain");
+        version.setTenantId("0");version.setClientId("client");
+        when(workspace.findVersion("0","client","buyer","file",1)).thenReturn(version);
+        when(links.hasActiveExecutionInputLink("0","client","buyer","task","file",1)).thenReturn(true);
+        var c=access.locked(S,(root,current)->{
+            for (var ref:current.refs()) {
+                if (ref.nodeId().equals("merge")) items.get(ref.workItemId()).setStatus("ready");
+                else {
+                    store.adopt(S,1,ref.nodeId(),ref.workItemId(),"v1");
+                    items.get(ref.workItemId()).setStatus("completed");
+                }
+            }
+            return current;
+        });
+        String merge=c.ref("merge").workItemId();
+        var target=c.frozen().target("copy");
+        assertEquals(target,access.requireTarget(S,plan,1,"merge",merge,executor("b"),true));
+        var field=new TeamAccess.Field("day","Date",List.of(new TeamAccess.Option("a","A"),new TeamAccess.Option("b","B")));
+        access.ask(S,plan,1,new TeamAccess.Question("q1",HASH,List.of(field),List.of("merge")));
+        assertThrows(TeamFailure.class,()->access.requireTarget(S,plan,1,"merge",merge,executor("b"),true));
+        var pause=Map.<String,Object>of("planId",plan,"generation","1","controlVersion","3","action","PAUSE_NEW");
+        tasks.post(S,PAYER,"CONTROL","pause-question-001","",pause);
+        var waiting=tasks.snapshot(S,PAYER);
+        assertEquals(true,waiting.get("paused"));assertTrue(((List<?>)waiting.get("allowedActions")).contains("ANSWER"));
+        var body=Map.<String,Object>of("planId",plan,"generation","1","controlVersion","4","questionId","q1",
+                "basisDigest",HASH,"choices",List.of(Map.of("fieldId","day","optionId","b")));
+        var answer=tasks.post(S,PAYER,"ANSWER","answer-paused-001","",body);
+        assertEquals("5",answer.get("controlVersion"));assertEquals(1,count("decision"));
+        var paused=tasks.snapshot(S,PAYER);
+        assertEquals(true,paused.get("paused"));assertFalse(paused.containsKey("question"));
+        assertEquals(List.of("CANCEL","RESUME"),paused.get("allowedActions"));
+        assertThrows(TeamFailure.class,()->access.requireTarget(S,plan,1,"merge",merge,executor("b"),true));
+        var resume=Map.<String,Object>of("planId",plan,"generation","1","controlVersion","5","action","RESUME");
+        tasks.post(S,PAYER,"CONTROL","resume-question-01","",resume);
+        assertEquals(answer,tasks.post(S,PAYER,"ANSWER","answer-paused-001","",body));
+        assertEquals(1,count("decision"));assertEquals(false,tasks.snapshot(S,PAYER).get("paused"));
+        assertThrows(TeamFailure.class,()->access.requireTarget(S,plan,1,"merge",merge,executor("a"),true));
+        assertThrows(TeamFailure.class,()->access.requireTarget(S,plan,1,"shots",c.ref("shots").workItemId(),executor("a"),false));
+        assertEquals(target,access.requireTarget(S,plan,1,"merge",merge,executor("b"),true));
+        lead.setMemberStatus("removed");
+        assertThrows(TeamFailure.class,()->access.requireTarget(S,plan,1,"merge",merge,executor("b"),false));
+        assertEquals(1,count("HELD"));
     }
     @Test void questionRequiresAdoptedBasisAndExactlyOneMatchingDecision() {
         var signed=tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",confirmBody());

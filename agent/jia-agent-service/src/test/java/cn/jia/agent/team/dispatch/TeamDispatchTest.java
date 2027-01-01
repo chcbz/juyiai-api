@@ -153,6 +153,29 @@ class TeamDispatchTest {
         verify(work).finish(s,graph.items.get("shots"),"ready",false);
         verify(work).finish(s,graph.items.get("shots"),"failed",false);
     }
+    @Test void withdrawnReservationKeepsOriginalActorEvenAfterTechnicalRetry() {
+        setup("running","completed","pending",3);
+        var item=graph.items.get("shots");item.setAttemptCount(2).setMaxAttempts(2);
+        var withdrawn=new Attempt("shots","w-shots",2,"e","r",1,"WITHDRAWN",4,0);
+        when(rows.active(s)).thenReturn(List.of(withdrawn));
+        pump.reconcile(new Due(s,"e",4,"WITHDRAWN",0));
+        verify(rows).retire(s,withdrawn);
+        verify(rows,never()).alreadyRetried(any(),anyString());
+        verify(work).finish(s,item,"ready",true);
+        verify(authority).advance(eq(s),eq(run),any(),eq("READY"),eq("shots"));
+        item.setStatus("ready").setMaxAttempts(3);
+        when(rows.active(s)).thenReturn(List.of());
+        var ready=pump.prepare(wake);
+        assertFalse(ready.swap());assertEquals(List.of("shots"),ready.nodes());
+        var target=frozen.target("story");
+        when(authority.requireTarget(s,"plan",1,"shots","w-shots",target.executor(),true)).thenReturn(target);
+        when(gateway.eligible(current,"shots")).thenReturn(false);
+        assertFalse(pump.claim(wake,"shots"));
+        pump.waiting(wake);
+        verify(authority).advance(eq(s),eq(run),any(),eq("BLOCKED"),eq("NOT_ELIGIBLE"));
+        verify(work,never()).claim(any(),anyString(),any(),anyLong());
+        verify(gateway,never()).enqueue(any(),any());
+    }
     @Test void doubleFailureCountsTheSharedSuccessorOnceBeforeOfferingRecovery() {
         setup("failed","failed","pending",497);
         assertTrue(pump.prepare(wake).swap());

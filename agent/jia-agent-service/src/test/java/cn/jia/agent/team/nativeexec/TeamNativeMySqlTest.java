@@ -183,6 +183,20 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         stale(()->call.apply("consume",consume));
         assertEquals("RESERVED",call.apply("receipt",binding).get("disposition"));
         verify(usage,never()).consume(any(),anyString());
+        // Reconciliation must distinguish loss of the template from a failed attempt.
+        // Roll the outer transaction back to exercise the opposite (consume-first) outcome too.
+        tx.executeWithoutResult(status->{
+            service.reconcile(current,"execution");
+            var withdrawn=inbox.lock(s,"execution");
+            assertEquals("WITHDRAWN",withdrawn.phase());assertEquals("",withdrawn.binding().tokenHash);
+            assertEquals("REJECTED",call.apply("receipt",binding).get("disposition"));
+            assertTrue(service.commands(proof,"notice:1").isEmpty());
+            stale(()->call.apply("consume",consume));
+            verify(usage).reconcile(s.billing(),"execution",0,true);
+            verify(usage,never()).consume(any(),anyString());
+            status.setRollbackOnly();
+        });
+        assertEquals("RESERVED",call.apply("receipt",binding).get("disposition"));
         assertTrue(service.commands(proof,"notice:1").isEmpty());
         for (String epoch:List.of("workEpoch","nativeEpoch")) {
             var changed=new HashMap<>(consume); changed.put(epoch,"0");
@@ -191,6 +205,8 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         assertEquals("STARTED",call.apply("consume",consume).get("disposition"));
         assertTrue(service.commands(proof,null).isEmpty());
         assertFalse(service.eligible(current,"base"));
+        tx.executeWithoutResult(status->service.reconcile(current,"execution"));
+        verify(usage,times(1)).reconcile(s.billing(),"execution",0,true);
         assertThrows(TeamFailure.class,()->call.apply("consume",consume)); verify(usage).consume(s.billing(),"execution");
         verify(executions).appendMember(any(),isNull());
         assertEquals("STARTED",call.apply("receipt",binding).get("disposition"));

@@ -443,7 +443,10 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
         }
         check(Set.of("CLAIMED","LEASED","RESERVED").contains(row.phase()));
         var proof=online(c,t);
-        if (c.run().paused() || !enabled("dispatch-enabled") || proof==null || !b.boot.isEmpty() && !b.boot.equals(boot(proof))) withdraw(row,true);
+        // Lost readiness is not a failed call. Let the original actor recover without
+        // consuming its technical retry or enabling a replacement on lease expiry.
+        if (c.run().paused() || !enabled("dispatch-enabled") || proof==null || !declared(proof,c.frozen().plan().template())
+                || !b.boot.isEmpty() && !b.boot.equals(boot(proof))) withdraw(row,true);
         else if (now()>=(b.boot.isEmpty()?Math.min(b.workUntil,b.child.hardUntil()):b.expiry())) withdraw(row,false);
     }
     @Override public void cancel(Current c) {
