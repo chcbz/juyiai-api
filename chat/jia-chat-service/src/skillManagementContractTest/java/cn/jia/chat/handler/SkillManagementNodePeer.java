@@ -94,7 +94,7 @@ public final class SkillManagementNodePeer implements AutoCloseable {
         Path executable=Path.of(binary),script=Path.of(entry);
         assertTrue(executable.isAbsolute()&&Files.isExecutable(executable));assertTrue(script.isAbsolute()&&Files.isRegularFile(script));
         String entrySha=HexFormat.of().formatHex(AgentCommandCanonicalCodec.sha256(Files.readAllBytes(script)));
-        assertEquals("089431c9f808b45701b3d1c6ccd48e7da42abba739215501488868cc0570e472",entrySha,"Pinned native Runtime peer input changed");
+        assertEquals("7cab00a3f3509f434aed449b4ae9c7718f5bb0898350553a25c7a4e93cf132b6",entrySha,"Pinned native Runtime peer input changed");
         System.out.println("CYF_SM_NODE_PEER entrySha256="+entrySha);
         diagnostics=nodeScratch.resolve("node-stderr.log");
         process=new ProcessBuilder(executable.toString(),script.toString()).redirectError(diagnostics.toFile()).start();
@@ -143,6 +143,50 @@ public final class SkillManagementNodePeer implements AutoCloseable {
             }
         }
         assertTrue(pending.isEmpty());
+    }
+    // One offline text turn per durable dispatch. Both the final and its delayed recovery
+    // notification go through the registered handler; never construct a server receipt here.
+    public Map<String,String> replyToDiscussions(Wire handler,WebSocketSession session,List<String> frames,
+            Collection<String> dispatches) throws Exception {
+        var mapper=new tools.jackson.databind.ObjectMapper();
+        var type=new tools.jackson.core.type.TypeReference<Map<String,Object>>(){};
+        var batch=call(map("op","drainChat"));
+        assertEquals(2,batch.size());var replies=batch.getFirst();assertEquals("chatReplies",replies.get("kind"));
+        int remaining=dispatches.size();assertEquals(remaining,((Number)replies.get("unconfirmed")).intValue());
+        var saved=new HashMap<String,String>();var recovery=new HashSet<String>();
+        for(Object encoded:(List<?>)replies.get("wire")) {
+            byte[] raw=Base64.getDecoder().decode((String)encoded);
+            var event=AgentMessageWire.decode(mapper.readValue(raw,type));
+            String dispatch=text(event.data(),"dispatchId");assertTrue(dispatches.contains(dispatch));
+            boolean ack="chat.dispatch.ack".equals(event.messageType());
+            if(ack) {
+                assertEquals("recovery_required",event.data().get("status"));assertTrue(saved.containsKey(dispatch));
+                assertTrue(recovery.add(dispatch));
+            } else {
+                assertEquals("chat.message",event.messageType());assertFalse(saved.containsKey(dispatch));
+                remaining--;
+            }
+            for(int attempt=0;attempt<(ack?1:2);attempt++) {
+                int before=frames.size();handler.raw(session,new String(raw,StandardCharsets.UTF_8));
+                assertEquals(before+1,frames.size());String reply=frames.get(before);
+                var receipt=AgentMessageWire.decode(mapper.readValue(reply,type));
+                assertEquals(ack?"chat.dispatch.receipt":"chat.message.receipt",receipt.messageType(),receipt.code());
+                assertEquals("E0",receipt.code());assertEquals(event.messageId(),receipt.correlationId());
+                var result=call(map("op",ack?"confirmChat":"confirmFinal","wireBase64",Base64.getEncoder().encodeToString(
+                        reply.getBytes(StandardCharsets.UTF_8))));
+                if(ack) {assertEquals(1,result.size());continue;}
+                assertEquals(event.data().get("turnId"),receipt.data().get("turnId"));
+                assertEquals(attempt==1,receipt.data().get("duplicate"));
+                String id=text(receipt.data(),"persistedMessageId");
+                if(attempt==0) saved.put(dispatch,id);else assertEquals(saved.get(dispatch),id);
+                assertEquals(2,result.size());var row=result.getFirst();assertEquals("chatSaved",row.get("kind"));
+                assertEquals(attempt==0?"confirmed":"duplicate",row.get("status"));assertEquals(id,row.get("messageId"));
+                assertEquals("COMPLETED",row.get("state"));assertEquals("confirmed",row.get("persistence"));
+                assertEquals(remaining,((Number)row.get("unconfirmed")).intValue());
+            }
+        }
+        assertEquals(0,remaining);assertEquals(saved.keySet(),recovery);assertEquals(dispatches.size(),new HashSet<>(saved.values()).size());
+        return saved;
     }
     public List<Map<String,Object>> receive(byte[] wire) throws Exception {
         return call(map("op","receive","wireBase64",Base64.getEncoder().encodeToString(wire)));

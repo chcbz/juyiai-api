@@ -64,6 +64,9 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
     void exchangeDiscussion(int start,Map<String,String> expected) throws Exception {
         channel.peer().exchangeDiscussion(handler,channel.session(),channel.frames(),start,expected);
     }
+    Map<String,String> replyToDiscussions(java.util.Collection<String> dispatches) throws Exception {
+        return channel.peer().replyToDiscussions(handler,channel.session(),channel.frames(),dispatches);
+    }
     private String lastChange;
 
     ManagedOrderSkill(Path root,SqlSessionTemplate sql,PlatformTransactionManager manager,FixedTenantAdmissionPolicy partition,
