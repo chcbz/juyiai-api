@@ -123,6 +123,20 @@ public class SkillManagementNodeMySqlTest extends SkillManagementWireMySqlTest {
             runSkillSchedules();upgrade=current(upgrade);assertEquals("SUCCEEDED",upgrade.get("status"));
             assertNotEquals(old,object(upgrade.get("target")).get("skillInstallationId"));
             assertEquals(binding,service.executionBinding("0",ACTOR.clientId(),"old-execution","a".repeat(64),1,AGENT,old));
+            // COVERED permits the upgrade; it does not waive the separate operation fee.
+            assertEquals("CAPTURED",first.get("fundingStatus"));assertEquals("CAPTURED",upgrade.get("fundingStatus"));
+            String settled="""
+                    SELECT o.order_id,o.product_version_id,o.price_wen,o.capture_transaction_id,e.captured_wen
+                    FROM economy_skill_order o JOIN economy_escrow e
+                    ON e.tenant_id=o.tenant_id AND e.client_id=o.client_id AND e.escrow_id=o.escrow_id AND e.business_id=o.order_id
+                    WHERE e.business_type='SKILL_ORDER' AND e.refunded_wen=0 AND o.capture_transaction_id IS NOT NULL
+                    ORDER BY o.product_version_id
+                    """;
+            var payments=jdbc.queryForList(settled);
+            assertEquals(List.of(first.get("orderId"),upgrade.get("orderId")),payments.stream().map(r->r.get("order_id")).toList());
+            for(String field:List.of("price_wen","captured_wen"))
+                assertEquals(List.of(50L,20L),payments.stream().map(r->r.get(field)).toList());
+            assertEquals(99_999_930L,jdbc.queryForObject("SELECT balance_wen FROM economy_account WHERE account_id='wallet'",Long.class));
             var disabled=policyChange("DISABLE",upgrade);String active=text(object(upgrade.get("target")),"skillInstallationId");
             assertThrows(cn.jia.agent.skill.SkillMarketplaceException.class,()->service.admitNative(scope(),"pdf-export",active,()->"never"));
             disabled=node.complete(disabled,false);assertEquals(false,disabled.get("desiredEnabled"));
@@ -133,7 +147,10 @@ public class SkillManagementNodeMySqlTest extends SkillManagementWireMySqlTest {
             var enabled=node.complete(policyChange("ENABLE",disabled),false);
             assertEquals(active,object(enabled.get("target")).get("skillInstallationId"));
             assertEquals("new-admission",service.admitNative(scope(),"pdf-export",active,()->"new-admission"));
-            assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM economy_skill_order",Integer.class),"COVERED upgrade and policy commands cannot charge again");
+            assertEquals(payments,jdbc.queryForList(settled),"Policy commands must not replace either captured payment");
+            assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM economy_skill_order",Integer.class));
+            assertEquals(4,jdbc.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
+            assertEquals(99_999_930L,jdbc.queryForObject("SELECT balance_wen FROM economy_account WHERE account_id='wallet'",Long.class));
             assertEquals(6,node.dispatched.size());assertEquals(6,node.results);assertEquals(node.results,node.receipts);
         }
     }
