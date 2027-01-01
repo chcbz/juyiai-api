@@ -380,10 +380,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     new org.springframework.core.io.ClassPathResource("db/task-scheduled-work-v1.sql"),
                     new org.springframework.core.io.ClassPathResource("db/task-cron-schedule-v1.sql")).execute(source);
             if (skillPeer!=null) new ResourceDatabasePopulator(
-                    new FileSystemResource(DDL.resolve("agent-command-transport-schema.sql"))).execute(source);
+                    new FileSystemResource(DDL.resolve("agent-command-transport-schema.sql")),
+                    new FileSystemResource(DDL.resolve("hall-request-draft-v1.sql"))).execute(source);
             OrdinaryScopePricing.schema(source);
         } else db.update("insert into agent_task_meta(task_id,owner_jiacn,tenant_id,client_id,task_version) values('task','buyer',?,?,7)",TENANT,CLIENT);
         var config = new MybatisConfiguration(); config.setMapUnderscoreToCamelCase(true);
+        if (skillPeer!=null) config.addMapper(HallRequestDraftMapper.class);
         if (fresh || competingTeams) config.addInterceptor(new InstalledPurposeHttpFixture.CompletedReads(sql->{
             String query=sql.replaceAll("\\s+"," ").toLowerCase(Locale.ROOT);
             if (query.contains(" from economy_hosting_lease ")) leaseReads.incrementAndGet();
@@ -646,6 +648,13 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     new AgentTaskCreationOperationDaoImpl(sql.getMapper(AgentTaskCreationOperationMapper.class)),
                     details,requirements,taskLinks,links,workspace,
                     new ObjectMapper(),partition),AgentTaskCreationOperationService.class);
+            if (skillPeer!=null) {
+                var submit=transactional(new HallTaskCreationServiceImpl(creation,meta,
+                        beans.getBeanProvider(cn.jia.task.service.TaskService.class),partition),HallTaskCreationService.class);
+                drafts=transactional(new HallRequestDraftServiceImpl(new HallRequestDraftDaoImpl(sql.getMapper(HallRequestDraftMapper.class),partition),
+                        mock(HallPrivateCaseDao.class),mock(PersonalWorkspaceExecutionService.class),workspace,meta,details,null,
+                        new cn.jia.agent.config.PersonalWorkspaceExecutionProperties(null),submit,partition),HallRequestDraftService.class);
+            }
             var claims=transactional(new PersonalWorkspaceOperationClaimTx(workspace),PersonalWorkspaceOperationClaimTx.class);
             var writes=transactional(new PersonalWorkspaceWriteService(workspace,claims),PersonalWorkspaceWriteService.class);
             filesService=new PersonalWorkspaceServiceImpl(workspace,storage,writes);
@@ -764,6 +773,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         }
     }
     private AgentTaskCreationOperationService creation;
+    private HallRequestDraftService drafts;
     private static final String SKILLED="agt_"+"b".repeat(32);
     private boolean indexed;
     private final cn.jia.chat.handler.SkillExecutionSessionRegistry skillSessions=new cn.jia.chat.handler.SkillExecutionSessionRegistry();
@@ -888,6 +898,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             if (fresh) {
                 factory.registerSingleton("files",new cn.jia.agent.api.PersonalWorkspaceController(filesService));
                 factory.registerSingleton("creation",new cn.jia.agent.api.AgentTaskCreationOperationController(creation));
+                if(drafts!=null) {
+                    factory.registerSingleton("drafts",new cn.jia.agent.api.HallRequestDraftController(drafts));
+                    factory.registerSingleton("submissions",new cn.jia.agent.api.HallSubmissionController(drafts));
+                }
                 factory.registerSingleton("recommendations",indexed?search.controller:single.controller());
                 factory.registerSingleton("quotes",quotes);
                 factory.registerSingleton("edits",edits);
@@ -991,7 +1005,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             .header("X-Request-Id",rid).header("Authorization","Bearer "+httpToken(actor,user));
         boolean put=path.contains("/external-service-policy") || path.contains("/team-supply") || path.contains("/requirements/edit");
         if (!put && !path.equals("@"+taskPath()) && !path.contains("/assignee-candidates")
-                && !path.startsWith(CREATE) && !path.endsWith("/recommend") && !path.endsWith("/quotes")) b.header("Team-Protocol","team-2");
+                && !path.startsWith(CREATE) && !path.startsWith("@/agent/hall/") && !path.endsWith("/recommend") && !path.endsWith("/quotes")) b.header("Team-Protocol","team-2");
         if(!key.isBlank())b.header("Idempotency-Key",key);
         if (path.equals("/operations/request")) b.header("Team-Operation","PREVIEW");
         if(data!=null)b.header("Content-Type","application/json").method(put?"PUT":"POST",HttpRequest.BodyPublishers.ofString(new ObjectMapper().writeValueAsString(Map.of("protocolVersion",1,"requestId",rid,"data",data))));
@@ -999,7 +1013,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             var response=client.send(b.build(),HttpResponse.BodyHandlers.ofString());
             var tree=new ObjectMapper().readTree(response.body());
             assertTrue(allowed.contains(response.statusCode()),()->path+" status="+response.statusCode()+" code="+tree.path("code").asText());
-            if(response.statusCode()!=200 && response.statusCode()!=201)return new Reply(response.statusCode(),Map.of());
+            if(response.statusCode()!=200 && response.statusCode()!=201 && response.statusCode()!=202)return new Reply(response.statusCode(),Map.of());
             assertEquals("E0",tree.path("code").asText());assertEquals(rid,tree.path("requestId").asText());
             if(path.startsWith("@"))return new Reply(response.statusCode(),new ObjectMapper().readValue(tree.path("data").toString(),Map.class));
             assertEquals("team-2",tree.path("data").path("schema").asText());
@@ -1946,9 +1960,20 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private static final String INLINE_NOTICE="核对通知：读书会由周五改到周六";
     // Same provider and installation, but no attachments, prior scope, team allowlist or inherited price.
     private void verifyInlineNotice(Object originalQuote) throws Exception {
-        var created=request(CREATE,"inline-notice",Map.of("title",INLINE_NOTICE),OWNER,PAYER,201);
-        String id=(String)created.get("taskId"),path="@/agent/tasks/"+id;
-        assertNotEquals(scope.taskId(),id);assertEquals(List.of(),created.get("attachments"));
+        // HallDraftEditor derives its short title from the sole user-entered instruction.
+        String hall="@/agent/hall/",submitKey="inline-submit";
+        var draft=request(hall+"drafts","inline-notice",Map.of("kind","TASK_CREATE","originRef","juyiting",
+                "title",INLINE_NOTICE,"instruction",INLINE_NOTICE,"inputs",List.of()),OWNER,PAYER,201);
+        assertEquals("EDITING",draft.get("state"));assertEquals("1",draft.get("revision"));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_task_meta",Integer.class));
+        var receipt=request(hall+"drafts/"+draft.get("draftId")+"/submit",submitKey,
+                Map.of("expectedRevision",draft.get("revision"),"authorizationAcknowledgement",true),OWNER,PAYER,202);
+        assertNull(receipt.get("execution"));
+        assertEquals(receipt,request(hall+"submissions/request",submitKey,null,OWNER,PAYER,200));
+        request(hall+"submissions/request",submitKey,null,"other","user-other",404);
+        var created=(Map<?,?>)receipt.get("task");String id=(String)created.get("taskId"),path="@/agent/tasks/"+id;
+        assertNotEquals(scope.taskId(),id);assertEquals("0",created.get("taskVersion"));
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_task_meta",Integer.class));
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_personal_workspace_task_file_link WHERE task_id=?",Integer.class,id));
         request(path+"/team/options","",null,OWNER,PAYER,403);
         assertRanked(request(path+"/recommend","",Map.of("expectedTaskVersion","0"),OWNER,PAYER,200),true);
@@ -1960,8 +1985,13 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var item=Map.of("itemId","inline","capabilityId",option.get("capabilityId"),"capabilityVersion",option.get("capabilityVersion"),
                 "parameters",Map.of(),"deliverables",Map.of(),"inputRefs",List.of(),"dependsOn",List.of());
         var confirmation=Map.of("schemaVersion","CONFIRMED_SCOPE_V1","workItems",List.of(item),"acceptanceText","指出变更前后时间");
-        var saved=request(edit,"inline-confirm",Map.of("title",INLINE_NOTICE,"description","","attachments",List.of(),
-                "expectedTaskVersion","0","expectedRequirementRevision","1","scopeConfirmation",confirmation),OWNER,PAYER,200);
+        assertEquals(INLINE_NOTICE,view.get("description"));
+        var command=new HashMap<String,Object>(Map.of("title",view.get("title"),"description","","attachments",List.of(),
+                "expectedTaskVersion","0","expectedRequirementRevision","1","scopeConfirmation",confirmation));
+        request(edit,"inline-confirm",command,OWNER,PAYER,400); // Removing all text and materials is not a scope edit.
+        command.put("description",view.get("description"));
+        var saved=request(edit,"inline-confirm",command,OWNER,PAYER,200);
+        assertEquals(INLINE_NOTICE,saved.get("description"));
         assertEquals(confirmation,saved.get("confirmedScope"));assertEquals("1",saved.get("taskVersion"));
         var intent=Map.<String,Object>of("expectedTaskVersion","1","agentIds",List.of("agt_"+"a".repeat(32),SKILLED));
         var before=request(quotes,"inline-before",intent,OWNER,PAYER,200);
