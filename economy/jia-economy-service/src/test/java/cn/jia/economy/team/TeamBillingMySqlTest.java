@@ -1,5 +1,6 @@
 package cn.jia.economy.team;
 
+import cn.jia.economy.api.EconomyWalletService;
 import cn.jia.economy.common.EconomyJournalType;
 import cn.jia.economy.config.EconomyPreviewGate;
 import cn.jia.economy.config.EconomyPreviewProperties;
@@ -568,6 +569,53 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
         assertEquals(1,number("SELECT COUNT(*) FROM economy_team_allocation"));
         assertEquals(1,number("SELECT COUNT(*) FROM economy_transaction"));
         assertEquals(840,balance("wallet"));
+    }
+
+    @Test void onePayerTwoExternalProvidersOnlyReservationAndRefundReachAvailableLedger() {
+        var partner=new Member("story","agt_"+"5".repeat(32),"partner",5);
+        account("earn5","AGENT",partner.ownerJiacn(),partner.agentId(),partner.bindingId(),"EARNINGS",0);
+        offer(partner,1,59);
+        var team=List.of(COPY,partner);
+        var wallet=new EconomyWalletService(ledger,command->{throw new AssertionError("Unexpected issuance");},
+                new org.springframework.mock.env.MockEnvironment(),gate);
+        var a=quote(A,team,PLAN);
+        var b=quote(B,team,NEW);
+        assertWallet(wallet,1000,0);
+        assertTrue(wallet.ledger(A.scope(),"payer",null,10).rows().isEmpty());
+        var first=hold(A,a);
+        var second=hold(B,b);
+        assertWallet(wallet,680,320);
+        var paid=capture(first);
+        assertEquals(State.CAPTURED,paid.state());
+        assertEquals(paid,capture(first));
+        assertWallet(wallet,680,160);
+        var refund=locked(B,()->funds.release(B));
+        assertEquals(State.RELEASED,refund.state());
+        assertEquals(refund,locked(B,()->funds.release(B)));
+        assertWallet(wallet,840,0);
+        assertEquals(96,balance("earn1"));
+        assertEquals(57,balance("earn5"));
+        assertEquals(7,number("SELECT balance_wen FROM economy_account WHERE purpose='PLATFORM_FEE'"));
+        var page=wallet.ledger(A.scope(),"payer",null,2);
+        assertNotNull(page.nextCursor());
+        var tail=wallet.ledger(A.scope(),"payer",page.nextCursor(),2);
+        assertNull(tail.nextCursor());
+        var rows=new ArrayList<>(page.rows());
+        rows.addAll(tail.rows());
+        assertEquals(List.of(refund.terminalTransactionId(),second.reserveTransactionId(),first.reserveTransactionId()),
+                rows.stream().map(row->row.getTransactionId()).toList());
+        assertEquals(List.of("REFUND_BOUNTY","RESERVE_BOUNTY","RESERVE_BOUNTY"),rows.stream().map(row->row.getBusinessType()).toList());
+        assertEquals(List.of(160L,-160L,-160L),rows.stream().map(row->row.getSignedAmountWen()).toList());
+        for(var member:team) {
+            assertTrue(wallet.ledger(A.scope(),member.ownerJiacn(),null,10).rows().isEmpty());
+            assertTrue(wallet.ledger(A.scope(),member.agentId(),null,10).rows().isEmpty());
+        }
+    }
+
+    private void assertWallet(EconomyWalletService wallet,long available,long held) {
+        var snapshot=wallet.wallet(A.scope(),"payer");
+        assertEquals(available,snapshot.availableWen());
+        assertEquals(held,snapshot.heldWen());
     }
 
     @Test void oneChargeSeparateSameProviderEarningsAndFrozenFee() {
