@@ -175,6 +175,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private ChatDeliberationOutboxService discussionOutbox;
     private ChatDeliberationOutboxRelay sender;
     private ChatDeliberationService discussionTurns;
+    private ChatActionFinalService discussionFinals;
     private ChatTaskDispatchOriginService dispatchOrigins;
     private List<Map<String,Object>> installationEscrows=List.of();
     private AgentExternalServicePolicyService external;
@@ -2449,6 +2450,14 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             var turn=request.turns().getFirst();assertEquals("FINAL_PERSISTED",turn.state());
             assertNotNull(turn.finalMessageId());assertEquals(replies.remove(turn.dispatchId()),turn.finalMessageId());
             var conversation=request.conversationId();long generation=Long.parseLong(request.conversationGeneration());
+            var scope=new cn.jia.chat.deliberation.ChatTypedDeliberationStore.Scope(TENANT,OWNER,CLIENT,conversation,generation);
+            var view=discussionFinals.readActionIfPresent(scope,id,turn.turnId(),Long.parseLong(request.requestRevision()),"CHAT");
+            assertEquals("READY",view.get("state"));var answer=(Map<?,?>)view.get("outcome");
+            assertEquals(turn.finalMessageId(),answer.get("assistantMessageId"));assertEquals(false,answer.get("deliverable"));
+            assertEquals(ChatDeliberationException.Reason.NOT_FOUND_OR_FORBIDDEN,assertThrows(ChatDeliberationException.class,
+                    ()->discussionAuthority.incoming("0",CLIENT,provider(SKILLED),SKILLED,turn.dispatchId())).reason());
+            assertEquals(ChatDeliberationException.Reason.NOT_FOUND_OR_FORBIDDEN,assertThrows(ChatDeliberationException.class,
+                    ()->discussionAuthority.incoming(TENANT,"other",provider(SKILLED),SKILLED,turn.dispatchId())).reason());
             var events=discussionTurns.replayEvents(TENANT,OWNER,CLIENT,conversation,generation,0,50).stream()
                     .filter(e->"agent_message".equals(e.getEventType())).toList();
             assertEquals(1,events.size());assertEquals(turn.turnId(),events.getFirst().getTurnId());
@@ -2518,6 +2527,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var outcomes=new cn.jia.chat.deliberation.JdbcChatTypedDeliberationStore(db);
         var finals=transactional(new ChatActionFinalService(outcomes,dao,new cn.jia.chat.handler.TypedInspectionSessionRegistry()),ChatActionFinalService.class);
         deliberation.setActionFinals(finals);
+        discussionFinals=finals;
         var turns=transactional(deliberation,ChatDeliberationService.class);
         discussionTurns=turns;
         outbox.setDispatchAuthority(dispatch);outbox.setDeliberation(turns);

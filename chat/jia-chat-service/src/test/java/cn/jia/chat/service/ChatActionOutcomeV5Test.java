@@ -149,6 +149,22 @@ class ChatActionOutcomeV5Test {
         }
     }
 
+    @SuppressWarnings("unchecked") @Test void finalDigestBindsTheExactServerPartition() {
+        var f=fixture();var binding=(Map<String,Object>)f.get("binding");
+        var answer=(Map<String,Object>)f.get("clarificationWithoutFacts");
+        java.util.function.Supplier<ChatActionFinalValidator.ValidatedFinal> validate=()->
+                ChatActionFinalValidator.validateJson(binding,f.get("facts"),null,(String)answer.get("text"),5,
+                        ChatDeliveryReviewContract.json(answer),null);
+        var original=validate.get();assertEquals("0",original.binding().get("tenantId"));
+        binding.put("tenantId","regional");var other=validate.get();
+        assertEquals("regional",other.binding().get("tenantId"));assertNotEquals(original.finalDigest(),other.finalDigest());
+        binding.put("tenantId","0");assertEquals(original.finalDigest(),validate.get().finalDigest());
+        for(Object invalid:Arrays.asList(null,0,""," "," regional","regional ","a\tb","x".repeat(51),"\ud800")) {
+            binding.put("tenantId",invalid);
+            assertEquals("ACTION_FINAL_BINDING_INVALID",assertThrows(IllegalArgumentException.class,validate::get).getMessage());
+        }
+    }
+
     @SuppressWarnings("unchecked") @Test void emptyClarificationFactsPreserveQuestionAndDigestWithoutAuthority() {
         var f=fixture();var facts=ChatActionOutcomeContract.facts(f.get("facts"));
         var value=(Map<String,Object>)f.get("clarificationWithoutFacts");

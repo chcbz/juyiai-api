@@ -121,10 +121,12 @@ public final class ChatActionFinalValidator {
     }
 
     private static Map<String, Object> binding(Map<String, Object> value) {
-        if (value == null || !value.keySet().equals(BINDING_KEYS) || !"0".equals(value.get("tenantId"))
-                || !"CHAT".equals(value.get("route")))
+        // Scope comes from the authenticated turn and its snapshot, not the Agent's reply.
+        // Preserve the exact partition in the digest, including on replay of historical finals.
+        if (value == null || !value.keySet().equals(BINDING_KEYS) || !"CHAT".equals(value.get("route"))
+                || !(value.get("tenantId") instanceof String tenant) || !tenant.equals(tenant.strip()))
             throw invalid("ACTION_FINAL_BINDING_INVALID");
-        for (String key : List.of("ownerJiacn", "clientId")) identifier(value.get(key), 50);
+        for (String key : List.of("tenantId", "ownerJiacn", "clientId")) identifier(value.get(key), 50);
         for (String key : List.of("requestId", "turnId", "dispatchId", "targetAgentId", "taskId"))
             identifier(value.get(key), 100);
         identifier(value.get("snapshotId"), 64);
