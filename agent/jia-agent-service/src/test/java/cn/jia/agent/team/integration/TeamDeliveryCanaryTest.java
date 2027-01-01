@@ -167,7 +167,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private long firstSkillSweep;
     private AgentTaskDeliberationOperationReadService pointReads;
     private AgentTaskRequirementSnapshotService snapshots;
-    private AgentTaskBountyBootstrapOutboxService bootstrap;
+    private AgentTaskBountyBootstrapOutboxServiceImpl bootstrap;
+    private ChatTypedDeliberationContextService discussionContext;
+    private ChatBountyBootstrapRelay discussionRelay;
     private ChatBountyBootstrapAdmissionService discussionEntry;
     private ChatDispatchAuthorityService discussionAuthority;
     private ChatDeliberationOutboxService discussionOutbox;
@@ -725,7 +727,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 var observation=new org.springframework.transaction.support.TransactionTemplate(manager);
                 if (managed==null) pricing.install(observation,provider(SKILLED),SKILLED);
                 search=new RecommendationHttpTestWiring(details,skills,inputs,tx,text->{
-                    if(text.contains("事项: "+INLINE_NOTICE)) {
+                    if(List.of(INLINE_NOTICE,BACKLOG_NOTICE,LIVE_NOTICE).stream().anyMatch(title->text.contains("事项: "+title))) {
                         assertFalse(text.contains("原始文件名:"));
                     } else {
                         assertTrue(text.contains("事项: 读书会通知核对"));
@@ -739,7 +741,24 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     // Keep the periodic recovery case, but never let a fast sweep mask missing install events.
                     int later=java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC).plusMinutes(30).getMinute();
                     env.setProperty("jia.agent.capability-index.repair-cron",managed==null?"*/2 * * * * *":"0 "+later+" * * * *");
-                    queue.registerIndex=ctx->search.registerSkillRepair(ctx,skillSessions,skills,managed!=null);
+                    queue.registerJobs=ctx->{
+                        var startIndex=search.registerSkillRepair(ctx,skillSessions,skills,managed!=null);
+                        if (managed==null) return startIndex;
+                        // Test context only. Delay ApplicationReady until committed work is waiting for recovery.
+                        env.setProperty("chat.bounty-bootstrap.enabled","true");
+                        var jobs=ctx.getBeanFactory();
+                        jobs.registerSingleton("signedOrders",bootstrap);
+                        jobs.registerSingleton("discussionEntry",discussionEntry);
+                        jobs.registerSingleton("discussionContext",discussionContext);
+                        ctx.register(ChatBountyBootstrapRelay.class);
+                        var wakeups=new AgentTaskBountyBootstrapWakeupPublisher(ctx);
+                        catalogue.setBootstrapWakeups(wakeups);bootstrap.setBootstrapWakeups(wakeups);
+                        return ()->{
+                            startIndex.run();
+                            discussionRelay=ctx.getBean(ChatBountyBootstrapRelay.class);
+                            assertTrue(discussionRelay.isRunning());
+                        };
+                    };
                     queue.start(httpDirectory);
                 } else {
                     search.repairSkill(TENANT,CLIENT,SKILLED,skills,true);
@@ -2019,6 +2038,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         }
     }
     private static final String INLINE_NOTICE="核对通知：读书会由周五改到周六";
+    private static final String BACKLOG_NOTICE="核对读书会通知：改为周日下午";
+    private static final String LIVE_NOTICE="核对通知：读书会改到二楼";
     // HallDraftEditor derives the short title from the only text field filled by the user.
     private String submitHallTask(String key,String instruction,List<Map<String,String>> inputs) throws Exception {
         String hall="@/agent/hall/",submitKey=key+"-submit";
@@ -2053,21 +2074,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         request(path+"/team/options","",null,OWNER,PAYER,403);
         assertRanked(request(path+"/recommend","",Map.of("expectedTaskVersion","0"),OWNER,PAYER,200),true);
         assertEquals(2,search.encodes.get());
-        String edit=path+"/requirements/edit",quotes=path+"/quotes";
-        var view=request(edit+"?includeScopeOptions=true","",null,OWNER,PAYER,200);
-        assertEquals(INLINE_NOTICE,view.get("title"));assertEquals(List.of(),view.get("attachments"));assertNull(view.get("confirmedScope"));
-        var option=(Map<?,?>)((List<?>)view.get("scopeOptions")).getFirst();
-        var item=Map.of("itemId","inline","capabilityId",option.get("capabilityId"),"capabilityVersion",option.get("capabilityVersion"),
-                "parameters",Map.of(),"deliverables",Map.of(),"inputRefs",List.of(),"dependsOn",List.of());
-        var confirmation=Map.of("schemaVersion","CONFIRMED_SCOPE_V1","workItems",List.of(item),"acceptanceText","指出变更前后时间");
-        assertEquals(INLINE_NOTICE,view.get("description"));
-        var command=new HashMap<String,Object>(Map.of("title",view.get("title"),"description","","attachments",List.of(),
-                "expectedTaskVersion","0","expectedRequirementRevision","1","scopeConfirmation",confirmation));
-        request(edit,"inline-confirm",command,OWNER,PAYER,400); // Removing all text and materials is not a scope edit.
-        command.put("description",view.get("description"));
-        var saved=request(edit,"inline-confirm",command,OWNER,PAYER,200);
-        assertEquals(INLINE_NOTICE,saved.get("description"));
-        assertEquals(confirmation,saved.get("confirmedScope"));assertEquals("1",saved.get("taskVersion"));
+        confirmInline(path,"inline",INLINE_NOTICE);
+        String quotes=path+"/quotes";
         var intent=Map.<String,Object>of("expectedTaskVersion","1","agentIds",List.of("agt_"+"a".repeat(32),SKILLED));
         var before=request(quotes,"inline-before",intent,OWNER,PAYER,200);
         var row=(Map<?,?>)((List<?>)before.get("quotes")).getLast();
@@ -2079,6 +2087,24 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(before,request(quotes,"inline-before",intent,OWNER,PAYER,200));
         verifyHallSelection(id,"inline-after",after,true);
         assertUnsigned();return after;
+    }
+    // The user selects the offered item and explicitly confirms the unchanged acceptance draft.
+    private void confirmInline(String path,String key,String text) throws Exception {
+        String edit=path+"/requirements/edit";
+        var view=request(edit+"?includeScopeOptions=true","",null,OWNER,PAYER,200);
+        assertEquals(text,view.get("title"));assertEquals(List.of(),view.get("attachments"));assertNull(view.get("confirmedScope"));
+        var option=(Map<?,?>)((List<?>)view.get("scopeOptions")).getFirst();
+        var item=Map.of("itemId","inline","capabilityId",option.get("capabilityId"),"capabilityVersion",option.get("capabilityVersion"),
+                "parameters",Map.of(),"deliverables",Map.of(),"inputRefs",List.of(),"dependsOn",List.of());
+        var confirmation=Map.of("schemaVersion","CONFIRMED_SCOPE_V1","workItems",List.of(item),"acceptanceText",view.get("description"));
+        assertEquals(text,view.get("description"));
+        var command=new HashMap<String,Object>(Map.of("title",view.get("title"),"description","","attachments",List.of(),
+                "expectedTaskVersion","0","expectedRequirementRevision","1","scopeConfirmation",confirmation));
+        request(edit,key+"-confirm",command,OWNER,PAYER,400); // Removing all text and materials is not a scope edit.
+        command.put("description",view.get("description"));
+        var saved=request(edit,key+"-confirm",command,OWNER,PAYER,200);
+        assertEquals(text,saved.get("description"));
+        assertEquals(confirmation,saved.get("confirmedScope"));assertEquals("1",saved.get("taskVersion"));
     }
     // Read the same task version a user sees after confirming scope. Export only synthetic
     // public discovery and budget responses, never HTTP headers, draft contents or files.
@@ -2360,6 +2386,44 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
         System.out.println("POINT_CONFIRM inputs=2,0 heldWen=7,4 grants=2 wrongTask=404 stale=409");
         admitSignedOrders(client,Map.of(pairId,pairKey,inlineId,inlineKey),Map.of(pairId,first,inlineId,second));
+        verifyAutomaticDiscussion(client,"backlog",BACKLOG_NOTICE,3);
+        verifyAutomaticDiscussion(client,"live",LIVE_NOTICE,4);
+        assertEquals(1981,balance("test-wallet"));assertInstallationSettled();
+        assertEquals(6,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
+        assertEquals(4,db.queryForObject("SELECT COUNT(DISTINCT reserve_transaction_id) FROM economy_task_charge WHERE state='HELD'",Integer.class));
+        assertEquals(4,db.queryForObject("SELECT COUNT(DISTINCT admitted_request_id) FROM agent_task_bounty_bootstrap_outbox WHERE status='ADMITTED' AND attempt_count=1",Integer.class));
+        assertEquals(4,discussionOutbox.discover(System.currentTimeMillis(),10).size());
+        System.out.println("POINT_RELAY backlog=1 live=1 admitted=4 attempts=4 heldWen=19");
+    }
+
+    // No direct call to the handler, claim, admission or reconciliation for either order.
+    private void verifyAutomaticDiscussion(PointClient client,String key,String text,int count) throws Exception {
+        String id=submitHallTask(key,text,List.of()),path="/agent/tasks/"+id;
+        confirmInline("@"+path,key,text);
+        var intent=Map.<String,Object>of("expectedTaskVersion","1","agentIds",List.of("agt_"+"a".repeat(32),SKILLED));
+        assertRanked(request("@"+path+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,200),true);
+        var price=assertScopedPrice(request("@"+path+"/quotes",key+"-quote",intent,OWNER,PAYER,200),id,4);
+        String point=path+"/point-and-deliberate",action="installed-skill-"+key;
+        var body=client.command(id,price);
+        var initial=client.call(point,action,body,OWNER,PAYER,200,"E0");
+        assertEquals(id,initial.path("taskId").asText());assertEquals(SKILLED,initial.path("targetAgentId").asText());
+        if ("backlog".equals(key)) {
+            assertEquals("PENDING",initial.path("bootstrapState").asText());assertFalse(bootstrap.isRecoveryIdle());
+            assertDiscussionCount(count-1);
+            discussionRelay.onApplicationReady(null);
+        }
+        ResidentQueue.await("committed discussion admission",()->{
+            assertTrue(discussionRelay.isRunning());return bootstrap.isRecoveryIdle();
+        });
+        var receipt=client.call(point+"/request",action,null,OWNER,PAYER,200,"E0");
+        assertEquals("ADMITTED",receipt.path("bootstrapState").asText());
+        assertEquals(initial.path("grantId"),receipt.path("grantId"));
+        assertEquals(receipt,client.call(point,action,body,OWNER,PAYER,200,"E0"));
+        assertEquals(1,db.queryForObject("""
+                SELECT COUNT(*) FROM chat_typed_admission WHERE tenant_id=? AND client_id=? AND owner_jiacn=?
+                AND task_id=? AND conversation_id=? AND request_id=? AND JSON_LENGTH(source_catalog_json)=0
+                """,Integer.class,TENANT,CLIENT,OWNER,id,receipt.path("conversationId").asText(),receipt.path("initialRequestId").asText()));
+        assertDiscussionCount(count);
     }
 
     private ChatBountyBootstrapAdmissionService wireDiscussion(SqlSessionTemplate sql,AgentTaskMutationTransaction tx,
@@ -2384,6 +2448,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         deliberation.setTaskMembers(new cn.jia.agent.service.usage.TaskDiscussionMembershipService(executions));
         var context=new ChatTypedDeliberationContextService(db,ready,()->cn.jia.chat.config.ChatTypedDeliberationReadiness.Readiness.READY,caps,true);
         context.setDispatchAuthority(dispatch);context.setMaterials(reader);
+        discussionContext=context;
         var typed=new ChatTypedDiscussionAdmissionService(tx,bindings,conversations,
                 new JuyitingConversationScopeService(new BuiltinHallAgentSupport(details),details),deliberation,dao,context,
                 new ChatTypedDeliberationService(new cn.jia.chat.deliberation.JdbcChatTypedDeliberationStore(db)),mock(ChatActionFinalService.class),partition);

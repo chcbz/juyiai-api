@@ -36,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Test owns both endpoints. Restart only the scheduler context, retaining business and queue rows. */
 final class ResidentQueue implements AutoCloseable {
-    java.util.function.Function<AnnotationConfigApplicationContext,Runnable> registerIndex;
+    java.util.function.Function<AnnotationConfigApplicationContext,Runnable> registerJobs;
     private Process server;
     private RedissonClient redis;
     private AnnotationConfigApplicationContext scheduler;
@@ -159,7 +159,7 @@ final class ResidentQueue implements AutoCloseable {
         beans.registerSingleton("dispatchStore",rows);
         beans.registerSingleton("pump",pump);
         scheduler.register(cn.jia.task.config.JobAutoConfiguration.class,TaskSchedulingConfiguration.class,TeamDispatchJob.class);
-        var startIndex=registerIndex==null?null:registerIndex.apply(scheduler);
+        var startJobs=registerJobs==null?null:registerJobs.apply(scheduler);
         scheduler.refresh();
         var job=scheduler.getBean(TeamDispatchJob.class);
         scheduler.getBean("jobHandlerInitializer",org.springframework.boot.CommandLineRunner.class).run();
@@ -168,7 +168,7 @@ final class ResidentQueue implements AutoCloseable {
         assertSame(scheduler.getBean(CronScheduleDispatcher.class),registry.getHandler(CronScheduleDispatcher.HANDLER));
         services.getBeanFactory().registerSingleton("job",job);
         job.onApplicationEvent(null);
-        if (startIndex!=null) startIndex.run();
+        if (startJobs!=null) startJobs.run();
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM task_cron_schedule WHERE handler=? AND enabled=1",Integer.class,job.getName()));
         var runtime=scheduler.getBeanProvider(TaskSchedulingRuntime.class).getIfAvailable();
         if (!consume) { assertNull(runtime); return; }
