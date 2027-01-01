@@ -94,7 +94,7 @@ public final class SkillManagementNodePeer implements AutoCloseable {
         Path executable=Path.of(binary),script=Path.of(entry);
         assertTrue(executable.isAbsolute()&&Files.isExecutable(executable));assertTrue(script.isAbsolute()&&Files.isRegularFile(script));
         String entrySha=HexFormat.of().formatHex(AgentCommandCanonicalCodec.sha256(Files.readAllBytes(script)));
-        assertEquals("468bcb02ad1b9554a4e58bf1b7c1ba777d358ceba76c4ae3c3ef1040e67b08f9",entrySha,"Pinned native Runtime peer input changed");
+        assertEquals("ba6193b504f0b04fe0452798a940a91bb4d88ef0550e8312d81c57cb8a5a7f16",entrySha,"Pinned native Runtime peer input changed");
         System.out.println("CYF_SM_NODE_PEER entrySha256="+entrySha);
         diagnostics=nodeScratch.resolve("node-stderr.log");
         process=new ProcessBuilder(executable.toString(),script.toString()).redirectError(diagnostics.toFile()).start();
@@ -147,10 +147,10 @@ public final class SkillManagementNodePeer implements AutoCloseable {
     // One offline text turn per durable dispatch. Both the final and its delayed recovery
     // notification go through the registered handler; never construct a server receipt here.
     public Map<String,String> replyToDiscussions(Wire handler,WebSocketSession session,List<String> frames,
-            Collection<String> dispatches) throws Exception {
+            Collection<String> dispatches,boolean formatText) throws Exception {
         var mapper=new tools.jackson.databind.ObjectMapper();
         var type=new tools.jackson.core.type.TypeReference<Map<String,Object>>(){};
-        var batch=call(map("op","drainChat"));
+        var batch=call(map("op",formatText?"formatChat":"drainChat"));
         assertEquals(2,batch.size());var replies=batch.getFirst();assertEquals("chatReplies",replies.get("kind"));
         int remaining=dispatches.size();assertEquals(remaining,((Number)replies.get("unconfirmed")).intValue());
         var saved=new HashMap<String,String>();var recovery=new HashSet<String>();

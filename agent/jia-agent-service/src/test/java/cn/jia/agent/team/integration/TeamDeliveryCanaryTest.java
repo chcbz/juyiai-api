@@ -177,6 +177,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private ChatDeliberationService discussionTurns;
     private ChatActionFinalService discussionFinals;
     private ChatTaskDeliveryReviewReadService reviewReads;
+    private ChatTaskDeliveryReviewService reviewDecisions;
+    private AgentTaskArtifactContentService artifactContents;
     private ChatTypedReviewContextStore reviewContexts;
     private ChatCompletedMessageSourceService messageSources;
     private ChatTaskDispatchOriginService dispatchOrigins;
@@ -400,6 +402,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     new org.springframework.core.io.ClassPathResource("db/task-cron-schedule-v1.sql")).execute(source);
             if (skillPeer!=null) new ResourceDatabasePopulator(
                     new FileSystemResource(DDL.resolve("agent-command-transport-schema.sql")),
+                    new FileSystemResource(DDL.resolve("agent-selected-output-finalization-v1.sql")),
+                    new org.springframework.core.io.ClassPathResource("db/economy-task-benchmark-case-v1.sql"),
+                    new org.springframework.core.io.ClassPathResource("db/economy-task-benchmark-sponsorship-v1.sql"),
                     new FileSystemResource(DDL.resolve("hall-request-draft-v1.sql"))).execute(source);
             if (skillPeer!=null) {
                 // Owned empty database only: same v6 queue schema as the task billing integration suite.
@@ -467,6 +472,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         config.addMapper(cn.jia.chat.mapper.ChatMessageMapper.class);
         config.addMapper(cn.jia.chat.mapper.ChatConversationMapper.class);
         config.addMapper(cn.jia.chat.mapper.AgentTaskThreadMapper.class);
+        if(skillPeer!=null) config.addMapper(AgentTaskRequestMapper.class);
         var sql = new SqlSessionTemplate(factory.getObject());
         ReflectionTestUtils.setField(meta, "baseMapper", sql.getMapper(AgentTaskMetaMapper.class));
         var members = new AgentTaskMemberDaoImpl(sql.getMapper(AgentTaskMemberMapper.class));
@@ -727,7 +733,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 skillPolicy.setAssigneeAuthority(guards);
                 var caps=new ChatActionCapabilityService(installed,skillSessions,skillPolicy);
                 caps.setNativeSessions(ready);caps.setNativeExecutions(ordinaryInbox);
-                discussionEntry=wireDiscussion(sql,tx,meta,guards,executions,caps,new TaskLinkedMaterialReaderImpl(links,storage),partition);
+                discussionEntry=wireDiscussion(sql,tx,meta,guards,executions,caps,new TaskLinkedMaterialReaderImpl(links,storage),partition,
+                        members,work,actualEvents,billing);
             }
             var inputs=new RecommendationMaterials(taskLinks,filesService);
             if(indexed) {
@@ -995,8 +1002,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             factory.registerSingleton("picker",new cn.jia.agent.api.AgentExternalServicePolicyController(external,new ObjectMapper(),admission));
             factory.registerSingleton("events",new cn.jia.agent.api.AgentTaskEventStreamController(mock(AgentTaskEventAccessService.class),
                     mock(AgentTaskEventReplayService.class),events,new TeamEventService(access,broker,admission)));
-            factory.registerSingleton("legacyReviews",mock(ChatTaskDeliveryReviewService.class));
-            factory.registerSingleton("legacyReads",mock(ChatTaskDeliveryReviewReadService.class));
+            factory.registerSingleton("legacyReviews",skillPeer==null?mock(ChatTaskDeliveryReviewService.class):reviewDecisions);
+            factory.registerSingleton("legacyReads",skillPeer==null?mock(ChatTaskDeliveryReviewReadService.class):reviewReads);
             factory.registerSingleton("sender",new HumanSenderIdentityResolver(mock(cn.jia.user.service.UserService.class)));
             factory.registerSingleton("tenants",new TenantScopeResolver());
             factory.registerSingleton("detail",new cn.jia.agent.api.AgentController(details,mock(AbilityEvaluationService.class)));
@@ -2300,7 +2307,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         private final ObjectMapper json=new ObjectMapper();
         private final org.springframework.test.web.servlet.MockMvc mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(
                 new cn.jia.agent.api.AgentTaskRequirementSnapshotController(snapshots),
-                new cn.jia.agent.api.AgentTaskDeliberationOperationController(pointReads,assignments))
+                new cn.jia.agent.api.AgentTaskDeliberationOperationController(pointReads,assignments),
+                httpContext.getBean(AgentTaskDeliveryReviewController.class))
                 .setControllerAdvice(new ApiEnvelopeAdvice(),new ApiRequestEnvelopeAdvice())
                 .addFilters(new RequestIdFilter(),new cn.jia.core.filter.EsContextFilter(),
                         httpContext.getBean("springSecurityFilterChain",jakarta.servlet.Filter.class),
@@ -2405,6 +2413,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(4,discussionOutbox.discover(System.currentTimeMillis(),10).size());
         System.out.println("POINT_RELAY backlog=1 live=1 admitted=4 attempts=4 heldWen=19");
         deliverDiscussions();
+        deliverFormattedText(client);
     }
 
     // Release the resident relay only after checking the pending, committed work. The external
@@ -2434,7 +2443,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertDiscussionCount(4);assertEquals(1981,balance("test-wallet"));
         assertEquals(4,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge WHERE state='HELD'",Integer.class));
         System.out.println("POINT_INBOX sent=4 pending=4 received=4 duplicates=4 receipts=8");
-        verifyDiscussionReplies(managed.replyToDiscussions(expected.values()));
+        verifyDiscussionReplies(managed.replyToDiscussions(expected.values(),false));
     }
 
     private void verifyDiscussionReplies(Map<String,String> replies) throws Exception {
@@ -2502,8 +2511,97 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         System.out.println("POINT_REPLIES confirmed=4 duplicates=4 replayOnly=4 heldWen=19");
     }
 
+    // New hall order, same installed external provider. Only the offline engine changes its output.
+    private void deliverFormattedText(PointClient client) throws Exception {
+        String text="读书会通知：本周六下午两点在二楼集合。";
+        int start=managed.frameCount();
+        String task=verifyAutomaticDiscussion(client,"format",text,5,4);
+        assertEquals(1977,balance("test-wallet"));
+        ResidentQueue.await("fifth dispatch",()->1==db.queryForObject(
+                "SELECT COUNT(*) FROM chat_dispatch_outbox WHERE status='AWAITING_ACK'",Integer.class));
+        var event=db.queryForMap("""
+                SELECT o.event_id,o.dispatch_id,b.admitted_request_id,b.assignment_revision FROM chat_dispatch_outbox o
+                JOIN chat_turn t ON t.turn_id=o.turn_id AND t.dispatch_id=o.dispatch_id
+                JOIN agent_task_bounty_bootstrap_outbox b ON b.admitted_request_id=t.request_id
+                WHERE o.tenant_id=? AND o.owner_jiacn=? AND o.client_id=? AND b.task_id=? AND t.target_agent_id=?
+                AND o.status='AWAITING_ACK' AND o.attempt_count=1
+                """,TENANT,OWNER,CLIENT,task,SKILLED);
+        String dispatch=(String)event.get("dispatch_id"),request=(String)event.get("admitted_request_id");
+        managed.exchangeDiscussion(start,Map.of((String)event.get("event_id"),dispatch));
+        var replies=managed.replyToDiscussions(List.of(dispatch),true);
+        var turn=discussionTurns.getRequest(TENANT,OWNER,CLIENT,request).turns().getFirst();
+        assertEquals(dispatch,turn.dispatchId());assertEquals(replies.get(dispatch),turn.finalMessageId());
+        String result="# 通知\n\n"+text+"\n";
+        assertEquals(result,db.queryForObject("""
+                SELECT m.content FROM chat_message m JOIN chat_typed_outcome o ON o.assistant_message_id=m.id
+                WHERE o.task_id=? AND o.turn_id=? AND o.delivery_target_agent_id=? AND o.kind='ANSWER' AND m.id=?
+                """,String.class,task,turn.turnId(),SKILLED,turn.finalMessageId()));
+        System.out.println("POINT_TEXT confirmed=1 duplicates=1 typed=1 heldWen=23");
+        ResidentQueue.await("formal delivery",()->{
+            var row=db.queryForMap("SELECT status,last_error FROM chat_dispatch_outbox WHERE event_type='DELIVERY_REQUESTED' AND turn_id=?",turn.turnId());
+            assertNull(row.get("last_error"),"formal delivery relay");
+            assertNotEquals("DEAD",row.get("status"));return "SENT".equals(row.get("status"));
+        });
+        for(String table:List.of("chat_selected_output_finalization","agent_selected_output_finalization","agent_task_formal_delivery"))
+            assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM "+table+" WHERE task_id=?",Integer.class,task),table);
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM chat_task_delivery_review_operation",Integer.class));
+        String path="/agent/tasks/"+task+"/delivery-review-";
+        var view=client.call(path+"context",null,null,OWNER,PAYER,200,"E0");
+        assertEquals("REVIEWING",view.path("taskState").asText());
+        assertEquals(event.get("assignment_revision").toString(),view.path("assignmentRevision").asText());
+        var batch=view.path("currentDelivery");assertEquals("SUBMITTED",batch.path("state").asText());
+        assertEquals(2,batch.path("items").size());
+        var items=new HashMap<String,tools.jackson.databind.JsonNode>();
+        for(var item:batch.path("items"))assertNull(items.put(item.path("displayRole").asText(),item));
+        assertEquals(Set.of("MANIFEST","RESULT"),items.keySet());var output=items.get("RESULT");
+        assertEquals(ChatDeliveryReviewContract.sha(result),output.path("contentHash").asText());
+        var source=output.path("source");assertEquals("COMPLETED_MESSAGE",source.path("kind").asText());
+        assertEquals(request,source.path("requestId").asText());var message=source.path("messageSource");
+        assertEquals(turn.turnId(),message.path("turnId").asText());assertEquals(turn.finalMessageId(),message.path("messageId").asText());
+        assertEquals(turn.contextSnapshotId(),message.path("snapshotId").asText());
+        String artifact=output.path("artifactId").asText();int version=output.path("artifactVersion").asInt();
+        try(var content=artifactContents.openContentForTaskOwner(TENANT,CLIENT,OWNER,task,artifact,version)) {
+            assertEquals(output.path("contentHash").asText(),content.sha256());
+            assertArrayEquals(result.getBytes(StandardCharsets.UTF_8),content.content().readAllBytes());
+        }
+        System.out.println("POINT_SUBMITTED batches=1 manifest=1 result=1 exactBytes=1 decisions=0");
+        var accept=new ChatDeliveryReviewContract.Accept(batch.path("deliveryId").asText(),view.path("taskVersion").asLong(),
+                batch.path("deliveryVersion").asLong(),view.path("assignmentRevision").asLong(),batch.path("batchSha256").asText());
+        var command=ChatDeliveryReviewContract.body(accept);
+        for(String actor:List.of("owner-a","owner-b")) {
+            client.call(path+"context",null,null,actor,"user-"+actor,404,"DELIVERY_REVIEW_NOT_FOUND");
+            client.call(path+"operations","other-review",command,actor,"user-"+actor,404,"DELIVERY_REVIEW_NOT_FOUND");
+            assertEquals(cn.jia.agent.exception.AgentTaskCollaborationException.Reason.NOT_FOUND,assertThrows(
+                    cn.jia.agent.exception.AgentTaskCollaborationException.class,
+                    ()->artifactContents.openContentForTaskOwner(TENANT,CLIENT,actor,task,artifact,version)).getReason());
+        }
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM chat_task_delivery_review_operation",Integer.class));
+        var changed=new HashMap<>(command);changed.put("batchSha256","0".repeat(64));
+        client.call(path+"operations","wrong-digest",changed,OWNER,PAYER,409,"DELIVERY_REVIEW_CONFLICT");
+        assertEquals(5,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge WHERE state='HELD'",Integer.class));
+        assertEquals(7,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
+        String key="accept-text";
+        var receipt=client.call(path+"operations",key,command,OWNER,PAYER,200,"E0");
+        assertEquals("COMMITTED",receipt.path("state").asText());assertEquals("ACCEPTED",receipt.path("deliveryState").asText());
+        assertEquals("COMPLETED",receipt.path("taskState").asText());assertEquals(accept.deliveryId(),receipt.path("deliveryId").asText());
+        assertEquals(receipt,client.call(path+"operations",key,command,OWNER,PAYER,200,"E0"));
+        assertEquals(receipt,client.call(path+"operations/request",key,null,OWNER,PAYER,200,"E0"));
+        client.call(path+"operations",key,changed,OWNER,PAYER,409,"DELIVERY_REVIEW_IDEMPOTENCY_CONFLICT");
+        assertEquals(1,db.queryForObject("""
+                SELECT COUNT(*) FROM economy_task_charge WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND task_id=?
+                 AND payer_user_id=? AND amount_wen=4 AND state='CAPTURED' AND terminal_transaction_id IS NOT NULL
+                """,Integer.class,TENANT,CLIENT,OWNER,task,PAYER));
+        assertEquals(8,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
+        assertEquals(4,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge WHERE state='HELD'",Integer.class));
+        assertEquals(1977,balance("test-wallet"));assertInstallationSettled();
+        System.out.println("POINT_ACCEPTED committed=1 replay=1 foreignDenied=6 wrongDigest=1 capturedWen=4 heldWen=19");
+    }
+
     // No direct call to the handler, claim, admission or reconciliation for either order.
     private void verifyAutomaticDiscussion(PointClient client,String key,String text,int count) throws Exception {
+        verifyAutomaticDiscussion(client,key,text,count,0);
+    }
+    private String verifyAutomaticDiscussion(PointClient client,String key,String text,int count,int completed) throws Exception {
         String id=submitHallTask(key,text,List.of()),path="/agent/tasks/"+id;
         confirmInline("@"+path,key,text);
         var intent=Map.<String,Object>of("expectedTaskVersion","1","agentIds",List.of("agt_"+"a".repeat(32),SKILLED));
@@ -2529,12 +2627,14 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 SELECT COUNT(*) FROM chat_typed_admission WHERE tenant_id=? AND client_id=? AND owner_jiacn=?
                 AND task_id=? AND conversation_id=? AND request_id=? AND JSON_LENGTH(source_catalog_json)=0
                 """,Integer.class,TENANT,CLIENT,OWNER,id,receipt.path("conversationId").asText(),receipt.path("initialRequestId").asText()));
-        assertDiscussionCount(count);
+        assertDiscussionCount(count,completed);
+        return id;
     }
 
     private ChatBountyBootstrapAdmissionService wireDiscussion(SqlSessionTemplate sql,AgentTaskMutationTransaction tx,AgentTaskMetaDaoImpl meta,
             TaskAssigneeAuthorityService guards,PersonalWorkspaceExecutionDao executions,
-            ChatActionCapabilityService caps,TaskLinkedMaterialReader reader,cn.jia.core.security.FixedTenantAdmissionPolicy partition) {
+            ChatActionCapabilityService caps,TaskLinkedMaterialReader reader,cn.jia.core.security.FixedTenantAdmissionPolicy partition,
+            AgentTaskMemberDao members,AgentTaskWorkItemDao work,AgentTaskEventWriter writer,TaskBillingService billing) {
         var schema=new ResourceDatabasePopulator();
         for(String name:List.of("chat-deliberation-schema","chat-native-execution-v6","chat-typed-deliberation-schema-v1","chat-task-dispatch-origin-v1","task-thread-schema",
                 "chat-selected-output-finalization-v1","chat-task-delivery-review-v1","chat-typed-review-context-v1"))
@@ -2554,12 +2654,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         deliberation.setContextHistory(sql.getMapper(cn.jia.chat.deliberation.ChatContextHistoryMapper.class));
         deliberation.setTaskMembers(new cn.jia.agent.service.usage.TaskDiscussionMembershipService(executions));
         var outcomes=new cn.jia.chat.deliberation.JdbcChatTypedDeliberationStore(db);
-        var deliveries=transactional(new AgentTaskFormalDeliveryReadServiceImpl(
-                new AgentTaskFormalDeliveryDaoImpl(sql.getMapper(AgentTaskFormalDeliveryMapper.class)),meta,partition),AgentTaskFormalDeliveryReadService.class);
-        var operations=new ChatSelectedOutputFinalizationStore(db);
-        var reviews=new ChatTaskDeliveryReviewReadService(db,deliveries,operations);
+        var rows=new AgentTaskFormalDeliveryDaoImpl(sql.getMapper(AgentTaskFormalDeliveryMapper.class));
+        var deliveries=transactional(new AgentTaskFormalDeliveryReadServiceImpl(rows,meta,partition),AgentTaskFormalDeliveryReadService.class);
         var beans=services.getBeanFactory();
-        beans.autowireBean(operations);beans.autowireBean(reviews);
+        var rawOperations=new ChatSelectedOutputFinalizationStore(db);beans.autowireBean(rawOperations);
+        var operations=transactional(rawOperations,ChatSelectedOutputFinalizationStore.class);
+        var reviews=new ChatTaskDeliveryReviewReadService(db,deliveries,operations);beans.autowireBean(reviews);
         reviewReads=transactional(reviews,ChatTaskDeliveryReviewReadService.class);
         reviewContexts=transactional(new ChatTypedReviewContextStore(db),ChatTypedReviewContextStore.class);
         deliberation.setReviewContexts(transactional(new ChatTypedReviewContextService(reviewReads,reviewContexts,outcomes),ChatTypedReviewContextService.class));
@@ -2572,6 +2672,33 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         discussionTurns=turns;
         messageSources=transactional(new ChatCompletedMessageSourceService(turns,outcomes,finals,
                 new ChatCompletedMessageSourceStore(db),partition),ChatCompletedMessageSourceService.class);
+        var artifacts=new AgentTaskArtifactDaoImpl(sql.getMapper(AgentTaskArtifactMapper.class));
+        var collaboration=new AgentTaskCollaborationServiceImpl(meta,members,work,
+                new AgentTaskRequestDaoImpl(sql.getMapper(AgentTaskRequestMapper.class)),artifacts,
+                new FileSystemAgentTaskArtifactStorage(workspaceDirectory.resolve("results"),16L*1024*1024),tx,writer);
+        ReflectionTestUtils.setField(collaboration,"teams",store);
+        var contents=transactional(collaboration,AgentTaskCollaborationServiceImpl.class);artifactContents=contents;
+        var leaseService=new AgentWorkItemLeaseServiceImpl(members,work,tx,writer,900000);
+        leaseService.setAssigneeAuthority(guards);
+        var leases=transactional(leaseService,AgentWorkItemLeaseService.class);
+        var dependencies=transactional(new AgentWorkItemDependencyServiceImpl(work,tx,writer),AgentWorkItemDependencyService.class);
+        var states=transactional(new AgentTaskStateServiceImpl(meta,members,work,tx,writer,dependencies),AgentTaskStateService.class);
+        var submit=new AgentTaskFormalDeliveryServiceImpl(leases,artifacts,rows,work,meta,tx,writer,partition);
+        submit.setTeams(store);
+        var benchmarks=transactional(new cn.jia.economy.service.impl.TaskBenchmarkAdmissionService(
+                sql.getMapper(cn.jia.economy.mapper.TaskBenchmarkMapper.class),new ObjectMapper()),TaskBenchmarkAdmission.class);
+        var decide=new AgentTaskFormalDeliveryDecisionServiceImpl(rows,meta,members,work,tx,writer,billing,benchmarks,executions,partition);
+        decide.setTeams(store);
+        var decisions=transactional(decide,AgentTaskFormalDeliveryDecisionService.class);
+        var promotion=new AgentSelectedOutputFinalizationServiceImpl(db,tx,assignments,leases,states,contents,
+                transactional(submit,AgentTaskFormalDeliveryService.class),deliveries,new ObjectMapper(),contents,partition);
+        promotion.setTeams(store);promotion.setDecisions(decisions);
+        beans.registerSingleton("textFinalization",new ChatSelectedOutputFinalizationService(operations,turns,
+                new cn.jia.chat.deliberation.ChatInteractionStepStore(db),ordinaryInbox,promotion,messageSources,assignments,partition));
+        var reviewStore=new ChatTaskDeliveryReviewStore(db);beans.autowireBean(reviewStore);
+        var records=transactional(reviewStore,ChatTaskDeliveryReviewStore.class);
+        var decisionTx=new ChatTaskDeliveryReviewTransaction(tx,records,deliveries,decisions,reviewReads);beans.autowireBean(decisionTx);
+        reviewDecisions=new ChatTaskDeliveryReviewService(records,transactional(decisionTx,ChatTaskDeliveryReviewTransaction.class),operations);
         outbox.setDispatchAuthority(dispatch);outbox.setDeliberation(turns);
         discussionOutbox=transactional(outbox,ChatDeliberationOutboxService.class);
         managed.handler.setChatDeliberationService(turns);
@@ -2668,9 +2795,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(4,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
         System.out.println("POINT_DISCUSSION admitted=2 rollback=2 replay=2 sources=2,0 dispatched=0");
     }
-    private void assertDiscussionCount(int expected) {
-        for(String table:List.of("chat_bounty_binding","chat_conversation","chat_request","chat_message","chat_turn",
-                "chat_context_snapshot","chat_dispatch_outbox","chat_typed_admission","chat_typed_review_context"))
+    private void assertDiscussionCount(int expected) {assertDiscussionCount(expected,0);}
+    private void assertDiscussionCount(int expected,int completed) {
+        for(String table:List.of("chat_message","chat_dispatch_outbox"))
+            assertEquals(expected+completed,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+        for(String table:List.of("chat_bounty_binding","chat_conversation","chat_request","chat_turn",
+                "chat_context_snapshot","chat_typed_admission","chat_typed_review_context"))
             assertEquals(expected,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
     }
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
