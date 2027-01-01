@@ -16,6 +16,9 @@ import cn.jia.agent.mapper.skill.SkillManagementMapper;
 import cn.jia.agent.mapper.skill.SkillCatalogMapper;
 import cn.jia.agent.mapper.skill.SkillInstallationMapper;
 import cn.jia.agent.mapper.skill.CapabilityQuoteSpecMapper;
+import cn.jia.agent.hosting.HostingRentHttp.Actor;
+import cn.jia.agent.hosting.HostingRentOwnerResolver;
+import cn.jia.agent.skill.SkillAgentVersions;
 import cn.jia.agent.skill.PublishedCapabilityQuoteSpecs;
 import cn.jia.agent.skill.SkillRelationshipAuthorizations;
 import cn.jia.economy.mapper.SkillTradeMapper;
@@ -154,6 +157,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private AgentTaskCancellationServiceImpl cancellation;
     private AnnotationConfigApplicationContext services;
     private AgentService details;
+    private SkillAgentVersions skillVersions;
     private AgentExternalServicePolicyService external;
     private cn.jia.agent.config.AgentTaskEventsGate events;
 
@@ -574,6 +578,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT,CLIENT));
         detailService.setRequirementSnapshots(requirements);
         detailService.setExternalServicePolicies(external);
+        detailService.setHostingWorkAdmission(hosting);
         details=spy(detailService);
         var rows=new DispatchStore(db);var changes=new DispatchWork(work,meta);
         var pump=new TeamDispatchPump(access,policy,store,rows,changes,60000L);
@@ -622,6 +627,14 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             var management=sql.getMapper(SkillManagementMapper.class);
             var specs=new PublishedCapabilityQuoteSpecs(sql.getMapper(CapabilityQuoteSpecMapper.class));
             var trade=new SkillTradeServiceImpl(sql.getMapper(SkillTradeMapper.class),ledger,posting,gate);
+            var owners=mock(HostingRentOwnerResolver.class);
+            for (String x:agents()) {
+                String owner=provider("agt_"+x.repeat(32));
+                when(owners.requireOwner(new Actor("user-"+owner,TENANT,CLIENT,owner))).thenReturn(owner);
+            }
+            beans.registerSingleton("agentService",details);
+            skillVersions=new SkillAgentVersions(sql.getMapper(SkillInstallationMapper.class),rt,
+                    beans.getBeanProvider(AgentService.class),owners,manager);
             var skills=InstalledPurposeHttpFixture.reader(management,manager,partition,auth,skillSessions,
                     sql.getMapper(SkillCatalogMapper.class),sql.getMapper(SkillInstallationMapper.class),trade,specs);
             skills.setRelationshipAuthorizations(new SkillRelationshipAuthorizations(management,true));
@@ -1664,6 +1677,20 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var page=request("/previews","auto-preview-"+reason,recommendedPreview(),OWNER,PAYER,200);
         assertEquals(false,page.get("available"),reason);
         assertEquals(List.of("NOT_ELIGIBLE"),page.get("reasons"),reason);
+    }
+    @Test void ordinaryOrderSkillOwnerReadAndLockUseSameIdentity() throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a");
+        var actor=new Actor("user-owner-b",TENANT,CLIENT,"owner-b");
+        long version=skillVersions.readOwned(actor,SKILLED);
+        assertEquals(1L,version);
+        assertEquals(version,skillVersions.requireOwned(actor,SKILLED,version,true));
+        var other=new Actor("user-owner-a",TENANT,CLIENT,"owner-a");
+        var denied=assertThrows(AgentServiceImpl.AgentBizException.class,
+                ()->skillVersions.requireOwned(other,SKILLED,null,false));
+        assertEquals(cn.jia.agent.common.AgentErrorConstants.AGENT_FORBIDDEN,denied.getCode());
+        assertEquals(version,skillVersions.readOwned(actor,SKILLED));
+        assertEquals(List.of(TENANT),db.queryForList("SELECT tenant_id FROM agent_skill_agent_version",String.class));
+        assertUnsigned();
     }
     @Test void ordinaryOrderStaleSupplyBindingHidesOnlyObsoleteTerms() throws Exception {
         fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
