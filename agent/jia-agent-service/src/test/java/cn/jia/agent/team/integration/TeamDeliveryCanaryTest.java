@@ -254,9 +254,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(receipt,request(path+"/request",key,null,owner,subject,200));
         assertEquals(receipt,request(path,"",null,owner,subject,200));
     }
-    private void prepareRuntime(AgentIdentityService identities,AgentRuntimeDao rows,AgentIdentityRegistryDao registry,
+    private HostingRentOwnerResolver prepareRuntime(AgentIdentityService identities,AgentRuntimeDao rows,AgentIdentityRegistryDao registry,
                                 AgentRuntimeV1InstallationDao installs) {
         var accounts=mock(AccountSecurityService.class);
+        var directory=mock(cn.jia.user.service.UserService.class);
         auth=transactional(new AgentRuntimeAuthenticationService(rows,installs,registry,identities,accounts,events,
                 new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT,CLIENT)),AgentRuntimeAuthenticationService.class);
         var users=new HashMap<String,Integer>();
@@ -269,7 +270,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     """,inst,id,HASH,HASH,TENANT,CLIENT);
             var install=installs.findInScope(TENANT,CLIENT,inst);
             int user=users.computeIfAbsent(own,k->8+users.size());
-            when(accounts.findUniqueByExactJiacn(own)).thenReturn(Optional.of(new AccountSecuritySnapshot(user,own,AccountState.ACTIVE,2)));
+            var snapshot=new AccountSecuritySnapshot(user,own,AccountState.ACTIVE,2);
+            when(accounts.findUniqueByExactJiacn(own)).thenReturn(Optional.of(snapshot));
+            when(accounts.findByUserId(user)).thenReturn(Optional.of(snapshot));
+            when(directory.get(snapshot.userId())).thenReturn(new cn.jia.user.entity.UserEntity()
+                    .setId(snapshot.userId()).setUsername("user-"+own).setJiacn(own));
             var sess=auth.issue(install,new AgentRuntimeV1SessionRequest(inst,TENANT,CLIENT,id,"1",HASH,host,boot),System.currentTimeMillis());
             var proof=auth.verify(new AgentRuntimeAuthenticationFilter.SessionHeaders(id,inst,host,boot,sess.sessionGeneration(),sess.sessionToken()));
             assertEquals(1,db.update("UPDATE agent_runtime SET status='online' WHERE tenant_id=? AND client_id=? AND agent_id=?",TENANT,CLIENT,id));
@@ -282,6 +287,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             }
             sessions.add(Map.of("session",sess,"receipt",receipt));
         }
+        var beans=services.getBeanFactory();
+        beans.registerSingleton("accounts",accounts);beans.registerSingleton("directory",directory);
+        return new HostingRentOwnerResolver(beans.getBeanProvider(AccountSecurityService.class),
+                beans.getBeanProvider(cn.jia.user.service.UserService.class));
     }
     private void registerDiscussion(String channel,String id,String own,AgentRuntimeAuthenticationService.Receipt receipt) {
         ready.registerObserved(channel,TENANT,own,CLIENT,id,Map.of("schemaVersion",5,"state","READY",
@@ -584,7 +593,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 .bind("agent.task-events",cn.jia.agent.config.AgentTaskEventsProperties.class).get());
         assertTrue(events.allows(TENANT,CLIENT));
         assertFalse(events.allows(TENANT,"other"));
-        prepareRuntime(identities,rt,registry,installs);
+        var owners=prepareRuntime(identities,rt,registry,installs);
         // Exercise the actual task projection: only an open root enables ASSIGN in the hall.
         var detailService=new AgentServiceImpl(rt,identities,null,null,meta,members,legacy,null,null,
                 beans.getBeanProvider(cn.jia.agent.event.AgentEventPublisher.class),beans.getBeanProvider(cn.jia.task.service.TaskService.class),null,null,null,null,tx,actualEvents,
@@ -640,11 +649,6 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             var management=sql.getMapper(SkillManagementMapper.class);
             var specs=new PublishedCapabilityQuoteSpecs(sql.getMapper(CapabilityQuoteSpecMapper.class));
             var trade=new SkillTradeServiceImpl(sql.getMapper(SkillTradeMapper.class),ledger,posting,gate);
-            var owners=mock(HostingRentOwnerResolver.class);
-            for (String x:agents()) {
-                String owner=provider("agt_"+x.repeat(32));
-                when(owners.requireOwner(new Actor("user-"+owner,TENANT,CLIENT,owner))).thenReturn(owner);
-            }
             beans.registerSingleton("agentService",details);
             skillVersions=new SkillAgentVersions(sql.getMapper(SkillInstallationMapper.class),rt,
                     beans.getBeanProvider(AgentService.class),owners,manager);
@@ -1719,6 +1723,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         long version=skillVersions.readOwned(actor,SKILLED);
         assertEquals(1L,version);
         assertEquals(version,skillVersions.requireOwned(actor,SKILLED,version,true));
+        var wrongLogin=new Actor("user-owner-a",TENANT,CLIENT,"owner-b");
+        assertThrows(cn.jia.agent.hosting.HostingRentApplicationException.class,
+                ()->skillVersions.requireOwned(wrongLogin,SKILLED,null,false));
         var other=new Actor("user-owner-a",TENANT,CLIENT,"owner-a");
         var denied=assertThrows(AgentServiceImpl.AgentBizException.class,
                 ()->skillVersions.requireOwned(other,SKILLED,null,false));
@@ -1920,7 +1927,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     void indexedOrdinaryConfirmedScope() throws Exception { indexed=true;confirmedScopeRepricing(); }
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
     void indexedOrdinaryManagedInstallToSignedQuote(@org.junit.jupiter.api.io.TempDir Path root) throws Exception {
-        managedRoot=root;indexed=true;fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
+        // Do not repair or refresh the index here: the resident node must discover the observed installation.
+        managedRoot=root;resident=true;indexed=true;fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
         var price=confirmAndPrice().single();
         assertUnsigned();assertInstallationSettled();
         assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
