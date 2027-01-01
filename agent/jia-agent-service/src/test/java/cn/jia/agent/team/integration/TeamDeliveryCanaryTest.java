@@ -1811,6 +1811,28 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     @Test void onlyFinal()throws Exception{revise=true;wording=true;exercise();}
     @Test void ordinaryOrderConfirmedScopeRepricesWithoutAssignment() throws Exception { confirmedScopeRepricing(); }
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
+    void indexedOrdinaryLexicalEvidenceRequiresTaskContentNotFieldLabels() throws Exception {
+        indexed=true;fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
+        assertIndexedRecommendation(false,"0");
+        String path="@"+taskPath(), edit=path+"/requirements/edit";
+        var attachments=request(edit,"",null,OWNER,PAYER,200).get("attachments");
+        // The skill mentions 事项. It must match the buyer's words, not the template prefix 事项:.
+        request(edit,"lexical-explicit",Map.of("title","整理事项","description","","attachments",attachments,
+                "expectedTaskVersion","0","expectedRequirementRevision","1"),OWNER,PAYER,200);
+        assertIndexedRecommendation(false,"1");
+        request(edit,"lexical-unrelated",Map.of("title","翻译菜单","description","","attachments",attachments,
+                "expectedTaskVersion","1","expectedRequirementRevision","2"),OWNER,PAYER,200);
+        var result=request(path+"/recommend","",Map.of("expectedTaskVersion","2"),OWNER,PAYER,200);
+        assertEquals("DEGRADED",result.get("state"));
+        assertEquals("LEXICAL_ONLY",result.get("retrievalMode"));
+        assertEquals(true,result.get("candidateSetComplete"));
+        var rows=(List<Map<String,Object>>)result.get("recommendations");
+        assertEquals(2,rows.size());
+        assertEquals(0,rows.stream().filter(row->!List.of().equals(row.get("evidence"))).count());
+        assertEquals(0,search.encodes.get());
+        assertUnsigned();
+    }
+    @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
     void indexedOrdinaryConfirmedScope() throws Exception { indexed=true;confirmedScopeRepricing(); }
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
     void residentIndexedOrdinaryConfirmedScope() throws Exception {

@@ -61,7 +61,7 @@ final class OrdinaryScopePricing {
     }
     void install(TransactionTemplate tx,String provider,String agent) {
         String tenant=scope.tenantId(),client=scope.clientId();
-        InstalledPurposeHttpFixture.publish(db,tenant,client,"通知核对","对照两份通知");
+        InstalledPurposeHttpFixture.publish(db,tenant,client,"通知核对","对照两份通知，列出变更事项");
         assertEquals(1,declarations.insertSpec(tenant,client,spec.capabilityId(),"1",spec.specSha(),CapabilityQuoteSpecJson.write(spec)));
         assertEquals(1,declarations.insertBinding(tenant,client,"rec-version",spec.capabilityId(),"1",spec.specSha()));
         fence=db.queryForObject("""
