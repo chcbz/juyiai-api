@@ -163,8 +163,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private SkillAgentVersions skillVersions;
     private cn.jia.chat.handler.SkillManagementNodePeer skillPeer;
     private AgentRuntimeAuthenticationService.Receipt managedReceipt;
-    private String managedSocket;
-    private ManagedOrderSkill managed;
+    private ManagedOrderSkill management;
+    private ManagedOrderSkill.Provider managed,secondProvider;
+    private AgentRuntimeAuthenticationService.Receipt secondReceipt;
     private long firstSkillSweep;
     private AgentTaskDeliberationOperationReadService pointReads;
     private AgentTaskRequirementSnapshotService snapshots;
@@ -310,8 +311,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             registerDiscussion("channel-"+x,id,own,receipt);
             if(indexed && id.equals(SKILLED)) {
                 if (skillPeer==null) InstalledPurposeHttpFixture.register(skillSessions,auth,"channel-"+x,receipt);
-                else { managedReceipt=receipt;managedSocket="channel-"+x; }
+                else managedReceipt=receipt;
             }
+            if(skillPeer!=null && id.equals(SECOND_AGENT)) secondReceipt=receipt;
             sessions.add(Map.of("session",sess,"receipt",receipt));
         }
         var beans=services.getBeanFactory();
@@ -584,7 +586,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         db.update("INSERT INTO economy_team_control VALUES (?,?,1,1,1,'fee1',1000000,20000000,1000000,200000000,0)",t,c);
         String account="INSERT INTO economy_account(account_id,owner_type,owner_id,purpose,currency,balance_wen,allow_negative,status,version,tenant_id,client_id,create_time,update_time) VALUES(?,?,?,?,'WEN',?,0,'ACTIVE',0,?,?,1,1)";
         db.update(account,"test-wallet","USER",payer,"AVAILABLE",2000,t,c);
-        if (skillPeer!=null) db.update(account,"skill-wallet","USER","user-"+provider(SKILLED),"AVAILABLE",100,t,c);
+        if (skillPeer!=null) {
+            db.update(account,"skill-wallet","USER","user-"+provider(SKILLED),"AVAILABLE",100,t,c);
+            db.update(account,"second-wallet","USER","user-"+provider(SECOND_AGENT),"AVAILABLE",100,t,c);
+        }
         db.update("INSERT INTO economy_team_eligibility VALUES (?,?,'USER',?,?,0,'test-wallet','SYNTHETIC_UNRESTRICTED')",t,c,payer,buyer);
         for(String x:agents()) {
             String agent="agt_"+x.repeat(32),provider=provider(agent);
@@ -724,24 +729,28 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 ReflectionTestUtils.setField(inbox,"conversationExecutionEnabled",true);
                 ordinaryInbox=inbox;
             }
-            var management=sql.getMapper(SkillManagementMapper.class);
+            var managementRows=sql.getMapper(SkillManagementMapper.class);
             var specs=new PublishedCapabilityQuoteSpecs(sql.getMapper(CapabilityQuoteSpecMapper.class));
             var trade=new SkillTradeServiceImpl(sql.getMapper(SkillTradeMapper.class),ledger,posting,gate);
             beans.registerSingleton("agentService",details);
             skillVersions=new SkillAgentVersions(sql.getMapper(SkillInstallationMapper.class),rt,
                     beans.getBeanProvider(AgentService.class),owners,manager);
-            managed=skillPeer==null?null:new ManagedOrderSkill(httpDirectory,sql,manager,partition,rt,installs,identities,
-                    hosting,trade,specs,skillVersions,auth,skillSessions,managedSocket,managedReceipt,beans.getBeanProvider(AgentService.class));
-            var skills=managed!=null?managed.skills:InstalledPurposeHttpFixture.reader(management,manager,partition,auth,skillSessions,
+            management=skillPeer==null?null:new ManagedOrderSkill(httpDirectory,sql,manager,partition,rt,installs,identities,
+                    hosting,trade,specs,skillVersions,auth,skillSessions,managedReceipt,beans.getBeanProvider(AgentService.class));
+            if(management!=null) {
+                managed=management.connect("channel-b",managedReceipt);
+                secondProvider=management.connect("channel-a",secondReceipt);
+            }
+            var skills=management!=null?management.skills:InstalledPurposeHttpFixture.reader(managementRows,manager,partition,auth,skillSessions,
                     sql.getMapper(SkillCatalogMapper.class),sql.getMapper(SkillInstallationMapper.class),trade,specs);
-            skills.setRelationshipAuthorizations(new SkillRelationshipAuthorizations(management,true));
+            skills.setRelationshipAuthorizations(new SkillRelationshipAuthorizations(managementRows,true));
             pricing=new OrdinaryScopePricing(db,sql,TENANT,CLIENT,specs,skills);
             ReflectionTestUtils.setField(catalogue,"pricingProfiles",pricing.profiles);
             if (managed!=null) {
                 bootstrap=new AgentTaskBountyBootstrapOutboxServiceImpl(bootstrapRows,new ObjectMapper(),manager,requirements,partition);
                 var installed=new cn.jia.agent.skill.InstalledSkillDescriptorService(identities,sql.getMapper(SkillCatalogMapper.class),
                         sql.getMapper(SkillInstallationMapper.class),trade);
-                installed.setManagement(skills,management);
+                installed.setManagement(skills,managementRows);
                 var skillPolicy=new TaskSkillPolicyServiceImpl(meta,grants,identities,requirements,auth);
                 skillPolicy.setAssigneeAuthority(guards);
                 var caps=new ChatActionCapabilityService(installed,skillSessions,skillPolicy);
@@ -867,6 +876,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     }
     private AgentTaskCreationOperationService creation;
     private HallRequestDraftService drafts;
+    private static final String SECOND_AGENT="agt_"+"a".repeat(32);
     private static final String SKILLED="agt_"+"b".repeat(32);
     private boolean indexed;
     private final cn.jia.chat.handler.SkillExecutionSessionRegistry skillSessions=new cn.jia.chat.handler.SkillExecutionSessionRegistry();
@@ -882,15 +892,18 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                         "cyf.team.grey-task-ids",taskId)));
     }
     private void assertInstallationSettled() {
-        assertEquals(50,balance("skill-wallet"));
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_skill_order",Integer.class));
+        assertSkillPayment(SKILLED,"skill-wallet");
+    }
+    private void assertSkillPayment(String agent,String wallet) {
+        assertEquals(50,balance(wallet));
         assertEquals(1,db.queryForObject("""
                 SELECT COUNT(*) FROM economy_skill_order o JOIN economy_escrow e
                 ON e.tenant_id=o.tenant_id AND e.client_id=o.client_id AND e.business_id=o.order_id AND e.escrow_id=o.escrow_id
                 WHERE o.tenant_id=? AND o.client_id=? AND o.target_agent_id=? AND o.buyer_id=? AND o.price_wen=50
-                  AND e.business_type='SKILL_ORDER' AND e.payer_account_id='skill-wallet' AND e.gross_wen=50
+                  AND e.business_type='SKILL_ORDER' AND e.payer_account_id=? AND e.gross_wen=50
                   AND e.captured_wen=50 AND e.refunded_wen=0
-                """,Integer.class,TENANT,CLIENT,SKILLED,"user-"+provider(SKILLED)));
+                """,Integer.class,TENANT,CLIENT,agent,"user-"+provider(agent),wallet));
     }
     private void assertUnsigned() {
         assertEquals(2000,balance("test-wallet"));
@@ -2484,7 +2497,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals(ids,rows.stream().map(row->(String)((Map<?,?>)row.get("agent")).get("agentId")).sorted().toList());
             for(var row:rows) assertEquals(List.of(),row.get("evidence"));
         } else assertRanked(first,"HYBRID".equals(first.get("retrievalMode")));
-        search.awaitReenabledSkill(TENANT,CLIENT,SKILLED,publicSkills);
+        search.awaitIndexedSkill(TENANT,CLIENT,SKILLED,publicSkills,2);
         System.out.println("SKILL_REINDEX first="+first.get("retrievalMode")+" visibleMs="+(System.nanoTime()-start)/1_000_000);
         var restored=new HashMap<String,Map<?,?>>();
         for(var order:originals.entrySet()) {
@@ -2598,7 +2611,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         firstSkillSweep=nextSkillSweep();
         var cold=verifyColdHall();
         var quick=createColdQuickRequest(QUICK_NOTICE);
-        var installed=managed.install(pricing,skillPeer,httpDirectory,binding(SKILLED));
+        var product=management.publish(pricing.spec);
+        var installed=managed.install(product,pricing,skillPeer,httpDirectory,binding(SKILLED));
         pricing.bindInstalledRoute(new org.springframework.transaction.support.TransactionTemplate(transactions),installed);
         assertInstallationSettled();
         installationEscrows=db.queryForList("SELECT * FROM economy_escrow");
@@ -2659,6 +2673,65 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         deliverDiscussions();
         String accepted=deliverFormattedText(client,quick);
         cancelAnsweredOrders(client,accepted,List.of(pairId,inlineId,backlogId,liveId));
+        compareInstalledProviders(client,product,installed.scopePattern().getFirst().installId());
+    }
+
+    // Same product and tariff, independent buyers, installations, registrations and signed quotes.
+    private void compareInstalledProviders(PointClient client,ManagedOrderSkill.Published product,String firstInstall) throws Exception {
+        Path root=Files.createTempDirectory(httpDirectory,"second-provider");
+        try(var peer=new cn.jia.chat.handler.SkillManagementNodePeer(root)) {
+            assertNotEquals(provider(SKILLED),provider(SECOND_AGENT));
+            assertEquals(100,balance("second-wallet"));
+            var installed=secondProvider.install(product,pricing,peer,root,binding(SECOND_AGENT));
+            assertNotEquals(firstInstall,installed.scopePattern().getFirst().installId());
+            assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM economy_skill_order",Integer.class));
+            assertSkillPayment(SKILLED,"skill-wallet");assertSkillPayment(SECOND_AGENT,"second-wallet");
+            search.awaitIndexedSkill(TENANT,CLIENT,SECOND_AGENT,publicSkills,3);
+            assertEquals(firstSkillSweep,nextSkillSweep());assertTrue(firstSkillSweep>System.currentTimeMillis());
+            String id=submitHallTask("compare",QUICK_NOTICE,List.of()),path="@/agent/tasks/"+id;
+            var ids=List.of(SECOND_AGENT,SKILLED);
+            var ranking=request(path+"/recommend","",Map.of("expectedTaskVersion","0"),OWNER,PAYER,200);
+            assertEquals("READY",ranking.get("state"));assertEquals(true,ranking.get("candidateSetComplete"));
+            var rows=(List<Map<String,Object>>)ranking.get("recommendations");
+            assertEquals(ids,rows.stream().map(row->(String)((Map<?,?>)row.get("agent")).get("agentId")).sorted().toList());
+            for(var row:rows) {
+                var evidence=(List<Map<String,Object>>)row.get("evidence");assertEquals(1,evidence.size());
+                assertEquals("INSTALLED_SKILL",evidence.getFirst().get("kind"));
+            }
+            confirmInline(path,"compare",QUICK_NOTICE);
+            var intent=Map.<String,Object>of("expectedTaskVersion","1","agentIds",ids);
+            var batch=request(path+"/quotes","two-installed",intent,OWNER,PAYER,200);
+            var prices=(List<Map<String,Object>>)batch.get("quotes");assertEquals(2,prices.size());
+            for(int i=0;i<ids.size();i++) assertPublishedPrice(prices.get(i),ids.get(i),id,4);
+            var a=prices.getFirst();var b=prices.getLast();
+            assertNotEquals(a.get("quoteId"),b.get("quoteId"));assertEquals(a.get("recommendationId"),b.get("recommendationId"));
+            assertEquals(1996,balance("test-wallet"));
+            var old=new AgentTaskExecutionGrantService.Payment(PAYER,(String)a.get("quoteId"),(String)a.get("recommendationId"));
+            secondProvider.setEnabled(false,()->{
+                var denied=assertThrows(AgentTaskExecutionGrantException.class,()->assignments.assignForDeliberation(
+                        scope.owner(),id,"compare-disabled",SECOND_AGENT,1,2,old));
+                assertEquals(AgentTaskExecutionGrantException.Reason.TASK_QUOTE_UNAVAILABLE,denied.reason());
+            });
+            assertRanked(request(path+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,200),true);
+            assertEquals(batch,request(path+"/quotes","two-installed",intent,OWNER,PAYER,200));
+            var fresh=assertScopedPrice(request(path+"/quotes","one-remaining",intent,OWNER,PAYER,200),id,4);
+            assertNotEquals(b.get("quoteId"),fresh.get("quoteId"));
+            for(String table:List.of("economy_task_charge","agent_task_execution_grant"))
+                assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table+" WHERE task_id=?",Integer.class,id));
+            // A different provider's withdrawal must not invalidate B's original quote.
+            client.confirm(id,"compare-remaining",b,0,4);
+            assertEquals(1992,balance("test-wallet"));
+            var version=request(path,"",null,OWNER,PAYER,200).get("taskVersion");
+            var command=Map.<String,Object>of("expectedTaskVersion",version);
+            String cancel="/agent/tasks/"+id+"/cancel";
+            var receipt=client.call(cancel,null,command,OWNER,PAYER,200,"E0");
+            assertEquals("cancelled",receipt.path("status").asText());
+            assertEquals(receipt,client.call(cancel,null,command,OWNER,PAYER,200,"E0"));
+            assertEquals(1996,balance("test-wallet"));
+            assertEquals("RELEASED",db.queryForObject("SELECT state FROM economy_task_charge WHERE task_id=?",String.class,id));
+            assertTrue(peer.call(Map.of("op","replay")).stream().noneMatch(row->"result".equals(row.get("kind"))));
+            System.out.println("DUAL_SUPPLY installs=2 matched=2 scopedWen=4,4 disabledRejected=1 originalSigned=1 releasedWen=4");
+        }
     }
 
     private void cancelAnsweredOrders(PointClient client,String accepted,List<String> answered) throws Exception {
@@ -3143,17 +3216,17 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         reviewDecisions=new ChatTaskDeliveryReviewService(records,transactional(decisionTx,ChatTaskDeliveryReviewTransaction.class),operations);
         outbox.setDispatchAuthority(dispatch);outbox.setDeliberation(turns);
         discussionOutbox=transactional(outbox,ChatDeliberationOutboxService.class);
-        managed.handler.setChatDeliberationService(turns);
-        managed.handler.setChatDispatchAuthority(dispatch);
-        managed.handler.setChatDeliberationOutboxService(discussionOutbox);
+        management.handler.setChatDeliberationService(turns);
+        management.handler.setChatDispatchAuthority(dispatch);
+        management.handler.setChatDeliberationOutboxService(discussionOutbox);
         var broker=new ChatConversationEventBroker();
         var live=new cn.jia.chat.service.impl.ChatConversationServiceImpl(conversations,messages,
                 new cn.jia.chat.dao.impl.AgentTaskThreadDaoImpl(sql.getMapper(cn.jia.chat.mapper.AgentTaskThreadMapper.class)),broker,bindings,details);
         dispatchOrigins=transactional(new ChatTaskDispatchOriginService(discussionOutbox,
                 new cn.jia.chat.deliberation.ChatTaskDispatchOriginStore(db)),ChatTaskDispatchOriginService.class);
         var conversationsApi=transactional(live,ChatConversationService.class);
-        managed.handler.setChatConversationService(conversationsApi);
-        sender=new ChatDeliberationOutboxRelay(discussionOutbox,turns,managed.handler,new BuiltinHallAgentSupport(details),broker,
+        management.handler.setChatConversationService(conversationsApi);
+        sender=new ChatDeliberationOutboxRelay(discussionOutbox,turns,management.handler,new BuiltinHallAgentSupport(details),broker,
                 conversationsApi,mock(org.springframework.ai.chat.client.ChatClient.class));
         var scopes=new JuyitingConversationScopeService(new BuiltinHallAgentSupport(details),details);
         beans.registerSingleton("discussionFinals",finals);beans.registerSingleton("discussionTurns",turns);
@@ -3399,14 +3472,18 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var unavailable=(Map<?,?>)rows.getFirst();var priced=(Map<?,?>)rows.getLast();
         assertEquals("UNAVAILABLE",unavailable.get("state"));assertEquals("CAPABILITY_MISMATCH",unavailable.get("unavailableReason"));
         assertNull(unavailable.get("quoteId"));assertNull(unavailable.get("amount"));
-        assertEquals(SKILLED,priced.get("agentId"));assertEquals(Integer.toString(wen),((Map<?,?>)priced.get("amount")).get("amountMinor"));
+        assertPublishedPrice(priced,SKILLED,taskId,wen);
+        return priced;
+    }
+    private void assertPublishedPrice(Map<?,?> priced,String agent,String taskId,int wen) {
+        assertEquals("AVAILABLE",priced.get("state"));assertEquals(agent,priced.get("agentId"));
+        assertEquals(Integer.toString(wen),((Map<?,?>)priced.get("amount")).get("amountMinor"));
         var summary=(Map<?,?>)priced.get("estimateSummary");assertEquals("GROUP_MEAN",summary.get("method"));
         assertEquals(3,summary.get("sampleCount"));assertEquals("PUBLISHED",summary.get("qualityStatus"));
         assertEquals(1,db.queryForObject("""
                 SELECT COUNT(*) FROM economy_task_quote WHERE quote_id=? AND tenant_id=? AND client_id=?
                 AND owner_jiacn=? AND task_id=? AND payer_user_id=? AND amount_wen=?
                 """,Integer.class,priced.get("quoteId"),TENANT,CLIENT,OWNER,taskId,PAYER,wen));
-        return priced;
     }
     private void disablePricedSkill() {
         assertEquals(1,db.update("""

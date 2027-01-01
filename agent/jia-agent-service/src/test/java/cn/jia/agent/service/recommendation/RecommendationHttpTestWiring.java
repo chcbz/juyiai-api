@@ -140,16 +140,16 @@ public final class RecommendationHttpTestWiring implements AutoCloseable {
     }
     /** Wait for the current revision to be searchable, not merely present in a real-time GET.
      * A prior revision can still have a valid vector in the same generation. */
-    public void awaitReenabledSkill(String tenant,String clientId,String agent,SkillManagementService skills) throws Exception {
+    public void awaitIndexedSkill(String tenant,String clientId,String agent,SkillManagementService skills,int expectedEncodes) throws Exception {
         var docs=CapabilityDocuments.purposes(tenant,clientId,agent,skills.indexableSkillPurposes(tenant,clientId,agent),id);
         assertEquals(1,docs.size());String current=docs.getFirst().doc().id();
         long deadline=System.nanoTime()+Duration.ofSeconds(45).toNanos();
         while(client.count(b->b.index(CapabilityIndexWriter.GENERATION).query(q->q.bool(filter->filter
                 .filter(f->f.ids(ids->ids.values(current))).filter(f->f.exists(e->e.field("encoded")))))).count()==0) {
-            assertTrue(System.nanoTime()<deadline,"Restored skill revision was not indexed by the resident queue");
+            assertTrue(System.nanoTime()<deadline,"Current skill revision was not indexed by the resident queue");
             Thread.sleep(250);
         }
-        assertEquals(2,skillEncodes.get());
+        assertEquals(expectedEncodes,skillEncodes.get());
     }
     public void repairSkill(String tenant,String clientId,String agent,SkillManagementService skills,boolean textOnly)throws Exception {
         var docs=CapabilityDocuments.purposes(tenant,clientId,agent,skills.indexableSkillPurposes(tenant,clientId,agent),id);
