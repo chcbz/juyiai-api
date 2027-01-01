@@ -2055,6 +2055,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         }
     }
     private final Set<String> inlineQueryTitles=ConcurrentHashMap.newKeySet();
+    private static final String QUICK_NOTICE="读书会通知：本周六下午两点在二楼集合。";
     private static final String INLINE_NOTICE="核对通知：读书会由周五改到周六";
     private static final String BACKLOG_NOTICE="核对读书会通知：改为周日下午";
     private static final String LIVE_NOTICE="核对通知：读书会改到二楼";
@@ -2113,7 +2114,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var view=request(edit+"?includeScopeOptions=true","",null,OWNER,PAYER,200);
         assertEquals(text,view.get("title"));assertEquals(List.of(),view.get("attachments"));assertNull(view.get("confirmedScope"));
         var option=(Map<?,?>)((List<?>)view.get("scopeOptions")).getFirst();
-        var item=Map.of("itemId","inline","capabilityId",option.get("capabilityId"),"capabilityVersion",option.get("capabilityVersion"),
+        var item=Map.of("itemId",UUID.randomUUID().toString(),"capabilityId",option.get("capabilityId"),"capabilityVersion",option.get("capabilityVersion"),
                 "parameters",Map.of(),"deliverables",Map.of(),"inputRefs",List.of(),"dependsOn",List.of());
         var confirmation=Map.of("schemaVersion","CONFIRMED_SCOPE_V1","workItems",List.of(item),"acceptanceText",view.get("description"));
         assertEquals(text,view.get("description"));
@@ -2160,7 +2161,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         String dir=System.getProperty("cyf.hallWireDirectory");
         if (dir==null) return;
         var json=new ObjectMapper().writeValueAsString(data);
-        assertFalse(json.contains(baseMark)||json.contains(changeMark)||json.contains(INLINE_NOTICE));
+        assertFalse(json.contains(baseMark)||json.contains(changeMark)||json.contains(INLINE_NOTICE)||json.contains(QUICK_NOTICE));
         for(var source:sources()) assertFalse(json.contains(source.fileId()));
         Path folder=Files.createDirectories(Path.of(dir));
         Files.writeString(folder.resolve(key+".json"),json,java.nio.file.StandardOpenOption.CREATE_NEW);
@@ -2654,11 +2655,49 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         System.out.println("POINT_REPLIES confirmed=4 duplicates=4 replayOnly=4 heldWen=19");
     }
 
-    // New hall order, same installed external provider. Only the offline engine changes its output.
+    // The overview quick form uses the atomic v2 endpoint, not HallDraftEditor. Only
+    // public recommendation/quote envelopes leave this test, never the creation or edit receipt.
+    private String quickRequest(PointClient client,String text) throws Exception {
+        var body=new HashMap<String,Object>();
+        body.put("title",text);body.put("description",text);body.put("attachments",List.of());
+        body.put("requiredAbilities",null);body.put("reward",null);
+        String key=UUID.randomUUID().toString();
+        var receipt=request(CREATE,key,body,OWNER,PAYER,201);
+        assertEquals(Set.of("schemaVersion","operationId","taskId","requirementRevision","state","attachments","task"),receipt.keySet());
+        assertEquals(2,receipt.get("schemaVersion"));assertEquals("COMMITTED",receipt.get("state"));
+        assertEquals("1",receipt.get("requirementRevision"));assertEquals(List.of(),receipt.get("attachments"));
+        String id=(String)receipt.get("taskId"),path="@/agent/tasks/"+id;
+        var task=(Map<?,?>)receipt.get("task");
+        assertEquals(id,task.get("id"));assertEquals("0",task.get("taskVersion"));assertEquals("open",task.get("status"));
+        assertEquals(text,task.get("title"));assertEquals(text,task.get("description"));
+        assertEquals(receipt.get("operationId"),request(CREATE+"/request",key,null,OWNER,PAYER,200).get("operationId"));
+        request(CREATE+"/request",key,null,lead,"user-"+lead,404);
+        assertEquals(5,db.queryForObject("SELECT COUNT(*) FROM agent_task_meta",Integer.class));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_personal_workspace_task_file_link WHERE task_id=?",Integer.class,id));
+        inlineQueryTitles.add("事项: "+text);
+        var ids=List.of("agt_"+"a".repeat(32),SKILLED);
+        var before=request(path+"/quotes","quick-before-scope",Map.of("expectedTaskVersion","0","agentIds",ids),OWNER,PAYER,200);
+        verifyHallSelection(id,"0","quick-before-scope",before,true);
+        for (var row:(List<Map<String,Object>>)before.get("quotes")) {
+            assertEquals("FIXED_FALLBACK",((Map<?,?>)row.get("estimateSummary")).get("method"));
+            assertEquals("1",((Map<?,?>)row.get("amount")).get("amountMinor"));
+        }
+        confirmInline(path,"quick",text);
+        var after=request(path+"/quotes","quick-after-scope",Map.of("expectedTaskVersion","1","agentIds",ids),OWNER,PAYER,200);
+        verifyHallSelection(id,"quick-after-scope",after,true);
+        var price=assertScopedPrice(after,id,4);
+        assertEquals(1981,balance("test-wallet"));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge WHERE task_id=?",Integer.class,id));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_task_execution_grant WHERE task_id=?",Integer.class,id));
+        System.out.println("QUICK_REQUEST v2=1 inputs=0 external=2 matched=1 fallbackWen=1 scopedWen=4 charges=0 grants=0");
+        return verifyAutomaticDiscussion(client,"format",id,price,5,4);
+    }
+
+    // New home order, same installed external provider. Only the offline engine changes its output.
     private String deliverFormattedText(PointClient client) throws Exception {
-        String text="读书会通知：本周六下午两点在二楼集合。";
+        String text=QUICK_NOTICE;
         int start=managed.frameCount();
-        String task=verifyAutomaticDiscussion(client,"format",text,5,4);
+        String task=quickRequest(client,text);
         assertEquals(1977,balance("test-wallet"));
         ResidentQueue.await("fifth dispatch",()->1==db.queryForObject(
                 "SELECT COUNT(*) FROM chat_dispatch_outbox WHERE status='AWAITING_ACK'",Integer.class));
@@ -2790,7 +2829,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var intent=Map.<String,Object>of("expectedTaskVersion","1","agentIds",List.of("agt_"+"a".repeat(32),SKILLED));
         assertRanked(request("@"+path+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,200),true);
         var price=assertScopedPrice(request("@"+path+"/quotes",key+"-quote",intent,OWNER,PAYER,200),id,4);
-        String point=path+"/point-and-deliberate",action="installed-skill-"+key;
+        return verifyAutomaticDiscussion(client,key,id,price,count,completed);
+    }
+    private String verifyAutomaticDiscussion(PointClient client,String key,String id,Map<?,?> price,int count,int completed) throws Exception {
+        String path="/agent/tasks/"+id,point=path+"/point-and-deliberate",action="installed-skill-"+key;
         var body=client.command(id,price);
         var initial=client.call(point,action,body,OWNER,PAYER,200,"E0");
         assertEquals(id,initial.path("taskId").asText());assertEquals(SKILLED,initial.path("targetAgentId").asText());
@@ -2806,6 +2848,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals("ADMITTED",receipt.path("bootstrapState").asText());
         assertEquals(initial.path("grantId"),receipt.path("grantId"));
         assertEquals(receipt,client.call(point,action,body,OWNER,PAYER,200,"E0"));
+        assertEquals(1,db.queryForObject("""
+                SELECT COUNT(*) FROM economy_task_charge WHERE tenant_id=? AND client_id=? AND owner_jiacn=?
+                AND task_id=? AND quote_id=? AND amount_wen=4 AND state='HELD'
+                """,Integer.class,TENANT,CLIENT,OWNER,id,price.get("quoteId")));
         assertEquals(1,db.queryForObject("""
                 SELECT COUNT(*) FROM chat_typed_admission WHERE tenant_id=? AND client_id=? AND owner_jiacn=?
                 AND task_id=? AND conversation_id=? AND request_id=? AND JSON_LENGTH(source_catalog_json)=0
