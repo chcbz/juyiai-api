@@ -1794,7 +1794,68 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     void indexedOrdinaryPricedTeam() throws Exception {
         indexed=true;
         var offers=pricedTeamOffers(new AgentTaskMetaDaoImpl());
-        finishPricedTeam(offers.team());
+        var draft=recommendedPreview();
+        var manual=new HashMap<>(preview());
+        for (String field:List.of("taskVersion","requirementRevision")) {
+            draft.put(field,offers.team().get(field));
+            manual.put(field,offers.team().get(field));
+        }
+        String quote="@"+taskPath()+"/quotes",picker="@"+taskPath()+"/assignee-candidates?pageSize=50";
+        var rows=(List<Map<String,Object>>)request(picker,"",null,OWNER,PAYER,200).get("items");
+        var ids=rows.stream().map(row->(String)row.get("agentId")).sorted().toList();
+        assertEquals(List.of("agt_"+"a".repeat(32),SKILLED),ids);
+        var intent=Map.<String,Object>of("expectedTaskVersion","1","agentIds",ids);
+        var before=offerCounts();
+
+        // The provider opts out between reading the list and asking for a price. Keep the index intact.
+        policy(SKILLED,false,1);
+        var remaining=(List<Map<String,Object>>)request(picker,"",null,OWNER,PAYER,200).get("items");
+        assertEquals(List.of(ids.getFirst()),remaining.stream().map(row->row.get("agentId")).toList());
+        assertEquals(1L,search.documentCount());
+        assertOrdinaryRecommendation(remaining,"1");
+        request(quote,"race-during-opt-out",intent,OWNER,PAYER,404);
+        var old=offers.single();
+        assertEquals(old,((List<?>)request(quote,"after-baseline",intent,OWNER,PAYER,200).get("quotes")).getLast());
+        var payment=new AgentTaskExecutionGrantService.Payment(PAYER,(String)old.get("quoteId"),(String)old.get("recommendationId"));
+        var denied=assertThrows(AgentTaskExecutionGrantException.class,()->assignments.assignForDeliberation(
+                scope.owner(),scope.taskId(),"closed-single-01",SKILLED,1,2,payment));
+        assertEquals(AgentTaskExecutionGrantException.Reason.CONFLICT,denied.reason());
+        rejectPriorTeam(offers.team(),draft,"confirm-while-closed");
+        for (var input:List.of(draft,manual)) {
+            var refused=request("/previews","closed-preview-"+input.get("mode"),input,OWNER,PAYER,200);
+            assertEquals(false,refused.get("available"));
+            assertEquals(List.of("NOT_ELIGIBLE"),refused.get("reasons"));
+        }
+        assertEquals(before,offerCounts());
+
+        // Same task and installations, different policy revision. Only a fresh preview may sign.
+        policy(SKILLED,true,2);
+        assertIndexedRecommendation(true,"1");
+        rejectPriorTeam(offers.team(),draft,"confirm-after-reopen");
+        assertEquals(false,request("/previews","closed-preview-RECOMMENDED",draft,OWNER,PAYER,200).get("available"));
+        assertEquals(old,((List<?>)request(quote,"after-baseline",intent,OWNER,PAYER,200).get("quotes")).getLast());
+        assertEquals(before,offerCounts());
+        var renewed=request(quote,"reopened-new-batch",intent,OWNER,PAYER,200);
+        var current=assertScopedPrice(renewed);
+        for (String field:List.of("quoteId","recommendationId")) assertNotEquals(old.get(field),current.get(field));
+        assertEquals(renewed,request(quote,"reopened-new-batch",intent,OWNER,PAYER,200));
+        var team=confirmation("reopened-new-preview",draft);
+        for (String field:List.of("planId","quoteId")) assertNotEquals(offers.team().get(field),team.get(field));
+        assertUnsigned();
+        finishPricedTeam(team);
+    }
+    private List<Integer> offerCounts() {
+        return List.of("economy_task_quote_batch","economy_task_quote","agent_team_plan").stream()
+                .map(table->db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class)).toList();
+    }
+    private void rejectPriorTeam(Map<String,Object> offer,Map<String,Object> draft,String key) throws Exception {
+        request("/operations/request","recommend-after-scope",null,OWNER,PAYER,409);
+        request("/previews","recommend-after-scope",draft,OWNER,PAYER,409);
+        request("/confirmations",key,offer,OWNER,PAYER,409);
+        assertEquals("1",db.queryForObject("SELECT task_version FROM agent_task_meta WHERE task_id=?",String.class,scope.taskId()));
+        assertUnsigned();
+        for (String table:List.of("economy_task_charge","agent_task_work_item","economy_transaction"))
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
     }
     private record ConfirmedPrice(Map<String,Object> command,Map<String,Object> saved,Map<String,Object> result) {
         Map<?,?> single() { return (Map<?,?>)((List<?>)result.get("quotes")).getLast(); }
@@ -1853,6 +1914,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals("FIXED_FALLBACK",((Map<?,?>)fixedRow.get("estimateSummary")).get("method"));
         pricing.publishBaseline(tx);
         var result=request(quote,"after-baseline",intent,OWNER,PAYER,200);
+        assertScopedPrice(result);
+        assertEquals(fixed,request(quote,"before-baseline",intent,OWNER,PAYER,200));
+        return new ConfirmedPrice(command,saved,result);
+    }
+    private Map<?,?> assertScopedPrice(Map<String,Object> result) {
         var rows=(List<?>)result.get("quotes");assertEquals(2,rows.size());
         var unavailable=(Map<?,?>)rows.getFirst();var priced=(Map<?,?>)rows.getLast();
         assertEquals("UNAVAILABLE",unavailable.get("state"));assertEquals("CAPABILITY_MISMATCH",unavailable.get("unavailableReason"));
@@ -1864,8 +1930,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 SELECT COUNT(*) FROM economy_task_quote WHERE quote_id=? AND tenant_id=? AND client_id=?
                 AND owner_jiacn=? AND task_id=? AND payer_user_id=? AND amount_wen=7
                 """,Integer.class,priced.get("quoteId"),TENANT,CLIENT,OWNER,scope.taskId(),PAYER));
-        assertEquals(fixed,request(quote,"before-baseline",intent,OWNER,PAYER,200));
-        return new ConfirmedPrice(command,saved,result);
+        return priced;
     }
     private void disablePricedSkill() {
         assertEquals(1,db.update("""
