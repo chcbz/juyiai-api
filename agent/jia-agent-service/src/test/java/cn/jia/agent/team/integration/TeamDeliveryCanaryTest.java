@@ -1009,7 +1009,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             .timeout(java.time.Duration.ofSeconds(35))
             .header("X-Request-Id",rid).header("Authorization","Bearer "+httpToken(actor,user));
         boolean put=path.contains("/external-service-policy") || path.contains("/team-supply") || path.contains("/requirements/edit");
-        if (!put && !path.equals("@"+taskPath()) && !path.contains("/assignee-candidates")
+        // Hall detail is an ordinary read for every task, not just the team canary.
+        if (!put && !path.matches("@/agent/tasks/[^/?]+") && !path.contains("/assignee-candidates")
                 && !path.startsWith(CREATE) && !path.startsWith("@/agent/hall/") && !path.endsWith("/recommend") && !path.endsWith("/quotes")) b.header("Team-Protocol","team-2");
         if(!key.isBlank())b.header("Idempotency-Key",key);
         if (path.equals("/operations/request")) b.header("Team-Operation","PREVIEW");
