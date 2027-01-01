@@ -180,6 +180,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private ChatTaskDeliveryReviewService reviewDecisions;
     private AgentTaskArtifactContentService artifactContents;
     private final AtomicBoolean failAfterAcceptanceEvent=new AtomicBoolean();
+    private final AtomicBoolean failAfterCancelEvent=new AtomicBoolean();
+    private SkillExecutionService nativeCancellation;
+
     private ChatTypedReviewContextStore reviewContexts;
     private ChatCompletedMessageSourceService messageSources;
     private ChatTaskDispatchOriginService dispatchOrigins;
@@ -681,10 +684,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         beans.registerSingleton("close",close);
         var swap=new cn.jia.agent.service.impl.team.replacement.TeamReplacement(access,policy,store,plans,candidates,materials,signing,operations,dispatch,work,members,grants,db);
         beans.registerSingleton("swap",swap);
-        cancellation=new AgentTaskCancellationServiceImpl(tx,new AgentTaskStateServiceImpl(meta,members,work,tx,actualEvents,mock(AgentWorkItemDependencyService.class)),work,grants,
-                new AgentTaskCancellationDaoImpl(sql.getMapper(AgentTaskCancellationMapper.class)),mock(TaskBillingService.class),mock(TaskBenchmarkAdmission.class),
-                mock(TaskExecutionCancellationService.class),mock(cn.jia.chat.service.TaskDiscussionCancellation.class),mock(AgentWorkItemLeaseService.class),mock(AgentTaskProviderCostConsentService.class),executions);
-        cancellation.setTeamClose(close);
+        if(skillPeer==null) {
+            cancellation=new AgentTaskCancellationServiceImpl(tx,new AgentTaskStateServiceImpl(meta,members,work,tx,actualEvents,mock(AgentWorkItemDependencyService.class)),work,grants,
+                    new AgentTaskCancellationDaoImpl(sql.getMapper(AgentTaskCancellationMapper.class)),mock(TaskBillingService.class),mock(TaskBenchmarkAdmission.class),
+                    mock(TaskExecutionCancellationService.class),mock(cn.jia.chat.service.TaskDiscussionCancellation.class),mock(AgentWorkItemLeaseService.class),mock(AgentTaskProviderCostConsentService.class),executions);
+            cancellation.setTeamClose(close);
+        }
         if (fresh) {
             var plansService=new cn.jia.task.service.impl.TaskServiceImpl();
             ReflectionTestUtils.setField(plansService,"baseDao",wire(new cn.jia.task.service.impl.TaskPlanDaoImpl(),sql.getMapper(cn.jia.task.mapper.TaskPlanMapper.class)));
@@ -735,7 +740,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 var caps=new ChatActionCapabilityService(installed,skillSessions,skillPolicy);
                 caps.setNativeSessions(ready);caps.setNativeExecutions(ordinaryInbox);
                 discussionEntry=wireDiscussion(sql,tx,meta,guards,executions,caps,new TaskLinkedMaterialReaderImpl(links,storage),partition,
-                        members,work,actualEvents,billing);
+                        members,work,actualEvents,billing,grants,close);
             }
             var inputs=new RecommendationMaterials(taskLinks,filesService);
             if(indexed) {
@@ -2311,6 +2316,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         private final org.springframework.test.web.servlet.MockMvc mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(
                 new cn.jia.agent.api.AgentTaskRequirementSnapshotController(snapshots),
                 new cn.jia.agent.api.AgentTaskDeliberationOperationController(pointReads,assignments),
+                new AgentTaskCancellationController(cancellation),
                 httpContext.getBean(AgentTaskDeliveryReviewController.class))
                 .setControllerAdvice(new ApiEnvelopeAdvice(),new ApiRequestEnvelopeAdvice())
                 .addFilters(new RequestIdFilter(),new cn.jia.core.filter.EsContextFilter(),
@@ -2324,7 +2330,16 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     .header("Authorization","Bearer "+httpToken(actor,user)).header("X-Request-Id",id);
             if(key!=null)request.header("Idempotency-Key",key);
             if(body!=null)request.contentType("application/json").content(json.writeValueAsBytes(Map.of("protocolVersion",1,"requestId",id,"data",body)));
-            var reply=mvc.perform(request).andReturn().getResponse();
+            var result=mvc.perform(request).andReturn();
+            var reply=result.getResponse();
+            if(route.endsWith("/cancel") && reply.getStatus()==503) {
+                // Report only exception types and application frames, never request or SQL contents.
+                for(Throwable e=result.getResolvedException();e!=null;e=e.getCause()) {
+                    System.out.println("CANCEL_FAILURE "+e.getClass().getSimpleName());
+                    Arrays.stream(e.getStackTrace()).filter(f->f.getClassName().startsWith("cn.jia."))
+                            .limit(3).forEach(f->System.out.println("CANCEL_FRAME "+f.getFileName()+":"+f.getLineNumber()));
+                }
+            }
             assertEquals(status,reply.getStatus());
             var envelope=json.readTree(reply.getContentAsByteArray());
             assertEquals(code,envelope.path("code").asText());assertEquals(1,envelope.path("protocolVersion").asInt());
@@ -2436,8 +2451,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
         System.out.println("POINT_CONFIRM inputs=2,0 heldWen=7,4 grants=2 wrongTask=404 stale=409");
         admitSignedOrders(client,Map.of(pairId,pairKey,inlineId,inlineKey),Map.of(pairId,first,inlineId,second));
-        verifyAutomaticDiscussion(client,"backlog",BACKLOG_NOTICE,3,0);
-        verifyAutomaticDiscussion(client,"live",LIVE_NOTICE,4,0);
+        String backlogId=verifyAutomaticDiscussion(client,"backlog",BACKLOG_NOTICE,3,0);
+        String liveId=verifyAutomaticDiscussion(client,"live",LIVE_NOTICE,4,0);
         assertEquals(1981,balance("test-wallet"));assertInstallationSettled();
         assertEquals(6,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
         assertEquals(4,db.queryForObject("SELECT COUNT(DISTINCT reserve_transaction_id) FROM economy_task_charge WHERE state='HELD'",Integer.class));
@@ -2445,7 +2460,68 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(4,discussionOutbox.discover(System.currentTimeMillis(),10).size());
         System.out.println("POINT_RELAY backlog=1 live=1 admitted=4 attempts=4 heldWen=19");
         deliverDiscussions();
-        deliverFormattedText(client);
+        String accepted=deliverFormattedText(client);
+        cancelAnsweredOrders(client,accepted,List.of(pairId,inlineId,backlogId,liveId));
+    }
+
+    private void cancelAnsweredOrders(PointClient client,String accepted,List<String> answered) throws Exception {
+        String completed="/agent/tasks/"+accepted;
+        var version=request("@"+completed,"",null,OWNER,PAYER,200).get("taskVersion");
+        client.call(completed+"/cancel",null,Map.of("expectedTaskVersion",version),OWNER,PAYER,409,"INITIAL_CANCEL_UNSUPPORTED");
+        int available=1977;
+        for(String task:answered) {
+            String path="/agent/tasks/"+task,route=path+"/cancel";
+            var detail=request("@"+path,"",null,OWNER,PAYER,200);
+            long current=Long.parseLong((String)detail.get("taskVersion"));
+            var command=Map.<String,Object>of("expectedTaskVersion",Long.toString(current));
+            for(String actor:List.of("owner-a","owner-b"))
+                client.call(route,null,command,actor,"user-"+actor,404,"TASK_NOT_FOUND");
+            client.call(route,null,Map.of("expectedTaskVersion",Long.toString(current-1)),OWNER,PAYER,409,"TASK_VERSION_CONFLICT");
+            int amount=db.queryForObject("""
+                    SELECT amount_wen FROM economy_task_charge WHERE tenant_id=? AND client_id=? AND owner_jiacn=?
+                    AND task_id=? AND payer_user_id=? AND state='HELD' AND terminal_transaction_id IS NULL
+                    """,Integer.class,TENANT,CLIENT,OWNER,task,PAYER);
+            assertEquals(available,balance("test-wallet"));
+            tools.jackson.databind.JsonNode receipt;
+            if(task.equals(answered.getFirst())) {
+                int before=db.queryForObject("SELECT COUNT(*) FROM agent_task_event WHERE task_id=?",Integer.class,task);
+                failAfterCancelEvent.set(true);
+                client.call(route,null,command,OWNER,PAYER,503,"CANCEL_UNAVAILABLE");
+                assertFalse(failAfterCancelEvent.get());
+                assertEquals(available,balance("test-wallet"));
+                assertEquals(8,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
+                assertEquals(before,db.queryForObject("SELECT COUNT(*) FROM agent_task_event WHERE task_id=?",Integer.class,task));
+                assertEquals("ACTIVE",db.queryForObject("SELECT state FROM agent_task_execution_grant WHERE task_id=?",String.class,task));
+                assertEquals("HELD",db.queryForObject("SELECT state FROM economy_task_charge WHERE task_id=?",String.class,task));
+                var barrier=new CyclicBarrier(2);
+                Callable<tools.jackson.databind.JsonNode> cancel=()->{
+                    barrier.await(10,TimeUnit.SECONDS);
+                    return client.call(route,null,command,OWNER,PAYER,200,"E0");
+                };
+                try(var pool=Executors.newFixedThreadPool(2)) {
+                    var first=pool.submit(cancel);var second=pool.submit(cancel);
+                    receipt=first.get(30,TimeUnit.SECONDS);assertEquals(receipt,second.get(30,TimeUnit.SECONDS));
+                }
+            } else receipt=client.call(route,null,command,OWNER,PAYER,200,"E0");
+            assertEquals(task,receipt.path("taskId").asText());assertEquals("cancelled",receipt.path("status").asText());
+            assertEquals(Long.toString(current+1),receipt.path("taskVersion").asText());
+            assertEquals(receipt,client.call(route,null,command,OWNER,PAYER,200,"E0"));
+            assertEquals("cancelled",request("@"+path,"",null,OWNER,PAYER,200).get("status"));
+            assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_task_event WHERE task_id=? AND event_type=?",
+                    Integer.class,task,cn.jia.agent.common.TaskEventType.TASK_CANCELLED));
+            assertEquals("REVOKED",db.queryForObject("SELECT state FROM agent_task_execution_grant WHERE task_id=?",String.class,task));
+            assertEquals("cancelled",db.queryForObject("SELECT status FROM agent_task_work_item WHERE task_id=?",String.class,task));
+            assertEquals("left",db.queryForObject("SELECT member_status FROM agent_task_member WHERE task_id=?",String.class,task));
+            assertEquals("RELEASED",db.queryForObject("SELECT state FROM economy_task_charge WHERE task_id=?",String.class,task));
+            available+=amount;assertEquals(available,balance("test-wallet"));
+        }
+        assertEquals(1996,available);assertInstallationSettled();verifyNoInteractions(nativeCancellation);
+        assertEquals(4,db.queryForObject("SELECT COUNT(DISTINCT terminal_transaction_id) FROM economy_task_charge WHERE state='RELEASED'",Integer.class));
+        assertEquals(12,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
+        assertEquals("CAPTURED",db.queryForObject("SELECT state FROM economy_task_charge WHERE task_id=?",String.class,accepted));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_task_formal_delivery",Integer.class));
+        assertEquals(5,db.queryForObject("SELECT COUNT(*) FROM chat_turn t JOIN chat_message m ON m.id=t.final_message_id WHERE t.state='FINAL_PERSISTED'",Integer.class));
+        System.out.println("POINT_CANCEL released=4 releasedWen=19 capturedWen=4 rollback=1 concurrent=2 replay=4 foreignDenied=8 stale=4 history=5");
     }
 
     // Release the resident relay only after checking the pending, committed work. The external
@@ -2544,7 +2620,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     }
 
     // New hall order, same installed external provider. Only the offline engine changes its output.
-    private void deliverFormattedText(PointClient client) throws Exception {
+    private String deliverFormattedText(PointClient client) throws Exception {
         String text="读书会通知：本周六下午两点在二楼集合。";
         int start=managed.frameCount();
         String task=verifyAutomaticDiscussion(client,"format",text,5,4);
@@ -2669,6 +2745,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertFalse(new ObjectMapper().writeValueAsString(wire).contains(text));
         exportHallWire("text-review",wire);
         System.out.println("POINT_ACCEPTED committed=1 replay=1 foreignDenied=6 wrongDigest=1 capturedWen=4 heldWen=19");
+        return task;
     }
 
     // No direct call to the handler, claim, admission or reconciliation for either order.
@@ -2705,7 +2782,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private ChatBountyBootstrapAdmissionService wireDiscussion(SqlSessionTemplate sql,AgentTaskMutationTransaction tx,AgentTaskMetaDaoImpl meta,
             TaskAssigneeAuthorityService guards,PersonalWorkspaceExecutionDao executions,
             ChatActionCapabilityService caps,TaskLinkedMaterialReader reader,cn.jia.core.security.FixedTenantAdmissionPolicy partition,
-            AgentTaskMemberDao members,AgentTaskWorkItemDao work,AgentTaskEventWriter writer,TaskBillingService billing) {
+            AgentTaskMemberDao members,AgentTaskWorkItemDao work,AgentTaskEventWriter writer,TaskBillingService billing,
+            AgentTaskExecutionGrantDao grants,TeamClose close) {
         var schema=new ResourceDatabasePopulator();
         for(String name:List.of("chat-deliberation-schema","chat-native-execution-v6","chat-typed-deliberation-schema-v1","chat-task-dispatch-origin-v1","task-thread-schema",
                 "chat-selected-output-finalization-v1","chat-task-delivery-review-v1","chat-typed-review-context-v1"))
@@ -2753,11 +2831,31 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         leaseService.setAssigneeAuthority(guards);
         var leases=transactional(leaseService,AgentWorkItemLeaseService.class);
         var dependencies=transactional(new AgentWorkItemDependencyServiceImpl(work,tx,writer),AgentWorkItemDependencyService.class);
-        var states=transactional(new AgentTaskStateServiceImpl(meta,members,work,tx,writer,dependencies),AgentTaskStateService.class);
+        AgentTaskEventWriter stateWriter=command->{
+            var event=writer.append(command);
+            if(cn.jia.agent.common.TaskEventType.TASK_CANCELLED.equals(command.getEventType())
+                    && failAfterCancelEvent.compareAndSet(true,false)) {
+                assertEquals("RELEASED",db.queryForObject("SELECT state FROM economy_task_charge WHERE task_id=?",String.class,command.getTaskId()));
+                assertEquals("REVOKED",db.queryForObject("SELECT state FROM agent_task_execution_grant WHERE task_id=?",String.class,command.getTaskId()));
+                throw new org.springframework.dao.DataAccessResourceFailureException("isolated cancellation event fault");
+            }
+            return event;
+        };
+        var states=transactional(new AgentTaskStateServiceImpl(meta,members,work,tx,stateWriter,dependencies),AgentTaskStateService.class);
         var submit=new AgentTaskFormalDeliveryServiceImpl(leases,artifacts,rows,work,meta,tx,writer,partition);
         submit.setTeams(store);
         var benchmarks=transactional(new cn.jia.economy.service.impl.TaskBenchmarkAdmissionService(
                 sql.getMapper(cn.jia.economy.mapper.TaskBenchmarkMapper.class),new ObjectMapper()),TaskBenchmarkAdmission.class);
+        // These discussions have no unfinished native executions or paid provider attempts.
+        nativeCancellation=mock(SkillExecutionService.class);
+        var stops=transactional(new TaskExecutionCancellationServiceImpl(executions,nativeCancellation),TaskExecutionCancellationService.class);
+        var consents=transactional(new AgentTaskProviderCostConsentServiceImpl(
+                new AgentTaskProviderCostConsentDaoImpl(sql.getMapper(AgentTaskProviderCostConsentMapper.class)),
+                assignments,tx,mock(ControlledImageProviderOperatorPolicy.class),new ObjectMapper()),AgentTaskProviderCostConsentService.class);
+        cancellation=new AgentTaskCancellationServiceImpl(tx,states,work,grants,
+                new AgentTaskCancellationDaoImpl(sql.getMapper(AgentTaskCancellationMapper.class)),billing,benchmarks,
+                stops,turns,leases,consents,executions);
+        cancellation.setTeamClose(close);
         AgentTaskEventWriter decisionWriter=command->{
             var event=writer.append(command);
             if(cn.jia.agent.common.TaskEventType.FORMAL_DELIVERY_ACCEPTED.equals(command.getEventType())
