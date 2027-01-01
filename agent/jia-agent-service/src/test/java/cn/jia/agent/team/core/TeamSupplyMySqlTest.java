@@ -126,6 +126,34 @@ class TeamSupplyMySqlTest extends SkillManagementMySqlFixture {
         verifyNoInteractions(hosting,evidence);
     }
 
+    @Test void staleCatalogueAfterReinvitationCannotHideWithdrawalOrRevivePriorConsent() {
+        String previous=digest(); write(KEY,previous,0,true);
+        String retired=env.getProperty(CONFIG);
+        reset(identities);
+        owner(OWNER,9);
+        assertThrows(TeamFailure.class,()->tx.execute(st->supply.receipt(OWNER,AGENT,APPROVAL,KEY)));
+        assertThrows(TeamFailure.class,()->write(KEY,previous,0,true));
+        assertThrows(TeamFailure.class,()->write(NEXT,previous,1,false));
+        approval.put("bindingId","9"); configure();
+        var fresh=terms(); assertEquals(false,fresh.get("accepted")); assertEquals("1",fresh.get("revision"));
+        String current=(String)fresh.get("approvalDigest"); assertNotEquals(previous,current);
+        when(evidence.verifiedRoute(new Executor("0","client","owner",AGENT,9),"notice:1")).thenReturn(ROUTE);
+        var consent=write(NEXT,current,1,true);
+        env.setProperty(CONFIG,retired);
+        assertThrows(TeamFailure.class,this::terms);
+        var rows=list(); assertEquals(1,rows.size());
+        var only=rows.getFirst(); assertEquals(true,only.get("withdrawOnly"));
+        assertEquals(current,only.get("approvalDigest")); assertEquals("2",only.get("revision"));
+        assertEquals(consent,tx.execute(st->supply.receipt(OWNER,AGENT,APPROVAL,NEXT)));
+        String revoke="supply-request-003";
+        assertThrows(TeamFailure.class,()->write(revoke,previous,2,true));
+        var closed=write(revoke,current,2,false);
+        assertEquals(false,closed.get("accepted")); assertEquals("3",closed.get("revision"));
+        assertEquals(closed,write(revoke,current,2,false));
+        assertTrue(list().isEmpty()); assertEquals(3,offers());
+        configure(); assertEquals(false,terms().get("accepted")); assertEquals("3",terms().get("revision"));
+    }
+
     @Test void successorInheritsOnlyTheSequenceAndNeverThePreviousConsent() {
         String original=digest(); write(KEY,original,0,true);
         var successor=new Scope("0","client","next");

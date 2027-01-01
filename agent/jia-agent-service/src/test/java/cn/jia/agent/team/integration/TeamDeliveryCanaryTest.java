@@ -1665,6 +1665,28 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(false,page.get("available"),reason);
         assertEquals(List.of("NOT_ELIGIBLE"),page.get("reasons"),reason);
     }
+    @Test void ordinaryOrderStaleSupplyBindingHidesOnlyObsoleteTerms() throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
+        String path=supplyPath("a"), list=path.substring(0,path.lastIndexOf('/')), subject="user-"+worker;
+        var current=request(path,"",null,worker,subject,200);
+        assertEquals(List.of(current),request(list,"",null,worker,subject,200).get("items"));
+        String key="cyf.team.supply.approvals";
+        var env=services.getEnvironment();
+        var rows=new ObjectMapper().readTree(env.getRequiredProperty(key));
+        for (var row:rows) if ("approved-a".equals(row.path("approvalId").asText()))
+            ((com.fasterxml.jackson.databind.node.ObjectNode)row).put("bindingId","99");
+        env.getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("retired",Map.of(key,rows.toString())));
+        request(path,"",null,worker,subject,404);
+        request(list,"",null,lead,"user-"+lead,404);
+        assertEquals(List.of(),request(list,"",null,worker,subject,200).get("items"));
+        request(path,"stale-supply-request",Map.of("approvalDigest",current.get("approvalDigest"),
+                "expectedRevision","0","accepted",true),worker,subject,404);
+        request(supplyPath("b"),"",null,lead,"user-"+lead,200);
+        env.getPropertySources().remove("retired");
+        assertEquals(List.of(current),request(list,"",null,worker,subject,200).get("items"));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_team_offer",Integer.class));
+        assertEquals(2000,balance("test-wallet"));
+    }
     @Test void liveDiscussionIsNotEnoughToClaimATeamRoute() throws Exception {
         setup("owner-b","owner-a");startHttp(false);
         String id="agt_"+"a".repeat(32);
