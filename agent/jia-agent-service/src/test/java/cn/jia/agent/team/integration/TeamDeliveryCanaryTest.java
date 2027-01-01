@@ -2065,7 +2065,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         for(String x:List.of("a","b")) supply(x,true,0,409);
         for(var draft:List.of(new HashMap<>(preview()),recommendedPreview())) {
             for(String field:List.of("taskVersion","requirementRevision")) draft.put(field,pair.saved().get(field));
-            var result=request("/previews","no-route-"+draft.get("mode"),draft,OWNER,PAYER,200);
+            var result=request("/previews","no-team-route-"+draft.get("mode"),draft,OWNER,PAYER,200);
             assertEquals(false,result.get("available"));assertEquals(List.of("NOT_ELIGIBLE"),result.get("reasons"));
             assertFalse(result.containsKey("quoteId"));
         }
