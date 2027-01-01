@@ -362,7 +362,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             OrdinaryScopePricing.schema(source);
         } else db.update("insert into agent_task_meta(task_id,owner_jiacn,tenant_id,client_id,task_version) values('task','buyer',?,?,7)",TENANT,CLIENT);
         var config = new MybatisConfiguration(); config.setMapUnderscoreToCamelCase(true);
-        if (competingTeams) config.addInterceptor(new InstalledPurposeHttpFixture.CompletedReads(sql->{
+        if (fresh || competingTeams) config.addInterceptor(new InstalledPurposeHttpFixture.CompletedReads(sql->{
             String query=sql.replaceAll("\\s+"," ").toLowerCase(Locale.ROOT);
             if (query.contains(" from economy_hosting_lease ")) leaseReads.incrementAndGet();
             if (query.contains(" from agent_runtime where ")) runtimeReads.incrementAndGet();
