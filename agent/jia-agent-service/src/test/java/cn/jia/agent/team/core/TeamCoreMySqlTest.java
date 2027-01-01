@@ -48,6 +48,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
     private final Set<String> unavailableSlots=new HashSet<>();
     private final Set<TeamBilling.Member> unpriced=new HashSet<>();
     private final Map<String,AgentTaskWorkItemEntity> items=new ConcurrentHashMap<>();
+    private final Map<String,TeamState.Executor> rebindings=new HashMap<>();
     private final AtomicLong policyRevision=new AtomicLong(3);
     private final AtomicInteger memberLimit=new AtomicInteger(3);
     private final AtomicBoolean interrupt=new AtomicBoolean();
@@ -93,14 +94,16 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         var guards=mock(TaskAssigneeAuthorityService.class);
         when(guards.lockForAssignment(eq("0"),eq("client"),eq("buyer"),anyString())).thenAnswer(call->{
             String id=call.getArgument(3); locks.add(id);
-            return new TaskAssigneeAuthorityService.Target("0","client","owner-"+id,id,binding(id),policyRevision.get());
+            var e=executor(id);
+            return new TaskAssigneeAuthorityService.Target("0","client",e.ownerJiacn(),id,e.bindingId(),policyRevision.get());
         });
         external=mock(AgentExternalServicePolicyService.class);
         when(external.candidateIds(eq(S.owner()),eq("task"),isNull(),anyInt())).thenReturn(new AgentExternalServicePolicyService.CandidateIds(
                 List.of("a","b","c"),null));
         when(external.quoteTargets(eq(S.owner()),eq("task"),anyList(),anyBoolean())).thenAnswer(call->{
             List<String> ids=call.getArgument(2);
-            return ids.stream().map(id->new AgentExternalServicePolicyService.QuoteTarget(id,"owner-"+id,binding(id),policyRevision.get())).toList();
+            return ids.stream().map(this::executor).map(e->new AgentExternalServicePolicyService.QuoteTarget(
+                    e.agentId(),e.ownerJiacn(),e.bindingId(),policyRevision.get())).toList();
         });
         TaskDeliberationRuntimeLookup ready=scope->!offlineAgents.contains(scope.agentId());
         var identities=mock(AgentIdentityService.class);
@@ -108,8 +111,9 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
                 .thenAnswer(call->detached.get()?List.of():call.getArgument(3));
         when(identities.requireActiveIdentityForBinding(eq("0"),eq("client"),anyString(),anyLong(),anyString())).thenAnswer(call->{
             String agent=call.getArgument(4);
-            var identity=new AgentIdentityRegistryEntity().setOwnerJiacn("owner-"+agent).setCanonicalAgentId(agent)
-                    .setBindingId(binding(agent)).setLifecycleStatus("ACTIVE");
+            var e=executor(agent);
+            var identity=new AgentIdentityRegistryEntity().setOwnerJiacn(e.ownerJiacn()).setCanonicalAgentId(agent)
+                    .setBindingId(e.bindingId()).setLifecycleStatus("ACTIVE");
             identity.setTenantId("0"); identity.setClientId("client"); return identity;
         });
         policy=mock(TeamPolicy.class);
@@ -193,6 +197,9 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         recovery=new TeamRecovery(store,access,mandates,policy);
         tasks=new TeamTasks(access,store,policy,materials,operations,new TeamPreviews(policy,candidates,materials,plans,signing),mandates,work);
     }
+    private TeamState.Executor executor(String id) {
+        return rebindings.getOrDefault(id,new TeamState.Executor("0","client","owner-"+id,id,binding(id)));
+    }
     private void addRuntime(String id) {
         db.update("INSERT INTO agent_runtime VALUES ('0','client',?,?,?,?)","owner-"+id,id,binding(id),"Name-"+id);
     }
@@ -206,7 +213,9 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
                 "replacementPolicy",Map.of("enabled",false,"alternates",List.of(),"lockedSlots",List.of("copy"),"maxChanges",0,"expiresAtMs","0"));
     }
     private Map<String,Object> confirmBody() {
-        var view=tasks.post(S,PAYER,"PREVIEW",PREVIEW,"",preview());
+        return confirmBody(tasks.post(S,PAYER,"PREVIEW",PREVIEW,"",preview()));
+    }
+    private Map<String,Object> confirmBody(Map<String,Object> view) {
         assertEquals(true,view.get("available")); assertEquals("160",view.get("totalWen"));
         var body=new HashMap<>(view);
         body.keySet().retainAll(Set.of("taskVersion","requirementRevision","planId","planDigest","quoteId","assignments"));
@@ -471,6 +480,39 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         assertEquals(false,refused.get("available")); assertEquals(List.of("NOT_ELIGIBLE"),refused.get("reasons"));
         assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",command)).code());
         assertEquals(0,count("HELD")); assertEquals(0,count("work"));
+    }
+    @Test void sameOwnerNewBindingRejectsManualPreviewAtEqualPrice() {
+        rejectReboundPreview(preview(),"owner-a");
+    }
+    @Test void differentOwnerNewBindingRejectsRecommendedPreviewAtEqualPrice() {
+        var request=new HashMap<>(preview()); request.remove("preferences"); request.put("mode","RECOMMENDED");
+        rejectReboundPreview(request,"next-owner");
+    }
+    private void rejectReboundPreview(Map<String,Object> request,String owner) {
+        var old=confirmBody(tasks.post(S,PAYER,"PREVIEW",PREVIEW,"",request));
+        // Keep both capabilities, policy revision, route and price valid. Only the synthetic
+        // identity port and runtime projection move; an unavailable offer must not mask a stale binding.
+        var next=new TeamState.Executor("0","client",owner,"a",99);
+        rebindings.put("a",next);
+        assertEquals(1,db.update("UPDATE agent_runtime SET owner_jiacn=?,binding_id=? WHERE agent_id='a'",owner,next.bindingId()));
+        db.update("INSERT INTO agent_team_capability VALUES ('0','client',?,'a',?,'campaign:1','story','v1',?,1,1,1,10,0,?)",
+                owner,next.bindingId(),HASH,Long.MAX_VALUE);
+        when(money.previewAvailable(any(),anyString(),anyString(),anyString())).thenReturn(true);
+        assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->operations.lookup(S,PAYER,"PREVIEW",PREVIEW)).code());
+        assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->tasks.post(S,PAYER,"PREVIEW",PREVIEW,"",request)).code());
+        assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",old)).code());
+        verify(money,never()).previewAvailable(any(),any(),any(),any());
+        verify(money,never()).hold(any(),any(),any(),any());
+        assertNull(parent.get()); assertEquals(0,count("work")); assertEquals(0,count("HELD"));
+
+        var fresh=confirmBody(tasks.post(S,PAYER,"PREVIEW","new-binding-preview","",request));
+        assertEquals(old.get("assignments"),fresh.get("assignments"));
+        assertNotEquals(old.get("planDigest"),fresh.get("planDigest"));
+        var signed=tasks.post(S,PAYER,"CONFIRM","new-binding-confirm","",fresh);
+        assertEquals(signed,tasks.post(S,PAYER,"CONFIRM","new-binding-confirm","",fresh));
+        assertEquals(next,access.locked(S,(root,c)->c.frozen().target("story").executor()));
+        verify(money).hold(S.billing(),PAYER,"quote",(String)fresh.get("planDigest"));
+        assertEquals(1,count("HELD")); assertEquals(3,count("work"));
     }
     @Test void switchReopenedDoesNotRestorePreviewOrVisibleReceipt() {
         var command=confirmBody(); policyRevision.addAndGet(2);
