@@ -72,14 +72,14 @@ class TeamSupply {
     }
 
     private static final String ELIGIBILITY = " FROM economy_team_eligibility e";
-    static final String EARNINGS = ELIGIBILITY + " JOIN economy_account a"
+    static final String EARNINGS_JOIN = ELIGIBILITY + " JOIN economy_account a"
             + " ON a.tenant_id=e.tenant_id AND a.client_id=e.client_id AND a.account_id=e.account_id"
             + " AND a.owner_type=e.owner_type AND a.owner_id=e.owner_id AND a.currency='WEN' AND a.purpose='EARNINGS'"
             + " AND a.status='ACTIVE' AND a.allow_negative=0 AND a.balance_wen>=0";
     static final String SYNTHETIC_AGENT = " e.owner_type='AGENT' AND e.funds_class='SYNTHETIC_UNRESTRICTED'";
 
     void requireEarnings(Member member) {
-        id(one("SELECT e.account_id" + EARNINGS + " WHERE" + SYNTHETIC_AGENT
+        id(one("SELECT e.account_id" + EARNINGS_JOIN + " WHERE" + SYNTHETIC_AGENT
                 + " AND e.tenant_id=? AND e.client_id=? AND e.owner_id=? AND e.owner_jiacn=? AND e.binding_id=? FOR SHARE",
                 (r,i)->r.getString(1),tenant,client,member.agentId(),member.ownerJiacn(),member.bindingId()));
     }
@@ -111,7 +111,7 @@ class TeamSupply {
             for (var m : batch) Collections.addAll(args,m.slot(),m.agentId());
             // The head lookup intentionally has no eligibility, price, binding or validity filter.
             String sql = "SELECT o.slot_id,o.agent_id,o.owner_jiacn,o.binding_id,o.offer_id,e.account_id,o.valid_until_ms"
-                    + (selection ? ELIGIBILITY : EARNINGS)
+                    + (selection ? ELIGIBILITY : EARNINGS_JOIN)
                     + " JOIN economy_team_offer o ON o.tenant_id=e.tenant_id AND o.client_id=e.client_id"
                     + " AND o.agent_id=e.owner_id AND o.owner_jiacn=e.owner_jiacn AND o.binding_id=e.binding_id"
                     + " WHERE" + SYNTHETIC_AGENT + " AND o.tenant_id=? AND o.client_id=? AND o.template_id=?"

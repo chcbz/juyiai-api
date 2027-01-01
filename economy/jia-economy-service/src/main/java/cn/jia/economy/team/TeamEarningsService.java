@@ -31,7 +31,7 @@ public class TeamEarningsService implements TeamEarnings {
 
     // Follow the beneficiary's account index through the original funding lot. The charge's
     // terminal transaction can be the platform fee; only the slot journal identifies this credit.
-    private static final String CREDITS = "SELECT j.id,j.posted_at,j.status,j.signed_amount_wen" + TeamSupply.EARNINGS + " " + """
+    private static final String CREDITS = "SELECT j.id,j.posted_at,j.status,j.signed_amount_wen" + TeamSupply.EARNINGS_JOIN + " " + """
              JOIN economy_entry j ON j.tenant_id=e.tenant_id AND j.client_id=e.client_id AND j.account_id=e.account_id
              JOIN economy_transaction p ON p.tenant_id=j.tenant_id AND p.client_id=j.client_id AND p.transaction_id=j.transaction_id
              JOIN economy_escrow b ON b.tenant_id=p.tenant_id AND b.client_id=p.client_id
