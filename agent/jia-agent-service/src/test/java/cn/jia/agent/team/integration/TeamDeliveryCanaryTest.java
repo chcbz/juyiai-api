@@ -2084,9 +2084,72 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         }
         return consents;
     }
+    // Storage integration only. No native admission, execution, delivery or HTTP signature is implied.
+    @Test void twoProvidersReadOnlyTheirOwnPostedSplitAfterWithdrawal() throws Exception {
+        fresh=true;notice=true;reversePair=true;setup("owner-b","owner-a");startHttp(false);
+        var publisher=simultaneousPublication();
+        var providers=publishFirstOffers(publisher,false);
+        var change=providers.getFirst();var base=providers.getLast();
+        var members=List.of(new TeamBilling.Member("base",base.agent(),lead,binding(base.agent())),
+                new TeamBilling.Member("change",change.agent(),worker,binding(change.agent())));
+        var reader=services.getBean(TeamSupplyService.class);
+        java.util.function.Function<TeamScope,TeamBilling.Receipt> reserve=order->access.root(order,root->{
+            var quote=money.quote(order.billing(),PAYER,template(),sha(order.taskId()),members,Long.MAX_VALUE);
+            return money.hold(order.billing(),PAYER,quote.quoteId(),quote.planDigest());
+        });
+        var held=reserve.apply(scope);
+        var other=reserve.apply(otherOrder);
+        assertNotEquals(held.reserveTransactionId(),other.reserveTransactionId());
+        assertEquals(1680,balance("test-wallet"));
+        for (var c:providers) assertTrue(reader.earnings(c.owner(),c.agent(),null,1).rows().isEmpty());
+        var refund=access.root(otherOrder,root->money.release(otherOrder.billing()));
+        assertEquals(TeamBilling.State.RELEASED,refund.state());
+        assertEquals(refund,access.root(otherOrder,root->money.release(otherOrder.billing())));
+        for (var c:providers) {
+            assertTrue(reader.earnings(c.owner(),c.agent(),null,1).rows().isEmpty());
+            publisher.write(c.owner(),c.agent(),c.approval(),"stop-new-offers-01",c.digest(),1,false);
+        }
+        java.util.function.Supplier<TeamBilling.Receipt> settle=()->access.root(scope,root->money.captureSplit(
+                scope.billing(),held.allocationRevision(),held.allocationDigest(),"storage-delivery",1,HASH));
+        var paid=settle.get();
+        assertEquals(TeamBilling.State.CAPTURED,paid.state());assertEquals(paid,settle.get());
+        assertEquals(1840,balance("test-wallet"));
+        assertEquals(7,db.queryForObject("SELECT balance_wen FROM economy_account WHERE purpose='PLATFORM_FEE'",Long.class));
+        for (var c:providers) {
+            var page=reader.earnings(c.owner(),c.agent(),null,1);
+            assertNull(page.nextCursor());assertEquals(1,page.rows().size());
+            var row=page.rows().getFirst();assertEquals("POSTED",row.status());
+            assertEquals(c.equals(base)?96L:57L,row.netWen());assertEquals(balance("earn-"+c.agent()),row.netWen());
+            var peer=c.equals(base)?change:base;
+            assertEquals(404,assertThrows(TeamFailure.class,()->reader.earnings(peer.owner(),c.agent(),null,1)).status());
+        }
+        detach(base.agent());
+        assertEquals(404,assertThrows(TeamFailure.class,()->reader.earnings(base.owner(),base.agent(),null,1)).status());
+        assertEquals(57L,reader.earnings(change.owner(),change.agent(),null,1).rows().getFirst().netWen());
+    }
     private void concurrentFirstOffers(boolean rejectFirst) throws Exception {
         fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
         var service=simultaneousPublication();
+        var consents=publishFirstOffers(service,rejectFirst);
+        var first=consents.getFirst();var second=consents.getLast();
+        assertPublishedBy(rejectFirst?List.of(second.agent()):List.of(first.agent(),second.agent()));
+        try (var pool=Executors.newFixedThreadPool(2)) {
+            var start=new CyclicBarrier(2);
+            Callable<Map<String,Object>> withdraw=()->{
+                start.await(10,TimeUnit.SECONDS);
+                return service.write(second.owner(),second.agent(),second.approval(),"provider-withdraw-01",second.digest(),1,false);
+            };
+            var a=pool.submit(withdraw);var b=pool.submit(withdraw);
+            var withdrawn=a.get(25,TimeUnit.SECONDS);
+            assertEquals(withdrawn,b.get(25,TimeUnit.SECONDS));
+            assertEquals("2",withdrawn.get("revision"));assertEquals(false,withdrawn.get("accepted"));
+        }
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM economy_team_offer WHERE agent_id=?",Integer.class,second.agent()));
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_team_supply_receipt WHERE agent_id=?",Integer.class,second.agent()));
+        assertEquals(rejectFirst?"0":"1",service.terms(first.owner(),first.agent(),first.approval()).get("revision"));
+        assertUnsigned();
+    }
+    private List<Consent> publishFirstOffers(TeamSupplyService service,boolean rejectFirst) throws Exception {
         var consents=firstConsents(service);
         var first=consents.getFirst();var second=consents.getLast();
         if (rejectFirst) assertEquals(1,db.update("UPDATE economy_team_eligibility SET funds_class='RESTRICTED' "
@@ -2108,22 +2171,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             }
         }
         assertEquals(404,assertThrows(TeamFailure.class,()->service.receipt(first.owner(),second.agent(),second.approval(),FIRST_OFFER_KEY)).status());
-        assertPublishedBy(rejectFirst?List.of(second.agent()):List.of(first.agent(),second.agent()));
-        try (var pool=Executors.newFixedThreadPool(2)) {
-            var start=new CyclicBarrier(2);
-            Callable<Map<String,Object>> withdraw=()->{
-                start.await(10,TimeUnit.SECONDS);
-                return service.write(second.owner(),second.agent(),second.approval(),"provider-withdraw-01",second.digest(),1,false);
-            };
-            var a=pool.submit(withdraw);var b=pool.submit(withdraw);
-            var withdrawn=a.get(25,TimeUnit.SECONDS);
-            assertEquals(withdrawn,b.get(25,TimeUnit.SECONDS));
-            assertEquals("2",withdrawn.get("revision"));assertEquals(false,withdrawn.get("accepted"));
-        }
-        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM economy_team_offer WHERE agent_id=?",Integer.class,second.agent()));
-        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_team_supply_receipt WHERE agent_id=?",Integer.class,second.agent()));
-        assertEquals(rejectFirst?"0":"1",service.terms(first.owner(),first.agent(),first.approval()).get("revision"));
-        assertUnsigned();
+        return consents;
     }
     @Test void invalidEarningsRollBackSupplyBeforeProviderRetriesOriginal() throws Exception {
         setup("owner-b","owner-a"); startHttp(false);

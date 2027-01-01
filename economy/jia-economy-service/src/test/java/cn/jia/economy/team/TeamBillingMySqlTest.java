@@ -628,6 +628,40 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
         assertTrue(credits(STORY).isEmpty());
     }
 
+    @Test void postedCreditsRequireTheSameFinalReceiptAndEscrowDebit() {
+        var paid=capture(start(A));
+        assertEquals(paid.terminalTransactionId(),db.queryForObject(
+                "SELECT transaction_id FROM economy_transaction WHERE business_type='CAPTURE_FEE'",String.class));
+        for (String fault:List.of(
+                "UPDATE economy_task_charge SET terminal_transaction_id=reserve_transaction_id",
+                "UPDATE economy_task_charge SET amount_wen=159",
+                "UPDATE economy_task_charge SET escrow_version=1",
+                "UPDATE economy_escrow_funding_lot SET payer_account_id='other'",
+                "UPDATE economy_escrow_funding_lot SET amount_wen=159",
+                "UPDATE economy_escrow SET captured_wen=159,refunded_wen=1")) {
+            tx.executeWithoutResult(status->{
+                assertEquals(1,db.update(fault));
+                assertTrue(credits(COPY).isEmpty(),fault);
+                assertTrue(credits(STORY).isEmpty(),fault);
+                status.setRollbackOnly();
+            });
+        }
+        assertEquals(List.of(96L),credits(COPY));
+        assertEquals(List.of(57L),credits(STORY));
+        assertEquals(1,db.update("UPDATE economy_entry SET account_id='other' WHERE signed_amount_wen=-96"));
+        assertTrue(credits(COPY).isEmpty());
+        assertEquals(List.of(57L),credits(STORY));
+    }
+
+    @Test void zeroFeeLastPayoutIsAlsoTheTerminalWithoutHidingEarlierCredits() {
+        assertEquals(1,db.update("UPDATE economy_team_fee SET fee_bps=0"));
+        var paid=capture(start(A));
+        assertEquals(paid.terminalTransactionId(),db.queryForObject(
+                "SELECT transaction_id FROM economy_entry WHERE account_id='earn2'",String.class));
+        assertEquals(List.of(101L),credits(COPY));
+        assertEquals(List.of(59L),credits(STORY));
+    }
+
     @Test void onePayerTwoExternalProvidersOnlyReservationAndRefundReachAvailableLedger() {
         var partner=new Member("story","agt_"+"5".repeat(32),"partner",5);
         account("earn5","AGENT",partner.ownerJiacn(),partner.agentId(),partner.bindingId(),"EARNINGS",0);

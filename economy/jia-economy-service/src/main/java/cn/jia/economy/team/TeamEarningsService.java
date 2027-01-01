@@ -36,19 +36,28 @@ public class TeamEarningsService implements TeamEarnings {
              JOIN economy_transaction p ON p.tenant_id=j.tenant_id AND p.client_id=j.client_id AND p.transaction_id=j.transaction_id
              JOIN economy_escrow b ON b.tenant_id=p.tenant_id AND b.client_id=p.client_id
                 AND b.business_type='BOUNTY' AND b.business_id=p.business_id AND b.status='CAPTURED'
+                AND b.currency=p.currency AND b.captured_wen=b.gross_wen AND b.refunded_wen=0
              JOIN economy_escrow_funding_lot f ON f.tenant_id=b.tenant_id AND f.client_id=b.client_id AND f.escrow_id=b.escrow_id
+                AND f.currency=b.currency AND f.payer_account_id=b.payer_account_id AND f.amount_wen=b.gross_wen
              JOIN economy_team_terminal t ON t.tenant_id=f.tenant_id AND t.client_id=f.client_id
                 AND t.reserve_id=f.reserve_transaction_id AND t.outcome='CAPTURED'
              JOIN economy_team_allocation alloc ON alloc.tenant_id=t.tenant_id AND alloc.client_id=t.client_id AND alloc.reserve_id=t.reserve_id
                 AND alloc.revision_no=t.revision_no AND alloc.allocation_digest=t.allocation_digest AND alloc.task_id=p.business_id
              JOIN economy_task_charge c ON c.tenant_id=alloc.tenant_id AND c.client_id=alloc.client_id
                 AND c.owner_jiacn=alloc.owner_jiacn AND c.task_id=alloc.task_id AND c.reserve_transaction_id=t.reserve_id AND c.state='CAPTURED'
+                AND c.amount_wen=b.gross_wen AND c.escrow_version=b.version
+                AND CAST(c.terminal_transaction_id AS BINARY)=JSON_UNQUOTE(JSON_EXTRACT(t.journal_json,'$[last].transactionId'))
              JOIN economy_team_line l ON l.tenant_id=t.tenant_id AND l.client_id=t.client_id
                 AND l.reserve_id=t.reserve_id AND l.revision_no=t.revision_no AND l.account_id=e.account_id
                 AND l.agent_id=e.owner_id AND l.owner_jiacn=e.owner_jiacn AND l.binding_id=e.binding_id
              WHERE e.tenant_id=? AND e.client_id=? AND e.owner_jiacn=? AND e.owner_id=? AND e.binding_id=?
                 AND j.currency='WEN' AND j.status='POSTED' AND j.signed_amount_wen>0 AND j.signed_amount_wen=l.net_wen
                 AND p.currency='WEN' AND p.status='POSTED' AND p.business_type='PAY_AGENT' AND p.credit_total_wen=l.net_wen
+                AND p.debit_total_wen=l.net_wen AND p.entry_count=2
+                AND EXISTS (SELECT 1 FROM economy_entry debit
+                    WHERE debit.tenant_id=p.tenant_id AND debit.client_id=p.client_id AND debit.transaction_id=p.transaction_id
+                    AND debit.account_id=b.escrow_account_id AND debit.signed_amount_wen=-l.net_wen
+                    AND debit.currency=p.currency AND debit.status='POSTED')
                 AND JSON_CONTAINS(t.journal_json,JSON_OBJECT('slot',l.slot_id,'kind','PAY_AGENT','transactionId',j.transaction_id))
                 AND""" + TeamSupply.SYNTHETIC_AGENT;
 
