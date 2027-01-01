@@ -2719,7 +2719,14 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             for(String table:List.of("economy_task_charge","agent_task_execution_grant"))
                 assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table+" WHERE task_id=?",Integer.class,id));
             // A different provider's withdrawal must not invalidate B's original quote.
-            client.confirm(id,"compare-remaining",b,0,4);
+            int start=managed.frameCount(),otherStart=secondProvider.frameCount();
+            String point="/agent/tasks/"+id+"/point-and-deliberate",action="compare-remaining";
+            var body=client.command(id,b);
+            var initial=client.call(point,action,body,OWNER,PAYER,200,"E0");
+            assertEquals(SKILLED,initial.path("targetAgentId").asText());assertEquals(id,initial.path("taskId").asText());
+            verifyAdmittedDiscussion(client,id,b,point,action,body,initial);
+            receiveDiscussion(id,start,false);
+            assertEquals(otherStart,secondProvider.frameCount());
             assertEquals(1992,balance("test-wallet"));
             var version=request(path,"",null,OWNER,PAYER,200).get("taskVersion");
             var command=Map.<String,Object>of("expectedTaskVersion",version);
@@ -2730,7 +2737,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals(1996,balance("test-wallet"));
             assertEquals("RELEASED",db.queryForObject("SELECT state FROM economy_task_charge WHERE task_id=?",String.class,id));
             assertTrue(peer.call(Map.of("op","replay")).stream().noneMatch(row->"result".equals(row.get("kind"))));
-            System.out.println("DUAL_SUPPLY installs=2 matched=2 scopedWen=4,4 disabledRejected=1 originalSigned=1 releasedWen=4");
+            System.out.println("DUAL_SUPPLY installs=2 matched=2 scopedWen=4,4 disabledRejected=1 originalSigned=1 replied=1 otherFrames=0 releasedWen=4");
         }
     }
 
@@ -2948,13 +2955,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         return verifyAutomaticDiscussion(client,"format",id,price,5,4);
     }
 
-    // Fulfil the very same home order created before the external provider installed the skill.
-    private String deliverFormattedText(PointClient client,Map<String,Object> cold) throws Exception {
-        String text=QUICK_NOTICE;
-        int start=managed.frameCount();
-        String task=confirmQuickRequest(client,cold);
-        assertEquals(1977,balance("test-wallet"));
-        ResidentQueue.await("fifth dispatch",()->1==db.queryForObject(
+    private Map<String,Object> receiveDiscussion(String task,int start,boolean formatText) throws Exception {
+        ResidentQueue.await("single dispatch",()->1==db.queryForObject(
                 "SELECT COUNT(*) FROM chat_dispatch_outbox WHERE status='AWAITING_ACK'",Integer.class));
         var event=db.queryForMap("""
                 SELECT o.event_id,o.dispatch_id,b.admitted_request_id,b.assignment_revision FROM chat_dispatch_outbox o
@@ -2965,9 +2967,21 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 """,TENANT,OWNER,CLIENT,task,SKILLED);
         String dispatch=(String)event.get("dispatch_id"),request=(String)event.get("admitted_request_id");
         managed.exchangeDiscussion(start,Map.of((String)event.get("event_id"),dispatch));
-        var replies=managed.replyToDiscussions(List.of(dispatch),true);
+        var replies=managed.replyToDiscussions(List.of(dispatch),formatText);
         var turn=discussionTurns.getRequest(TENANT,OWNER,CLIENT,request).turns().getFirst();
         assertEquals(dispatch,turn.dispatchId());assertEquals(replies.get(dispatch),turn.finalMessageId());
+        return event;
+    }
+
+    // Fulfil the very same home order created before the external provider installed the skill.
+    private String deliverFormattedText(PointClient client,Map<String,Object> cold) throws Exception {
+        String text=QUICK_NOTICE;
+        int start=managed.frameCount();
+        String task=confirmQuickRequest(client,cold);
+        assertEquals(1977,balance("test-wallet"));
+        var event=receiveDiscussion(task,start,true);
+        String request=(String)event.get("admitted_request_id");
+        var turn=discussionTurns.getRequest(TENANT,OWNER,CLIENT,request).turns().getFirst();
         String result="# 通知\n\n"+text+"\n";
         assertEquals(result,db.queryForObject("""
                 SELECT m.content FROM chat_message m JOIN chat_typed_outcome o ON o.assistant_message_id=m.id
@@ -3096,12 +3110,22 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertDiscussionCount(count-1);
             discussionRelay.onApplicationReady(null);
         }
+        verifyAdmittedDiscussion(client,id,price,point,action,body,initial);
+        assertDiscussionCount(count,completed);
+        return id;
+    }
+    // The live relay can claim the bootstrap between POST and GET. Compare the stable grant
+    // across admission, then the entire admitted operation on replay.
+    private void verifyAdmittedDiscussion(PointClient client,String id,Map<?,?> price,String point,String action,
+            Map<String,Object> body,tools.jackson.databind.JsonNode initial) throws Exception {
         ResidentQueue.await("committed discussion admission",()->{
             assertTrue(discussionRelay.isRunning());return bootstrap.isRecoveryIdle();
         });
         var receipt=client.call(point+"/request",action,null,OWNER,PAYER,200,"E0");
         assertEquals("ADMITTED",receipt.path("bootstrapState").asText());
-        assertEquals(initial.path("grantId"),receipt.path("grantId"));
+        assertFalse(initial.path("grantId").asText().isBlank());
+        for(String field:List.of("taskId","targetAgentId","grantId","bootstrapId","assignmentRevision","inputs"))
+            assertEquals(initial.path(field),receipt.path(field),field);
         assertEquals(receipt,client.call(point,action,body,OWNER,PAYER,200,"E0"));
         assertEquals(1,db.queryForObject("""
                 SELECT COUNT(*) FROM economy_task_charge WHERE tenant_id=? AND client_id=? AND owner_jiacn=?
@@ -3111,8 +3135,6 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 SELECT COUNT(*) FROM chat_typed_admission WHERE tenant_id=? AND client_id=? AND owner_jiacn=?
                 AND task_id=? AND conversation_id=? AND request_id=? AND JSON_LENGTH(source_catalog_json)=0
                 """,Integer.class,TENANT,CLIENT,OWNER,id,receipt.path("conversationId").asText(),receipt.path("initialRequestId").asText()));
-        assertDiscussionCount(count,completed);
-        return id;
     }
 
     private ChatBountyBootstrapAdmissionService wireDiscussion(SqlSessionTemplate sql,AgentTaskMutationTransaction tx,AgentTaskMetaDaoImpl meta,
