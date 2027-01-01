@@ -287,7 +287,9 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
             var service = new AgentTaskExecutionGrantServiceImpl(
                     new AgentTaskExecutionGrantDaoImpl(sql.getMapper(AgentTaskExecutionGrantMapper.class)),
                     outbox, links, mock(PersonalWorkspaceDao.class), legacy, identities, roots,
-                    new ObjectMapper(), requirements, billing, meta, mock(cn.jia.agent.service.AgentHostingWorkAdmission.class),scopedEnrollment);
+                    new ObjectMapper(), requirements, billing, meta,
+                    new cn.jia.agent.hosting.HostingRentWorkAdmission(
+                            sql.getMapper(cn.jia.economy.mapper.EconomyHostingRentMapper.class), true), scopedEnrollment);
             service.setAssigneeAuthority(authority);
             // Live Agent transport is an external observation; SQL/money remains real here.
             service.setDeliberationRuntime(executor -> {
@@ -1550,6 +1552,61 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         httpPost("/cancel", body, "cancel-http", true, 200);
         httpPost("/cancel", body, "cancel-http", true, 200);
         assertCancelled();
+    }
+
+    @Test void pointHttpLeaseLossBeforeConfirmationRejectsOnlyNewWork() throws Exception {
+        startHttp();
+        expiredRelationship(); // quote already issued; now FINISHING
+        assertAssignmentAbsent();
+        pointExchange(false, 409, "TASK_QUOTE_UNAVAILABLE");
+        pointExchange(true, 404, "ASSIGNMENT_OPERATION_UNAVAILABLE");
+        assertAssignmentAbsent();
+        jdbc.update("UPDATE economy_hosting_lease SET status='ACTIVE',locked_at=NULL"); // paid through the past
+        pointExchange(false, 409, "TASK_QUOTE_UNAVAILABLE");
+        pointExchange(true, 404, "ASSIGNMENT_OPERATION_UNAVAILABLE");
+        assertAssignmentAbsent();
+    }
+
+    @Test void pointHttpLeaseLossAfterCommitKeepsOriginalReceiptAndOneHold() throws Exception {
+        var reads = operationReads;
+        var unavailable = new java.util.concurrent.atomic.AtomicBoolean(true);
+        operationReads = (scope, task, key) -> {
+            if (unavailable.getAndSet(false)) throw new AgentTaskDeliberationOperationReadService.ReadException(
+                    AgentTaskDeliberationOperationReadService.ReadException.Reason.SOURCE_UNAVAILABLE);
+            return reads.read(scope, task, key);
+        };
+        startHttp();
+        pointExchange(false, 503, "ASSIGNMENT_OPERATION_SOURCE_UNAVAILABLE");
+        assertEquals("HELD", charge());
+        expiredRelationship();
+        var receipt = pointExchange(true, 200, "E0");
+        assertFalse(receipt.path("grantId").asText().isBlank());
+        assertEquals(receipt, pointExchange(false, 200, "E0"));
+        assertEquals(50, wallet(independent));
+        assertEquals(1, count("economy_transaction"));
+        assertEquals(1, count("agent_task_execution_grant"));
+        assertEquals(1, count("agent_task_bounty_bootstrap_outbox"));
+    }
+
+    private tools.jackson.databind.JsonNode pointExchange(boolean lookup, int status, String code) throws Exception {
+        String route = "/point-and-deliberate" + (lookup ? "/request" : "");
+        var request = HttpRequest.newBuilder(URI.create(origin + "/agent/tasks/" + TASK + route))
+                .header("Authorization", "Bearer " + httpToken()).header("Idempotency-Key", "assign-http")
+                .header("X-Request-Id", "point-lease");
+        var json = new ObjectMapper();
+        if (!lookup) request.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(
+                json.writeValueAsString(Map.of("protocolVersion", 1, "requestId", "point-lease", "data", json.readTree(pointBody())))));
+        try (var client = HttpClient.newHttpClient()) {
+            var response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+            var envelope = json.readTree(response.body());
+            assertEquals(status, response.statusCode());
+            assertEquals(code, envelope.path("code").asText());
+            assertEquals(1, envelope.path("protocolVersion").asInt());
+            assertEquals("point-lease", envelope.path("requestId").asText());
+            assertFalse(response.body().contains("HOSTING_RENT"));
+            assertTrue(response.headers().allValues("Cache-Control").stream().anyMatch(v -> v.contains("no-store")));
+            return envelope.path("data");
+        }
     }
 
     @Test void realHttpInsufficientBalanceAndFailedAssignmentNeverPartiallyCommit() throws Exception {
