@@ -3501,7 +3501,7 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
                 new PersonalWorkspaceServiceImpl(workspace.files(),mock(PersonalWorkspaceStorage.class),mock(PersonalWorkspaceWriteService.class)));
         var policy=mock(ScopedGroupPolicies.class);when(policy.read(any(),anyList(),anyBoolean())).thenReturn(Map.of());
         var baseline=mock(cn.jia.economy.task.GroupBudgetQuotes.class);
-        independentQuoteController=cn.jia.agent.service.recommendation.QuoteHttpTestWiring.scoped(roots,batches,requirements,assignment,candidates,materials,billing,scopedProfiles,scopedSpecs,scopedRoutes,policy,baseline);
+        independentQuoteController=cn.jia.agent.service.recommendation.QuoteHttpTestWiring.scoped(roots,batches,requirements,assignment,candidates,materials,billing,scopedProfiles,scopedSpecs,scopedRoutes,policy,baseline,org.mockito.Mockito.mock(cn.jia.agent.hosting.HostingRentWorkAdmission.class));
         startHttp();var json=new ObjectMapper();String token=httpToken();int before=count("economy_task_quote");
         try(var client=HttpClient.newHttpClient()){
             String body=json.writeValueAsString(Map.of("protocolVersion",1,"requestId","scope-quote","data",Map.of("expectedTaskVersion","0","agentIds",List.of(AGENT))));

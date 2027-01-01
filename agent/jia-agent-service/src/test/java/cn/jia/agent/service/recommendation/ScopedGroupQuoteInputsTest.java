@@ -132,7 +132,7 @@ class ScopedGroupQuoteInputsTest {
                 result.add(new TaskBillingService.StoredQuote("tq_s1_"+snapshot.binding().agentId(),snapshot.amountWen()));}
             return result;
         });
-        var app=new IndependentTaskQuotes(intents,new CandidateGroupOffers(prices,billing),old,f.service);
+        var app=new IndependentTaskQuotes(intents,new CandidateGroupOffers(prices,billing,org.mockito.Mockito.mock(cn.jia.agent.hosting.HostingRentWorkAdmission.class)),old,f.service);
         var result=app.quote(ACTOR,"task","key",f.fresh.intent());
         assertEquals(List.of("a","b","c","d"),result.quotes().stream().map(TaskQuoteBatches.Item::agentId).toList());
         assertEquals(List.of("7","12","1"),result.quotes().subList(0,3).stream().map(q->q.amount().amountMinor()).toList());
@@ -259,7 +259,7 @@ class ScopedGroupQuoteInputsTest {
         var read=f.service.read(f.fresh);var prices=mock(GroupBudgetQuotes.class);var billing=mock(TaskBillingService.class);var key=new GroupBudgetQuotes.Key(policy.group().key());
         when(prices.prepare(any(),anySet())).thenReturn(Map.of(key,new GroupBudgetQuotes.Mean(new GroupBudgetQuotes.Pin(key,1,1,1,H,policy.policy().sha(),2,new BigDecimal("0.14")),7)));
         when(billing.storeOffersBatch(any(),anyString(),anyList())).thenAnswer(c->{List<TaskBillingService.OfferWrite> writes=c.getArgument(2);var snapshot=((TaskBillingService.ScopedWrite)writes.getFirst()).snapshot();assertEquals(1,snapshot.amountWen());assertEquals(TaskQuoteBatches.Reason.NO_BASELINE,snapshot.basis().reason());return List.of(new TaskBillingService.StoredQuote("fallback",1));});
-        var offers=new CandidateGroupOffers(prices,billing);assertEquals("1",offers.issue(offers.prepare(f.fresh,read.bases()),"batch").getFirst().amount().amountMinor());
+        var offers=new CandidateGroupOffers(prices,billing,org.mockito.Mockito.mock(cn.jia.agent.hosting.HostingRentWorkAdmission.class));assertEquals("1",offers.issue(offers.prepare(f.fresh,read.bases()),"batch").getFirst().amount().amountMinor());
         verify(prices,never()).lockSelected(any(),anyCollection());
     }
     @Test void corruptApprovalOrCrossSessionReportIsNotMissingPriceFallback(){

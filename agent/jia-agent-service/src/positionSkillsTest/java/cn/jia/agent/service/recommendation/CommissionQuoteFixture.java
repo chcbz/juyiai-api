@@ -12,6 +12,6 @@ public final class CommissionQuoteFixture {
         when(policies.quoteTargets(any(),anyString(),eq(List.of("agent")),anyBoolean())).thenReturn(
                 List.of(new AgentExternalServicePolicyService.QuoteTarget("agent","owner",1,0)));
         var intents=new TaskQuoteIntentService(roots,batches,requirements,grants,policies,mock(RecommendationMaterials.class));
-        return new IndependentTaskQuotes(intents,new CandidateGroupOffers(mock(GroupBudgetQuotes.class),billing),null,null);
+        return new IndependentTaskQuotes(intents,new CandidateGroupOffers(mock(GroupBudgetQuotes.class),billing,org.mockito.Mockito.mock(cn.jia.agent.hosting.HostingRentWorkAdmission.class)),null,null);
     }
 }

@@ -1,5 +1,6 @@
 package cn.jia.agent.service.recommendation;
 
+import cn.jia.agent.hosting.HostingRentWorkAdmission;
 import cn.jia.economy.common.Money;
 import cn.jia.economy.pricing.GroupMeanPricing;
 import cn.jia.economy.task.*;
@@ -61,7 +62,10 @@ final class CandidateGroupOffers {
         private Prepared(TaskQuoteIntentService.Fresh fresh,List<Offer> offers){this.fresh=fresh;this.offers=List.copyOf(offers);}
     }
     private final GroupBudgetQuotes estimates;private final TaskBillingService billing;
-    CandidateGroupOffers(GroupBudgetQuotes estimates,TaskBillingService billing){this.estimates=estimates;this.billing=billing;}
+    private final HostingRentWorkAdmission hosting;
+    CandidateGroupOffers(GroupBudgetQuotes estimates,TaskBillingService billing,HostingRentWorkAdmission hosting){
+        this.estimates=estimates;this.billing=billing;this.hosting=hosting;
+    }
     Prepared prepare(TaskQuoteIntentService.Fresh fresh,Map<String,Basis> bases){
         var agents=fresh.intent().agentIds();
         if(!agents.equals(fresh.candidates().stream().map(t->t.agent()).toList()) || !bases.keySet().equals(Set.copyOf(agents)))
@@ -96,8 +100,15 @@ final class CandidateGroupOffers {
         var fresh=prepared.fresh;var facts=fresh.facts();var task=fresh.key().task();var writes=new ArrayList<TaskBillingService.OfferWrite>();
         var pins=new LinkedHashSet<GroupBudgetQuotes.Pin>();var summaries=new HashMap<String,TaskQuoteBatches.Summary>();
         var scope=fresh.confirmedScope();
+        // Only a new winning intent observes admission. Never turn a temporary denial into
+        // a capability verdict or a fallback price. Assignment still locks and rechecks.
+        var priced=prepared.offers.stream().filter(o->!(o.basis() instanceof Unavailable)).map(Offer::agent).toList();
+        var denied=hosting.unavailableForNewWork(task.scope().tenantId(),task.scope().clientId(),priced);
+        var unavailable=new HashMap<String,TaskQuoteBatches.Reason>();
         for(var o:prepared.offers){
-            if(o.basis() instanceof Unavailable)continue;
+            if(o.basis() instanceof Unavailable)unavailable.put(o.agent(),TaskQuoteBatches.Reason.CAPABILITY_MISMATCH);
+            else if(denied.contains(o.agent()))unavailable.put(o.agent(),TaskQuoteBatches.Reason.CANDIDATE_UNAVAILABLE);
+            if(unavailable.containsKey(o.agent()))continue;
             var bind=new TaskBillingService.Binding(facts.requirementRevision(),facts.requirementSha256(),facts.inputSnapshotSha256(),o.agent(),batch);
             if(scope!=null){
                 var scopePin=new ScopedTaskQuoteSnapshot.ScopePin(scope.requirementRevision(),scope.requirementSha256(),scope.scopeSha256(),scope.inputSnapshotDigest());
@@ -123,8 +134,9 @@ final class CandidateGroupOffers {
         if(stored.size()!=writes.size())throw new IllegalStateException("Incomplete quote batch");
         var items=new ArrayList<TaskQuoteBatches.Item>();int storedIndex=0;
         for(var offer:prepared.offers){
-            if(offer.basis() instanceof Unavailable){
-                items.add(new TaskQuoteBatches.Item(offer.agent(),TaskQuoteBatches.State.UNAVAILABLE,null,batch,null,TaskQuoteBatches.Reason.CAPABILITY_MISMATCH,null));
+            var reason=unavailable.get(offer.agent());
+            if(reason!=null){
+                items.add(new TaskQuoteBatches.Item(offer.agent(),TaskQuoteBatches.State.UNAVAILABLE,null,batch,null,reason,null));
             }else{
                 var row=stored.get(storedIndex++);
                 items.add(new TaskQuoteBatches.Item(offer.agent(),TaskQuoteBatches.State.AVAILABLE,row.quoteId(),batch,Money.wen(row.amountWen()),null,summaries.get(offer.agent())));

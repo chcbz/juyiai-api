@@ -2,6 +2,7 @@ package cn.jia.agent.api;
 
 import cn.jia.agent.exception.PersonalWorkspaceException;
 import cn.jia.agent.service.recommendation.AssigneeRecommendationService;
+import cn.jia.economy.task.TaskQuoteBatches;
 import cn.jia.core.config.ApiEnvelopeAdvice;
 import cn.jia.core.context.*;
 import cn.jia.core.filter.RequestIdFilter;
@@ -49,6 +50,24 @@ class AssigneeRecommendationControllerTest {
         when(app.quote(any(),eq("task"),eq("key"),eq(intent))).thenThrow(new cn.jia.agent.service.TaskFeatureEncoder.InvalidResult(),new cn.jia.agent.service.TaskFeatureEncoder.Unavailable());
         api.perform(post("/agent/tasks/task/quotes").principal(login).contentType(MediaType.APPLICATION_JSON).content(body).header("Idempotency-Key","key")).andExpect(status().isBadGateway()).andExpect(jsonPath("$.code").value("QUOTE_FEATURE_INVALID"));
         api.perform(post("/agent/tasks/task/quotes").principal(login).contentType(MediaType.APPLICATION_JSON).content(body).header("Idempotency-Key","key")).andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("QUOTE_FEATURE_UNAVAILABLE"));
+    }
+    @Test void candidateAvailabilityMatchesSharedWebQuoteFixture() throws Exception {
+        var app=mock(cn.jia.agent.service.recommendation.IndependentTaskQuotes.class);
+        var api=MockMvcBuilders.standaloneSetup(new IndependentTaskQuoteController(app)).setMessageConverters(new JacksonJsonHttpMessageConverter())
+                .setControllerAdvice(new ApiEnvelopeAdvice()).addFilters(new RequestIdFilter()).build();
+        var intent=new TaskQuoteBatches.Intent("7",List.of("a","b"));
+        var denied=new TaskQuoteBatches.Item("a",TaskQuoteBatches.State.UNAVAILABLE,null,"batch",null,TaskQuoteBatches.Reason.CANDIDATE_UNAVAILABLE,null);
+        var priced=new TaskQuoteBatches.Item("b",TaskQuoteBatches.State.AVAILABLE,"quote-b","batch",cn.jia.economy.common.Money.wen(7),null,
+                new TaskQuoteBatches.Summary("GROUP_MEAN","1",3,"PUBLISHED"));
+        when(app.quote(any(),eq("task"),eq("key"),eq(intent))).thenReturn(new TaskQuoteBatches.Result("task","7",1000,List.of(denied,priced)));
+        var mapper=new tools.jackson.databind.ObjectMapper();
+        var body=java.util.Map.of("protocolVersion",1,"requestId","quote-test","data",intent);
+        var response=api.perform(post("/agent/tasks/task/quotes").principal(login).contentType(MediaType.APPLICATION_JSON)
+                .content(mapper.writeValueAsBytes(body)).header("Idempotency-Key","key").header("X-Request-Id","quote-test"))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        try(var fixture=getClass().getResourceAsStream("/billing/task-quote-availability.json")){
+            org.junit.jupiter.api.Assertions.assertEquals(mapper.readTree(fixture),mapper.readTree(response.getContentAsByteArray()));
+        }
     }
     @Test void quoteRequirementErrorsStayDistinctFromEncoderAndPerCandidateFailures()throws Exception {
         var app=mock(cn.jia.agent.service.recommendation.IndependentTaskQuotes.class);

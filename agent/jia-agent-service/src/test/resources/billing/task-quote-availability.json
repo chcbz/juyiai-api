@@ -1,0 +1,31 @@
+{
+  "protocolVersion": 1,
+  "requestId": "quote-test",
+  "code": "E0",
+  "msg": "ok",
+  "data": {
+    "taskId": "task",
+    "taskVersion": "7",
+    "observedAt": 1000,
+    "quotes": [
+      {
+        "agentId": "a",
+        "state": "UNAVAILABLE",
+        "quoteId": null,
+        "recommendationId": "batch",
+        "amount": null,
+        "unavailableReason": "CANDIDATE_UNAVAILABLE",
+        "estimateSummary": null
+      },
+      {
+        "agentId": "b",
+        "state": "AVAILABLE",
+        "quoteId": "quote-b",
+        "recommendationId": "batch",
+        "amount": { "amountMinor": "7", "currency": "WEN" },
+        "unavailableReason": null,
+        "estimateSummary": { "method": "GROUP_MEAN", "version": "1", "sampleCount": 3, "qualityStatus": "PUBLISHED" }
+      }
+    ]
+  }
+}

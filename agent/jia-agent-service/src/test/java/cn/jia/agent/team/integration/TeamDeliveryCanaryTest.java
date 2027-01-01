@@ -656,7 +656,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             var baseline=transactional(new cn.jia.economy.service.impl.GroupBudgetQuotesService(
                     sql.getMapper(cn.jia.economy.mapper.GroupBaselineMapper.class)),cn.jia.economy.task.GroupBudgetQuotes.class);
             quotes=QuoteHttpTestWiring.scoped(tx,batches,requirements,catalogue,external,inputs,billing,
-                    pricing.profiles,pricing.specs,pricing.routes,pricing.policies,baseline);
+                    pricing.profiles,pricing.specs,pricing.routes,pricing.policies,baseline,hosting);
             createOrdinaryTask(env);
         }
         assertEquals(3,policy.newOrder(scope).maxMembers());

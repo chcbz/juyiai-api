@@ -140,7 +140,7 @@ class TaskQueryVectorsTest {
                 var tags=new java.util.TreeMap<String,String>();c.getLowCardinalityKeyValues().forEach(k->tags.put(k.getKey(),k.getValue()));assertEquals(java.util.Set.of("stage","outcome"),tags.keySet());stages.add(tags.get("stage")+":"+tags.get("outcome"));
             }
         });
-        var app=new IndependentTaskQuotes(intents,new CandidateGroupOffers(org.mockito.Mockito.mock(cn.jia.economy.task.GroupBudgetQuotes.class),billing),org.mockito.Mockito.mock(RegisteredGroupQuoteInputs.class),org.mockito.Mockito.mock(ScopedGroupQuoteInputs.class),java.util.Optional.of(registry));var intent=new TaskQuoteBatches.Intent("3",List.of("b","a"));
+        var app=new IndependentTaskQuotes(intents,new CandidateGroupOffers(org.mockito.Mockito.mock(cn.jia.economy.task.GroupBudgetQuotes.class),billing,org.mockito.Mockito.mock(cn.jia.agent.hosting.HostingRentWorkAdmission.class)),org.mockito.Mockito.mock(RegisteredGroupQuoteInputs.class),org.mockito.Mockito.mock(ScopedGroupQuoteInputs.class),java.util.Optional.of(registry));var intent=new TaskQuoteBatches.Intent("3",List.of("b","a"));
         var task=new TaskBillingService.Task(OWNER.scope(),OWNER.ownerJiacn(),"task");var key=new TaskQuoteBatches.Key(task,OWNER.actorId(),"key");
         var facts=new QuoteFeaturePreparation.LocalFacts(1,"a".repeat(64),"b".repeat(64),List.of(),null,null);
         var targets=intent.agentIds().stream().map(id->new cn.jia.agent.service.AgentExternalServicePolicyService.QuoteTarget(id,"owner",7,0)).toList();
@@ -158,7 +158,7 @@ class TaskQueryVectorsTest {
         assertEquals(List.of("intent_features:ok","configuration:ok","baseline:ok","finish:ok","intent_features:ok","intent_features:error"),stages);
     }
     @Test void structuredBatchSharesGroupReadButNeverSharesQuoteOrExecutionCommitments(){
-        var groups=mock(cn.jia.economy.task.GroupBudgetQuotes.class);var billing=mock(TaskBillingService.class);var offers=new CandidateGroupOffers(groups,billing);
+        var groups=mock(cn.jia.economy.task.GroupBudgetQuotes.class);var billing=mock(TaskBillingService.class);var offers=new CandidateGroupOffers(groups,billing,org.mockito.Mockito.mock(cn.jia.agent.hosting.HostingRentWorkAdmission.class));
         var task=new TaskBillingService.Task(OWNER.scope(),OWNER.ownerJiacn(),"task");var intent=new TaskQuoteBatches.Intent("3",List.of("a","b","c"));
         var targets=intent.agentIds().stream().map(id->new cn.jia.agent.service.AgentExternalServicePolicyService.QuoteTarget(id,"owner",7,0)).toList();
         var sha="a".repeat(64);var facts=new QuoteFeaturePreparation.LocalFacts(1,sha,sha,List.of(),null,"edit");
@@ -202,7 +202,7 @@ class TaskQueryVectorsTest {
     }
     @Test void scopedOffersShareWholeGroupAndPreserveUnavailableCandidateWithoutInventingExecution(){
         var f=scopedOffersFixture();var groups=mock(cn.jia.economy.task.GroupBudgetQuotes.class);var billing=mock(TaskBillingService.class);
-        var service=new CandidateGroupOffers(groups,billing);var group=f.group();var key=new cn.jia.economy.task.GroupBudgetQuotes.Key(group.key());
+        var service=new CandidateGroupOffers(groups,billing,org.mockito.Mockito.mock(cn.jia.agent.hosting.HostingRentWorkAdmission.class));var group=f.group();var key=new cn.jia.economy.task.GroupBudgetQuotes.Key(group.key());
         var pin=new cn.jia.economy.task.GroupBudgetQuotes.Pin(key,3,4,5,"b".repeat(64),group.policySha(),2,new java.math.BigDecimal("0.14"));
         var mean=new cn.jia.economy.task.GroupBudgetQuotes.Mean(pin,7);
         when(groups.prepare(OWNER.scope(),java.util.Set.of(key))).thenReturn(Map.of(key,mean));
@@ -231,9 +231,32 @@ class TaskQueryVectorsTest {
         ordered.verify(groups).lockSelected(OWNER.scope(),java.util.Set.of(pin));ordered.verify(billing).storeOffersBatch(any(),any(),any());
         verifyNoMoreInteractions(groups,billing);
     }
+    @Test void temporaryDenialAfterPreparationDoesNotShiftAnotherCandidatesPrice(){
+        var f=scopedOffersFixture();var groups=mock(cn.jia.economy.task.GroupBudgetQuotes.class);var billing=mock(TaskBillingService.class);
+        var hosting=mock(cn.jia.agent.hosting.HostingRentWorkAdmission.class);
+        var service=new CandidateGroupOffers(groups,billing,hosting);
+        var key=new cn.jia.economy.task.GroupBudgetQuotes.Key(f.group().key());
+        var pin=new cn.jia.economy.task.GroupBudgetQuotes.Pin(key,3,4,5,"b".repeat(64),f.group().policySha(),2,new java.math.BigDecimal("0.14"));
+        when(groups.prepare(OWNER.scope(),java.util.Set.of(key))).thenReturn(Map.of(key,new cn.jia.economy.task.GroupBudgetQuotes.Mean(pin,7)));
+        var price=new CandidateGroupOffers.ScopedGroup(f.group(),f.profile(),2);
+        var prepared=service.prepare(f.fresh(),Map.of("a",price,"b",new CandidateGroupOffers.Unavailable(),"c",price,"d",price));
+        verifyNoInteractions(hosting);
+        when(hosting.unavailableForNewWork("0","client",List.of("a","c","d"))).thenReturn(java.util.Set.of("a","d"));
+        when(billing.storeOffersBatch(eq(f.fresh().key().task()),eq(OWNER.actorId()),any())).thenAnswer(call->{
+            List<TaskBillingService.OfferWrite> writes=call.getArgument(2);
+            assertEquals(List.of("c"),writes.stream().map(w->w.binding().agentId()).toList());
+            return List.of(new TaskBillingService.StoredQuote("qc",7));
+        });
+        var rows=service.issue(prepared,"batch");
+        assertEquals(TaskQuoteBatches.Reason.CANDIDATE_UNAVAILABLE,rows.getFirst().unavailableReason());
+        assertEquals(TaskQuoteBatches.Reason.CAPABILITY_MISMATCH,rows.get(1).unavailableReason());
+        assertEquals("qc",rows.get(2).quoteId());assertEquals("7",rows.get(2).amount().amountMinor());
+        assertEquals(TaskQuoteBatches.Reason.CANDIDATE_UNAVAILABLE,rows.getLast().unavailableReason());
+        verify(groups).lockSelected(OWNER.scope(),java.util.Set.of(pin));
+    }
     @Test void scopedOffersRejectIncompleteShapesAndNeverWriteAllUnavailableBatch(){
         var f=scopedOffersFixture();var groups=mock(cn.jia.economy.task.GroupBudgetQuotes.class);var billing=mock(TaskBillingService.class);
-        var service=new CandidateGroupOffers(groups,billing);var denied=new CandidateGroupOffers.Unavailable();
+        var service=new CandidateGroupOffers(groups,billing,org.mockito.Mockito.mock(cn.jia.agent.hosting.HostingRentWorkAdmission.class));var denied=new CandidateGroupOffers.Unavailable();
         var bases=new java.util.HashMap<String,CandidateGroupOffers.Basis>();for(var id:f.fresh().intent().agentIds())bases.put(id,denied);
         var rows=service.issue(service.prepare(f.fresh(),bases),"batch");assertEquals(4,rows.size());
         assertTrue(rows.stream().allMatch(r->r.state()==TaskQuoteBatches.State.UNAVAILABLE));verifyNoInteractions(groups,billing);
