@@ -1674,7 +1674,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var env=services.getEnvironment();
         var rows=new ObjectMapper().readTree(env.getRequiredProperty(key));
         for (var row:rows) if ("approved-a".equals(row.path("approvalId").asText()))
-            ((com.fasterxml.jackson.databind.node.ObjectNode)row).put("bindingId","99");
+            ((tools.jackson.databind.node.ObjectNode)row).put("bindingId","99");
         env.getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("retired",Map.of(key,rows.toString())));
         request(path,"",null,worker,subject,404);
         request(list,"",null,lead,"user-"+lead,404);
