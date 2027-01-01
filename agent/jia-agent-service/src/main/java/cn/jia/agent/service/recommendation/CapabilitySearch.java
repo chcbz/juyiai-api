@@ -47,7 +47,6 @@ final class CapabilitySearch {
             view.pit = open.id();
             if (open.shards() != null && open.shards().failed().intValue() != 0) throw new IOException("partial PIT");
             boolean vectorsComplete = true;
-            String physicalIndex = null;
             for (var batch : batches) {
                 var coverage = view.search(batch.coverage());
                 var total = coverage.hits().total();
@@ -61,8 +60,8 @@ final class CapabilitySearch {
                 if (buckets.size() != 1 || buckets.getFirst().docCount() != total.value())
                     return unavailable(candidates, "CAPABILITY_INDEX_INCOMPLETE");
                 var index = buckets.getFirst().key().stringValue();
-                if (physicalIndex != null && !physicalIndex.equals(index)) return unavailable(candidates, "CAPABILITY_INDEX_INCOMPLETE");
-                physicalIndex = index;
+                if (view.physicalIndex != null && !view.physicalIndex.equals(index)) return unavailable(candidates, "CAPABILITY_INDEX_INCOMPLETE");
+                view.physicalIndex = index;
                 var count = coverage.aggregations().get("encoded");
                 if (count == null || !count.isFilter() || count.filter().docCount() != total.value()) vectorsComplete = false;
                 readRanked(view,batch,text,null,lexical);
@@ -93,7 +92,7 @@ final class CapabilitySearch {
         try {
             var res=view.search(batch.ranked(text,vector));
             if(vector!=null && res.hits().hits().size()!=batch.agents.size()) throw new IOException("incomplete vector groups");
-            batch.collect(res,into); outcome="ok";
+            batch.collect(res,view.physicalIndex,into); outcome="ok";
         } finally { span.lowCardinalityKeyValue("outcome",outcome).stop(); }
     }
     private Result unavailable(Set<String> ids, String reason) {
@@ -106,6 +105,7 @@ final class CapabilitySearch {
         private final ElasticsearchClient es;
         View(ElasticsearchClient es) { this.es = es; }
         String pit;
+        String physicalIndex;
         SearchResponse<Void> search(Map<String,Object> query) throws IOException {
             var body = new LinkedHashMap<>(query); body.put("pit", Map.of("id", pit, "keep_alive", KEEP_ALIVE));
             var request = new SearchRequest.Builder().allowPartialSearchResults(false)
@@ -153,11 +153,12 @@ final class CapabilitySearch {
             return Map.of("size",agents.size(),"_source",false,"track_total_hits",false,"query",query,
                     "collapse",Map.of("field","agent_id"),"sort",List.of(Map.of("_score",Map.of("order","desc")),Map.of("evidence_key",Map.of("order","asc"))));
         }
-        void collect(SearchResponse<Void> response, List<CandidateRankFusion.Hit> hits) throws IOException {
+        void collect(SearchResponse<Void> response, String physicalIndex, List<CandidateRankFusion.Hit> hits) throws IOException {
             var seen = new HashSet<String>();
             for (var h : response.hits().hits()) {
                 var doc = docs.get(h.id());
-                if (doc == null || h.score() == null || !Double.isFinite(h.score()) || !seen.add(doc.agentId()))
+                if (doc == null || !physicalIndex.equals(h.index()) || h.score() == null
+                        || !Double.isFinite(h.score()) || !seen.add(doc.agentId()))
                     throw new IOException("invalid grouped search result");
                 hits.add(new CandidateRankFusion.Hit(doc.agentId(), doc.evidenceKey(), h.score(),h.index()));
             }

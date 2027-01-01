@@ -9,9 +9,8 @@ import org.springframework.stereotype.Component;
 import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
-import java.util.Set;
 
 /** Background repair writes to the fixed physical generation, not a re-resolved alias.
  * No automatic index creation, refresh, or mutation of chat-memory data. */
@@ -43,34 +42,37 @@ final class CapabilityIndexWriter {
         var missing=new java.util.ArrayList<CapabilityDocuments.Doc>();
         for (int start = 0; start < docs.size(); start += 128) {
             var batch = docs.subList(start, Math.min(docs.size(), start + 128));
-            var complete = completeIds(batch.stream().map(c -> c.doc().id()).toList(),requireVector);
+            var indexed = indexedDocuments(batch.stream().map(c -> c.doc().id()).toList());
             for (var citation : batch) {
                 var doc = citation.doc();
-                if (!complete.contains(doc.id())) {
-                    publishText(doc);
-                    if(requireVector)missing.add(doc);
-                }
+                var state = indexed.get(doc.id());
+                if (state == null) publishText(doc);
+                if (requireVector && state != Indexed.ENCODED) missing.add(doc);
             }
         }
         for(var doc:missing)publishVector(doc,encoder.encode(doc.text()));
     }
+    enum Indexed { TEXT, ENCODED }
+    // Content-addressed text survives a failed encoding. Retry only the missing vector,
+    // not a conflicting create for every document that was already published.
     // A failed item is not a missing vector. Let the durable job retry instead of re-encoding it.
-    Set<String> completeIds(List<String> ids, boolean requireVector) throws IOException {
+    Map<String,Indexed> indexedDocuments(List<String> ids) throws IOException {
         var items = clients.getObject().mget(b -> b.index(GENERATION + "_write")
                 .ids(ids).sourceIncludes("encoded"), Map.class).docs();
         if (items.size() != ids.size()) throw new IOException("Incomplete capability multi-get");
-        var complete = new HashSet<String>();
+        var indexed = new HashMap<String,Indexed>();
         for (int i = 0; i < items.size(); i++) {
             var item = items.get(i);
             if (!item.isResult() || !ids.get(i).equals(item.result().id())) {
                 throw new IOException("Failed or misaligned capability multi-get item");
             }
             var row = item.result();
-            if (row.found() && (!requireVector || row.source() != null && Boolean.TRUE.equals(row.source().get("encoded")))) {
-                complete.add(row.id());
+            if (row.found()) {
+                boolean encoded = row.source() != null && Boolean.TRUE.equals(row.source().get("encoded"));
+                indexed.put(row.id(), encoded ? Indexed.ENCODED : Indexed.TEXT);
             }
         }
-        return complete;
+        return indexed;
     }
     boolean encoded(CapabilityDocuments.Doc doc) throws IOException {
         // Dense vectors may be excluded from ES _source. Atomically store a small completion marker with the vector.
