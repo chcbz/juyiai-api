@@ -1203,7 +1203,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(2,db.queryForObject("select count(*) from agent_task_member where member_status='accepted'",Integer.class));
         assertEquals(3,db.queryForObject("select count(*) from agent_task_work_item where work_type='team_plan_1'",Integer.class));
     }
-    private void finishSignedOrder() throws Exception {
+    private void finishSignedOrder() throws Exception { finishSignedOrder("RECOMMENDED"); }
+    private void finishSignedOrder(String expectedMode) throws Exception {
         String a="agt_"+"a".repeat(32),b="agt_"+"b".repeat(32),c="agt_"+"c".repeat(32),d="agt_"+"d".repeat(32);
         assertEquals(1,db.queryForObject("select count(*) from agent_task_execution_grant where state='ACTIVE'",Integer.class));
         if (resident) {
@@ -1214,7 +1215,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             ResidentQueue.await("init and two independent claims",()->phase("CLAIMED")==2);
         } else assertEquals(TeamWakeups.Outcome.INITIALIZED,recovery.process(recovery.due(TENANT,CLIENT,TeamWakeups.Kind.INIT,1).getFirst()));
         var snapshot=request("","",null,OWNER,PAYER,200);assertEquals("HELD",snapshot.get("holdState"));
-        if (fresh) assertEquals("RECOMMENDED",snapshot.get("mode"));
+        if (fresh) assertEquals(expectedMode,snapshot.get("mode"));
         if (cancelOnly && !dropConsumeAck) assertReconnect(b,snapshot.get("eventVersion"));
         assertEquals(trio?4:3,((List<?>)snapshot.get("nodes")).size());assertEquals("2",snapshot.get("controlVersion"));
         request("","",null,"other","other",404);request("","",null,OWNER,"other",404);
@@ -2078,6 +2079,103 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         TimeUnit.MILLISECONDS.sleep(expires-System.currentTimeMillis()+1);
         assertTrue(System.currentTimeMillis()>=expires);
     }
+    private <T> T holdRootUntilContender(AgentTaskMetaDaoImpl meta,java.util.function.Supplier<T> first,int expectedBalance,
+                                         ExecutorService pool,FutureTask<?> contender,boolean rollback) {
+        var waiting=new CountDownLatch(1);
+        var leader=Thread.currentThread();
+        doAnswer(call->{
+            if(Thread.currentThread()!=leader) waiting.countDown();
+            return call.callRealMethod();
+        }).when(meta).findByTaskIdForUpdateInOwnerScope(TENANT,CLIENT,OWNER,scope.taskId());
+        return new org.springframework.transaction.support.TransactionTemplate(transactions).execute(status->{
+            var receipt=first.get();
+            assertNotNull(receipt);
+            assertEquals(expectedBalance,balance("test-wallet"));
+            pool.execute(contender);
+            // Do not commit until the competing transaction has reached the real SELECT FOR UPDATE.
+            assertDoesNotThrow(()->{assertTrue(waiting.await(10,TimeUnit.SECONDS));});
+            assertFalse(contender.isDone());
+            if(rollback) status.setRollbackOnly();
+            return receipt;
+        });
+    }
+    private String authorizePair(int ceiling) throws Exception {
+        var body=new HashMap<>(preview()); body.remove("mode"); body.remove("preferences");
+        body.put("templateIds",List.of(template())); body.put("maxTotalWen",String.valueOf(ceiling));
+        body.put("leadId","agt_"+"b".repeat(32)); body.put("feeRevision","fee1"); body.put("maxMembers",2);
+        body.put("expiresAtMs",String.valueOf(System.currentTimeMillis()+600000));
+        body.put("allowedCandidates",List.of("b","a").stream().map(x->Map.of("template",template(),"slot",slot(x),"agentId","agt_"+x.repeat(32))).toList());
+        var preview=request("/mandate-previews","mandate-preview-"+ceiling,body,OWNER,PAYER,200);
+        body.put("scopeDigest",preview.get("scopeDigest"));
+        var receipt=request("/mandates","mandate-consent-"+ceiling,body,OWNER,PAYER,200);
+        assertEquals("ACTIVE",receipt.get("status")); assertUnsigned();
+        return (String)receipt.get("mandateId");
+    }
+    @Test void mandateRejectsBudgetScopeAndBindingLossOnFreshOrder() throws Exception {
+        fresh=true; setup("owner-b","owner-a"); startHttp();
+        String a="agt_"+"a".repeat(32),b="agt_"+"b".repeat(32);
+        var leadActor=new TeamState.Executor(TENANT,CLIENT,lead,b,binding(b));
+        var over=authorizePair(159);
+        var proposal=new TeamPorts.Recruitment.Proposal(over,1,template(),Map.of("copy",b,"story",a));
+        assertEquals("BUDGET_EXCEEDED",assertThrows(TeamFailure.class,()->mandates.propose(scope,leadActor,proposal)).code());
+        var id=authorizePair(160);
+        assertEquals("SUPERSEDED",request("/mandates/"+over,"",null,OWNER,PAYER,200).get("status"));
+        assertEquals("MANDATE_STALE",assertThrows(TeamFailure.class,()->mandates.propose(scope,leadActor,proposal)).code());
+        var expanded=new TeamPorts.Recruitment.Proposal(id,1,template(),Map.of("copy",b,"story",a,"faq","agt_"+"c".repeat(32)));
+        assertEquals("MANDATE_STALE",assertThrows(TeamFailure.class,()->mandates.propose(scope,leadActor,expanded)).code());
+        detach(a);
+        assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->mandates.recruit(scope,id,1)).code());
+        assertUnsigned();
+        for(String table:List.of("economy_task_charge","economy_transaction","economy_task_quote","agent_team_plan","agent_task_work_item","agent_team_attempt"))
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+    }
+    @Test void mandateRevocationCommitsBeforeRecruitment() throws Exception { raceMandate(true,false); }
+    @Test void mandateRecruitmentCommitsBeforeRevocation() throws Exception { raceMandate(false,false); }
+    @Test void mandateRevocationRollsBackBeforeRecruitment() throws Exception { raceMandate(true,true); }
+    @Test void mandateRecruitmentRollsBackBeforeRevocation() throws Exception { raceMandate(false,true); }
+    private void raceMandate(boolean revokeFirst,boolean rollback) throws Exception {
+        fresh=true;
+        var meta=spy(new AgentTaskMetaDaoImpl()); setup("owner-b","owner-a",meta); startHttp();
+        String id=authorizePair(160),key="mandate-revoke-001";
+        var version=Map.<String,Object>of("mandateVersion","1");
+        java.util.function.Supplier<Map<String,Object>> recruit=()->mandates.recruit(scope,id,1);
+        java.util.function.Supplier<Map<String,Object>> revoke=()->tasks.post(scope,PAYER,"REVOKE",key,id,version);
+        boolean revoked=revokeFirst!=rollback;
+        Map<String,Object> winner;
+        try(var pool=Executors.newSingleThreadExecutor()) {
+            var contender=new FutureTask<Map<String,Object>>((revokeFirst?recruit:revoke)::get);
+            var receipt=holdRootUntilContender(meta,revokeFirst?revoke:recruit,revokeFirst?2000:1840,pool,contender,rollback);
+            if(revokeFirst && !rollback) {
+                var failure=assertThrows(ExecutionException.class,()->contender.get(15,TimeUnit.SECONDS)).getCause();
+                assertEquals("MANDATE_STALE",assertInstanceOf(TeamFailure.class,failure).code());
+                winner=receipt;
+            } else {
+                var second=contender.get(15,TimeUnit.SECONDS);
+                if(!rollback) assertEquals(receipt.get("operationId"),second.get("operationId"));
+                winner=rollback?second:receipt;
+            }
+        }
+        var result=request("/mandates/"+id+"/revocations",key,version,OWNER,PAYER,200);
+        assertEquals(revoked?"REVOKED":"CONSUMED",result.get("status"));
+        assertEquals("2",result.get("mandateVersion")); assertEquals(winner.get("operationId"),result.get("operationId"));
+        assertEquals(result,operations.lookup(scope,PAYER,"REVOKE",key));
+        assertEquals(result.get("status"),request("/mandates/"+id,"",null,OWNER,PAYER,200).get("status"));
+        if(revoked) {
+            assertEquals("MANDATE_STALE",assertThrows(TeamFailure.class,recruit::get).code()); assertUnsigned();
+        } else {
+            assertEquals(winner,recruit.get()); assertEquals(winner.get("planId"),result.get("planId"));
+            assertEquals(1840,balance("test-wallet"));
+        }
+        for(String table:List.of("economy_task_charge","economy_transaction","economy_escrow","economy_team_allocation",
+                "economy_task_quote","agent_team_plan","agent_task_execution_grant","agent_team_run"))
+            assertEquals(revoked?0:1,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+        assertEquals(revoked?0:3,db.queryForObject("SELECT COUNT(*) FROM agent_task_work_item",Integer.class));
+        assertEquals(revoked?0:1,db.queryForObject("SELECT COUNT(*) FROM agent_team_operation WHERE action_name='PROPOSE'",Integer.class));
+        if(!revoked) {
+            cancelOnly=rollback;
+            finishSignedOrder("DELEGATED");
+        }
+    }
     @Test void ordinaryOrderSingleCommitsBeforeTeam() throws Exception { competeForOrder(false,false); }
     @Test void ordinaryOrderTeamCommitsBeforeSingle() throws Exception { competeForOrder(true,false); }
     @Test void ordinaryOrderTeamRollsBackBeforeSingle() throws Exception { competeForOrder(true,true); }
@@ -2122,25 +2220,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         java.util.function.Supplier<String> teamSign=()->(String)tasks.post(scope,PAYER,"CONFIRM",CONFIRM,null,offer).get("operationId");
         var first=teamFirst?teamSign:singleSign;
         var second=teamFirst?singleSign:teamSign;
-        var waiting=new CountDownLatch(1);
-        var leader=Thread.currentThread();
-        doAnswer(call->{
-            if(Thread.currentThread()!=leader) waiting.countDown();
-            return call.callRealMethod();
-        }).when(meta).findByTaskIdForUpdateInOwnerScope(TENANT,CLIENT,OWNER,scope.taskId());
         try(var pool=Executors.newSingleThreadExecutor()) {
             var contender=new FutureTask<>(second::get);
-            var receipt=new org.springframework.transaction.support.TransactionTemplate(transactions).execute(status->{
-                var id=first.get();
-                assertNotNull(id);
-                assertEquals(teamFirst?1840:2000-singleWen,balance("test-wallet"));
-                pool.execute(contender);
-                // Do not commit until the competing transaction has reached the real SELECT FOR UPDATE.
-                assertDoesNotThrow(()->{assertTrue(waiting.await(10,TimeUnit.SECONDS));});
-                assertFalse(contender.isDone());
-                if(rollback) status.setRollbackOnly();
-                return id;
-            });
+            var receipt=holdRootUntilContender(meta,first,teamFirst?1840:2000-singleWen,pool,contender,rollback);
             if(rollback) {
                 var committed=contender.get(15,TimeUnit.SECONDS);
                 assertNotNull(committed);assertEquals(committed,second.get());
