@@ -2168,7 +2168,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 AND handler='agent.capability-skills' AND target_node=? AND enabled=1
                 """,Long.class,TENANT,CLIENT,services.getEnvironment().getRequiredProperty("cyf.task.scheduling.node-id"));
     }
-    private Map<?,?> cycleInstalledSkill(ConfirmedPrice pair,Map<String,Object> inline) throws Exception {
+    private Map<String,Map<?,?>> cycleInstalledSkill(ConfirmedPrice pair,Map<String,Object> inline,PointClient client) throws Exception {
         var old=pair.single();
         var payment=new AgentTaskExecutionGrantService.Payment(PAYER,(String)old.get("quoteId"),(String)old.get("recommendationId"));
         long installed=skillSignals();assertTrue(installed>0);
@@ -2204,7 +2204,14 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 assertNull(row.get("quoteId"));assertNull(row.get("amount"));
             }
             assertEquals(original,request(path+"/quotes",order.getKey(),intent,OWNER,PAYER,200));
-            verifyHallSelection((String)original.get("taskId"),"off-"+order.getKey(),blocked,false);
+            String id=(String)original.get("taskId");
+            verifyHallSelection(id,"off-"+order.getKey(),blocked,false);
+            // Recovery of a historical price does not authorize its first use after disablement.
+            var previous=(Map<?,?>)((List<?>)original.get("quotes")).getLast();
+            String key="stale-"+order.getKey();
+            client.call("/agent/tasks/"+id+"/point-and-deliberate",key,client.command(id,previous),OWNER,PAYER,409,"TASK_QUOTE_UNAVAILABLE");
+            client.assertAbsent(id,key);
+            assertUnsigned();
         }
         long disabled=skillSignals();
         managed.setEnabled(true,()->{
@@ -2223,6 +2230,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         } else assertRanked(first,"HYBRID".equals(first.get("retrievalMode")));
         search.awaitReenabledSkill(TENANT,CLIENT,SKILLED,publicSkills);
         System.out.println("SKILL_REINDEX first="+first.get("retrievalMode")+" visibleMs="+(System.nanoTime()-start)/1_000_000);
+        var restored=new HashMap<String,Map<?,?>>();
         for(var order:originals.entrySet()) {
             var original=order.getValue();String id=(String)original.get("taskId"),path="@/agent/tasks/"+id;
             assertRanked(request(path+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,200),true);
@@ -2231,13 +2239,15 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             verifyHallSelection(id,"on-"+order.getKey(),fresh,true);
             assertNotEquals(((Map<?,?>)((List<?>)original.get("quotes")).getLast()).get("quoteId"),current.get("quoteId"));
             assertEquals(original,request(path+"/quotes",order.getKey(),intent,OWNER,PAYER,200));
+            assertNull(restored.put(id,current));
         }
-        return assertScopedPrice(request("@"+taskPath()+"/quotes","on-after-baseline",intent,OWNER,PAYER,200));
+        return restored;
     }
-    // Independent controller contract in memory, not an extra route in the minimal grey application.
-    private void verifySingleConfirmation(Map<?,?> price) throws Exception {
-        String path=taskPath(),point=path+"/point-and-deliberate",key="installed-skill-single";
-        var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(
+    // Point routes are not exposed by the minimal grey server. Exercise their actual controllers
+    // with the same security chain, signed test identities and database, without changing grey admission.
+    private final class PointClient {
+        private final ObjectMapper json=new ObjectMapper();
+        private final org.springframework.test.web.servlet.MockMvc mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(
                 new cn.jia.agent.api.AgentTaskRequirementSnapshotController(snapshots),
                 new cn.jia.agent.api.AgentTaskDeliberationOperationController(pointReads,assignments))
                 .setControllerAdvice(new ApiEnvelopeAdvice(),new ApiRequestEnvelopeAdvice())
@@ -2245,47 +2255,59 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                         httpContext.getBean("springSecurityFilterChain",jakarta.servlet.Filter.class),
                         new cn.jia.oauth.filter.EsSecurityContextFilter(httpContext.getBean(cn.jia.core.security.FixedTenantAdmissionPolicy.class)))
                 .build();
-        var json=new ObjectMapper();
-        class Client {
-            tools.jackson.databind.JsonNode call(String route,Map<String,Object> body,String actor,String user,int status,String code) throws Exception {
-                String id=UUID.randomUUID().toString();
-                var request=org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request(
-                        body==null?org.springframework.http.HttpMethod.GET:org.springframework.http.HttpMethod.POST,route)
-                        .header("Authorization","Bearer "+httpToken(actor,user)).header("X-Request-Id",id);
-                if(!route.endsWith("/requirements/current"))request.header("Idempotency-Key",key);
-                if(body!=null)request.contentType("application/json").content(json.writeValueAsBytes(Map.of("protocolVersion",1,"requestId",id,"data",body)));
-                var reply=mvc.perform(request).andReturn().getResponse();
-                assertEquals(status,reply.getStatus());
-                var envelope=json.readTree(reply.getContentAsByteArray());
-                assertEquals(code,envelope.path("code").asText());assertEquals(1,envelope.path("protocolVersion").asInt());
-                assertEquals(id,envelope.path("requestId").asText());assertTrue(reply.getHeader("Cache-Control").contains("no-store"));
-                return envelope.path("data");
-            }
+        tools.jackson.databind.JsonNode call(String route,String key,Map<String,Object> body,String actor,String user,int status,String code) throws Exception {
+            String id=UUID.randomUUID().toString();
+            var request=org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request(
+                    body==null?org.springframework.http.HttpMethod.GET:org.springframework.http.HttpMethod.POST,route)
+                    .header("Authorization","Bearer "+httpToken(actor,user)).header("X-Request-Id",id);
+            if(key!=null)request.header("Idempotency-Key",key);
+            if(body!=null)request.contentType("application/json").content(json.writeValueAsBytes(Map.of("protocolVersion",1,"requestId",id,"data",body)));
+            var reply=mvc.perform(request).andReturn().getResponse();
+            assertEquals(status,reply.getStatus());
+            var envelope=json.readTree(reply.getContentAsByteArray());
+            assertEquals(code,envelope.path("code").asText());assertEquals(1,envelope.path("protocolVersion").asInt());
+            assertEquals(id,envelope.path("requestId").asText());assertTrue(reply.getHeader("Cache-Control").contains("no-store"));
+            return envelope.path("data");
         }
-        var client=new Client();
-        var current=client.call(path+"/requirements/current",null,OWNER,PAYER,200,"E0");
-        assertEquals("SCOPED",current.path("source").asText());assertEquals("2",current.path("requirementRevision").asText());
-        var detail=request("@"+path,"",null,OWNER,PAYER,200);
-        assertEquals("open",detail.get("status"));assertEquals(detail.get("taskVersion"),current.path("taskVersion").asText());
-        var body=Map.<String,Object>of("targetAgentId",SKILLED,"expectedTaskVersion",detail.get("taskVersion"),
-                "requirementRevision",current.path("requirementRevision").asText(),"quoteId",price.get("quoteId"),"recommendationId",price.get("recommendationId"));
-        assertAll(
-                ()->assertEquals(AgentTaskDeliberationOperationReadService.ReadException.Reason.NOT_FOUND,
-                        assertThrows(AgentTaskDeliberationOperationReadService.ReadException.class,
-                                ()->pointReads.read(scope.owner(),scope.taskId(),key)).reason()),
-                ()->client.call(point+"/request",null,OWNER,PAYER,404,"ASSIGNMENT_OPERATION_UNAVAILABLE"));
-        assertUnsigned();
-        var receipt=client.call(point,body,OWNER,PAYER,200,"E0");
-        assertEquals(2,receipt.path("schemaVersion").asInt());assertEquals(SKILLED,receipt.path("targetAgentId").asText());
-        assertEquals(scope.taskId(),receipt.path("taskId").asText());assertEquals("DELIBERATE",receipt.path("initialOperation").asText());
-        assertEquals(2,receipt.path("inputs").size());assertTrue(receipt.path("currentAssignment").asBoolean());
-        assertFalse(receipt.path("grantId").asText().isBlank());
-        assertEquals(receipt,client.call(point+"/request",null,OWNER,PAYER,200,"E0"));
-        for (String actor:List.of("owner-a","owner-b")) client.call(point+"/request",null,actor,"user-"+actor,404,"ASSIGNMENT_OPERATION_UNAVAILABLE");
-        assertEquals(receipt,client.call(point,body,OWNER,PAYER,200,"E0"));
-        var operation=pointReads.read(scope.owner(),scope.taskId(),key);
-        assertEquals(operation.grantId(),receipt.path("grantId").asText());
-        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_task_bounty_bootstrap_outbox",Integer.class));
+        Map<String,Object> command(String id,Map<?,?> price) throws Exception {
+            String path="/agent/tasks/"+id;
+            var current=call(path+"/requirements/current",null,null,OWNER,PAYER,200,"E0");
+            assertEquals("SCOPED",current.path("source").asText());assertEquals("2",current.path("requirementRevision").asText());
+            var detail=request("@"+path,"",null,OWNER,PAYER,200);
+            assertEquals("open",detail.get("status"));assertEquals(detail.get("taskVersion"),current.path("taskVersion").asText());
+            return Map.of("targetAgentId",SKILLED,"expectedTaskVersion",detail.get("taskVersion"),
+                    "requirementRevision",current.path("requirementRevision").asText(),"quoteId",price.get("quoteId"),"recommendationId",price.get("recommendationId"));
+        }
+        void assertAbsent(String id,String key) throws Exception {
+            for(String route:List.of("/point-and-deliberate/request","/assignment-operation"))
+                call("/agent/tasks/"+id+route,key,null,OWNER,PAYER,404,"ASSIGNMENT_OPERATION_UNAVAILABLE");
+        }
+        String confirm(String id,String key,Map<?,?> price,int inputs,int wen) throws Exception {
+            String path="/agent/tasks/"+id,point=path+"/point-and-deliberate";
+            var body=command(id,price);
+            assertEquals(AgentTaskDeliberationOperationReadService.ReadException.Reason.NOT_FOUND,
+                    assertThrows(AgentTaskDeliberationOperationReadService.ReadException.class,
+                            ()->pointReads.read(scope.owner(),id,key)).reason());
+            assertAbsent(id,key);
+            var receipt=call(point,key,body,OWNER,PAYER,200,"E0");
+            assertEquals(2,receipt.path("schemaVersion").asInt());assertEquals(SKILLED,receipt.path("targetAgentId").asText());
+            assertEquals(id,receipt.path("taskId").asText());assertEquals("DELIBERATE",receipt.path("initialOperation").asText());
+            assertTrue(receipt.path("inputs").isArray());assertEquals(inputs,receipt.path("inputs").size());
+            assertTrue(receipt.path("currentAssignment").asBoolean());
+            String grant=receipt.path("grantId").asText();assertFalse(grant.isBlank());
+            assertEquals(receipt,call(point+"/request",key,null,OWNER,PAYER,200,"E0"));
+            var legacy=call(path+"/assignment-operation",key,null,OWNER,PAYER,200,"E0");
+            assertEquals(1,legacy.path("schemaVersion").asInt());assertEquals(grant,legacy.path("grantId").asText());
+            for (String actor:List.of("owner-a","owner-b")) call(point+"/request",key,null,actor,"user-"+actor,404,"ASSIGNMENT_OPERATION_UNAVAILABLE");
+            assertEquals(receipt,call(point,key,body,OWNER,PAYER,200,"E0"));
+            assertEquals(grant,pointReads.read(scope.owner(),id,key).grantId());
+            assertEquals(1,db.queryForObject("""
+                    SELECT COUNT(*) FROM economy_task_charge WHERE tenant_id=? AND client_id=? AND owner_jiacn=?
+                    AND task_id=? AND payer_user_id=? AND quote_id=? AND amount_wen=? AND state='HELD'
+                    AND reserve_transaction_id IS NOT NULL AND terminal_transaction_id IS NULL
+                    """,Integer.class,TENANT,CLIENT,OWNER,id,PAYER,price.get("quoteId"),wen));
+            return grant;
+        }
     }
     private void signWithManagedSkill() throws Exception {
         // Install on a running node. Both initial and restored evidence must arrive before any sweep.
@@ -2297,19 +2319,31 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(Map.of("taskId",scope.taskId(),"taskVersion","1"),prior.get("task"));
         assertNotTeamSupply(pair);
         discoverBeforeAssignment(pair);
-        var price=cycleInstalledSkill(pair,inline);
+        var client=new PointClient();
+        var prices=cycleInstalledSkill(pair,inline,client);
         assertEquals(firstSkillSweep,nextSkillSweep());assertTrue(firstSkillSweep>System.currentTimeMillis());
         System.out.println("SKILL_EVENTS signals="+skillSignals()+" sweepAdvanced=false rollbackSignal=false");
         assertUnsigned();assertInstallationSettled();
         assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
-        verifySingleConfirmation(price);
+        String pairId=scope.taskId(),inlineId=(String)inline.get("taskId");
+        String pairKey="installed-skill-single",inlineKey="installed-skill-inline";
+        String first=client.confirm(pairId,pairKey,prices.get(pairId),2,7);
         assertEquals(1993,balance("test-wallet"));assertInstallationSettled();
-        assertEquals(installationEscrows,db.queryForList("SELECT * FROM economy_escrow WHERE business_type='SKILL_ORDER'"));
-        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge WHERE quote_id=? AND amount_wen=7 AND state='HELD'",
-                Integer.class,price.get("quoteId")));
         assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
-        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_task_execution_grant",Integer.class));
-        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_team_run",Integer.class));
+        client.assertAbsent(inlineId,pairKey);
+        String second=client.confirm(inlineId,inlineKey,prices.get(inlineId),0,4);
+        assertNotEquals(first,second);
+        client.assertAbsent(pairId,inlineKey);
+        assertEquals(first,client.call(taskPath()+"/point-and-deliberate/request",pairKey,null,OWNER,PAYER,200,"E0").path("grantId").asText());
+        assertEquals(1989,balance("test-wallet"));assertInstallationSettled();
+        assertEquals(installationEscrows,db.queryForList("SELECT * FROM economy_escrow WHERE business_type='SKILL_ORDER'"));
+        assertEquals(4,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
+        for(String table:List.of("agent_task_execution_grant","agent_task_bounty_bootstrap_outbox","economy_task_charge"))
+            assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+        assertEquals(2,db.queryForObject("SELECT COUNT(DISTINCT reserve_transaction_id) FROM economy_task_charge WHERE state='HELD'",Integer.class));
+        for(String table:List.of("agent_team_run","economy_team_allocation"))
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+        System.out.println("POINT_CONFIRM inputs=2,0 heldWen=7,4 grants=2 wrongTask=404 stale=409");
     }
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
     void residentIndexedOrdinaryConfirmedScope() throws Exception {
