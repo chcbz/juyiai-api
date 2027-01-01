@@ -1002,7 +1002,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private Map<String,Object> request(String path,String key,Map<String,Object> data,String actor,String user,int status) throws Exception {
         return exchange(path,key,data,actor,user,Set.of(status)).body();
     }
-    private record Reply(int status, Map<String,Object> body) {}
+    private record Reply(int status, Map<String,Object> body, tools.jackson.databind.JsonNode envelope) {}
     private Reply exchange(String path,String key,Map<String,Object> data,String actor,String user,Set<Integer> allowed) throws Exception {
         String rid=UUID.randomUUID().toString();
         var b=HttpRequest.newBuilder(URI.create(origin+(path.startsWith("@")?path.substring(1):taskPath()+"/team"+path)))
@@ -1018,11 +1018,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             var response=client.send(b.build(),HttpResponse.BodyHandlers.ofString());
             var tree=new ObjectMapper().readTree(response.body());
             assertTrue(allowed.contains(response.statusCode()),()->path+" status="+response.statusCode()+" code="+tree.path("code").asText());
-            if(response.statusCode()!=200 && response.statusCode()!=201 && response.statusCode()!=202)return new Reply(response.statusCode(),Map.of());
+            if(response.statusCode()!=200 && response.statusCode()!=201 && response.statusCode()!=202)return new Reply(response.statusCode(),Map.of(),null);
             assertEquals("E0",tree.path("code").asText());assertEquals(rid,tree.path("requestId").asText());
-            if(path.startsWith("@"))return new Reply(response.statusCode(),new ObjectMapper().readValue(tree.path("data").toString(),Map.class));
+            if(path.startsWith("@"))return new Reply(response.statusCode(),new ObjectMapper().readValue(tree.path("data").toString(),Map.class),tree);
             assertEquals("team-2",tree.path("data").path("schema").asText());
-            return new Reply(200,TeamJson.object(tree.path("data").toString()));
+            return new Reply(200,TeamJson.object(tree.path("data").toString()),tree);
         }
     }
     private void assertReconnect(String lead,Object version) throws Exception {
@@ -2021,14 +2021,44 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var priced=assertScopedPrice(after,id,4);
         assertNotEquals(originalQuote,priced.get("quoteId"));
         assertEquals(before,request(quotes,"inline-before",intent,OWNER,PAYER,200));
-        assertEquals(after,request(quotes,"inline-after",intent,OWNER,PAYER,200));
+        verifyHallSelection(id,"inline-after",after);
         assertUnsigned();
+    }
+    // Read the same task version a user sees after confirming scope. Export only synthetic
+    // public discovery and budget responses, never HTTP headers, draft contents or files.
+    private void verifyHallSelection(String id,String key,Map<String,Object> expected) throws Exception {
+        String path="@/agent/tasks/"+id;
+        var detail=request(path,"",null,OWNER,PAYER,200);
+        assertEquals(id,detail.get("id"));assertEquals("open",detail.get("status"));
+        assertEquals("1",detail.get("taskVersion"));
+        var candidates=exchange(path+"/assignee-candidates?pageSize=50","",null,OWNER,PAYER,Set.of(200));
+        var rows=(List<Map<String,Object>>)candidates.body().get("items");
+        assertEquals(2,rows.size());
+        for (var row:rows) assertEquals(false,row.get("isMine"));
+        var ids=rows.stream().map(row->(String)row.get("agentId")).sorted().toList();
+        var ranked=exchange(path+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,Set.of(200));
+        assertRanked(ranked.body(),true);
+        var priced=exchange(path+"/quotes",key,Map.of("expectedTaskVersion","1","agentIds",ids),OWNER,PAYER,Set.of(200));
+        assertEquals(expected,priced.body());
+        for (var reply:List.of(ranked,priced)) {
+            assertEquals(id,reply.body().get("taskId"));assertEquals("1",reply.body().get("taskVersion"));
+        }
+        String dir=System.getProperty("cyf.quoteWireFixture");
+        if (dir==null) return;
+        var json=new ObjectMapper().writeValueAsString(Map.of("task",Map.of("id",id,"status",detail.get("status"),"taskVersion",detail.get("taskVersion")),
+                "candidates",candidates.envelope(),"recommend",ranked.envelope(),"quotes",priced.envelope()));
+        assertFalse(json.contains(baseMark)||json.contains(changeMark)||json.contains(INLINE_NOTICE));
+        for(var source:sources()) assertFalse(json.contains(source.fileId()));
+        Path folder=Files.createDirectories(Path.of(dir).resolveSibling("owned-hall-wire"));
+        Files.writeString(folder.resolve(key+".json"),json,java.nio.file.StandardOpenOption.CREATE_NEW);
+        System.out.println("HALL_WIRE_SHA256 "+key+" "+sha(json));
     }
     private void signWithManagedSkill() throws Exception {
         // Do not repair or refresh the index here: the resident node must discover the observed installation.
         resident=true;indexed=true;fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
-        var price=confirmAndPrice().single();
+        var pair=confirmAndPrice();var price=pair.single();
         verifyInlineNotice(price.get("quoteId"));
+        verifyHallSelection(scope.taskId(),"after-baseline",pair.result());
         var prior=request("@/agent/hall/submissions/request","pair-submit",null,OWNER,PAYER,200);
         assertEquals(Map.of("taskId",scope.taskId(),"taskVersion","1"),prior.get("task"));
         assertUnsigned();assertInstallationSettled();
