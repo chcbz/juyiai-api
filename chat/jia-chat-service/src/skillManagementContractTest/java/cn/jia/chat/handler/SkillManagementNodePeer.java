@@ -1,6 +1,15 @@
 package cn.jia.chat.handler;
 
-import cn.jia.agent.service.SkillCapabilityLookup;
+import cn.jia.chat.config.AgentRuntimeHandshakeInterceptor;
+import cn.jia.chat.dao.ChatMessageDao;
+import cn.jia.chat.service.ChatConversationEventBroker;
+import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.web.socket.*;
+import cn.jia.agent.security.*;
+import cn.jia.agent.service.*;
+import cn.jia.agent.skill.quote.MeasuredCostProfile;
+import static org.mockito.Mockito.*;
 import cn.jia.agent.service.impl.AgentCommandCanonicalCodec;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -11,6 +20,48 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Shared test transport to the pinned external Runtime manager and registry; never a fallback executor. */
 public final class SkillManagementNodePeer implements AutoCloseable {
+    public static final class Wire extends AgentWebSocketHandler {
+        public Wire(ObjectProvider<AgentService> agents){super(mock(ChatClient.class),agents,mock(ChatMessageDao.class),mock(ChatConversationEventBroker.class));}
+        void accept(WebSocketSession session,Map<String,Object> value){handleTextMessage(session,new TextMessage(json(value)));}
+        void raw(WebSocketSession session,String value){handleTextMessage(session,new TextMessage(value));}
+    }
+    public static WebSocketSession socket(String id,AgentRuntimeAuthenticationService.Proof proof,List<String> frames) throws Exception {
+        var session=mock(WebSocketSession.class);when(session.getId()).thenReturn(id);when(session.isOpen()).thenReturn(true);
+        var scope=proof.scope();Map<String,Object> attrs=new HashMap<>();
+        attrs.put("agentId",scope.agentId());attrs.put("jiacn",scope.ownerJiacn());attrs.put("clientId",scope.clientId());
+        attrs.put("tenantId",scope.tenantId());attrs.put("runtimeInstanceId",scope.runtimeInstanceId());
+        attrs.put(AgentRuntimeHandshakeInterceptor.PROOF_ATTRIBUTE,proof);when(session.getAttributes()).thenReturn(attrs);
+        when(session.getHandshakeHeaders()).thenReturn(new org.springframework.http.HttpHeaders());
+        doAnswer(call->{frames.add(((TextMessage)call.getArgument(0)).getPayload());return null;}).when(session).sendMessage(any());
+        return session;
+    }
+    // The external peer owns both frames. Verify what the scoped quote reader sees before forwarding each ACK.
+    public MeasuredCostProfile registerCosts(Wire handler,WebSocketSession socket,List<String> frames,
+            RegisteredPricingProfiles costs,AgentExternalServicePolicyService.QuoteTarget target,Runnable afterCatalog) throws Exception {
+        var tenant=(String)socket.getAttributes().get("tenantId");var client=(String)socket.getAttributes().get("clientId");
+        var rows=call(map("op","registerCosts"));
+        cn.jia.agent.skill.quote.CostProfileReport stored=null;
+        for(int expectedProfiles:List.of(0,1)) {
+            assertEquals(List.of("registration","done"),rows.stream().map(row->text(row,"kind")).toList());
+            byte[] raw=Base64.getDecoder().decode(text(rows.getFirst(),"wireBase64"));
+            var request=read(raw,null);assertEquals("agent.register",request.get("messageType"));
+            var report=CostProfileReportJson.readWire(object(request.get("data")).get("pricingProfiles"));
+            assertEquals(expectedProfiles,report.profiles().size());
+            int before=frames.size();handler.raw(socket,new String(raw,StandardCharsets.UTF_8));
+            var replies=frames.subList(before,frames.size()).stream().filter(frame->
+                    "agent.registered".equals(read(frame.getBytes(StandardCharsets.UTF_8),null).get("messageType"))).toList();
+            assertEquals(1,replies.size());byte[] ack=replies.getFirst().getBytes(StandardCharsets.UTF_8);
+            assertEquals(request.get("messageId"),read(ack,null).get("correlationId"));
+            var observed=costs.read(tenant,client,List.of(target),false).get(target.agent());
+            assertNotNull(observed,"registered report must be readable before the next frame");
+            stored=CostProfileReportJson.read(observed.canonical());assertEquals(report,stored);
+
+            if(expectedProfiles==0)afterCatalog.run();
+            rows=call(map("op","registrationAck","wireBase64",Base64.getEncoder().encodeToString(ack)));
+        }
+        assertEquals(List.of("done"),rows.stream().map(row->text(row,"kind")).toList());
+        assertEquals(2,stored.sequence());return stored.profiles().getFirst();
+    }
     final Process process;
     final BufferedWriter input;
     final BufferedReader output;

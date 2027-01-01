@@ -1,5 +1,7 @@
 package cn.jia.chat.handler;
 
+import cn.jia.chat.handler.SkillManagementNodePeer.Wire;
+
 import cn.jia.agent.entity.AgentRawCommandDispatchResult;
 import cn.jia.agent.security.CostProfileReportJson;
 import cn.jia.agent.security.RegisteredPricingProfiles;
@@ -95,23 +97,6 @@ public class SkillManagementNodeMySqlTest extends SkillManagementWireMySqlTest {
             // Feed the actual durable Java receipts back to the real Runtime journal.
             for(byte[] receipt:committed)consume(peer.receive(receipt));
         }
-        List<Map<String,Object>> exchangeRegistration(List<Map<String,Object>> rows,int expectedProfiles) throws Exception {
-            assertEquals(List.of("registration","done"),rows.stream().map(row->text(row,"kind")).toList());
-            byte[] raw=Base64.getDecoder().decode(text(rows.getFirst(),"wireBase64"));
-            var request=read(raw,null);assertEquals("agent.register",request.get("messageType"));
-            var report=CostProfileReportJson.readWire(object(request.get("data")).get("pricingProfiles"));
-            assertEquals(expectedProfiles,report.profiles().size());
-            int before=frames.size();handler.raw(socket,new String(raw,StandardCharsets.UTF_8));
-            var replies=frames.subList(before,frames.size()).stream().filter(frame->
-                    "agent.registered".equals(read(frame.getBytes(StandardCharsets.UTF_8),null).get("messageType"))).toList();
-            assertEquals(1,replies.size());byte[] ack=replies.getFirst().getBytes(StandardCharsets.UTF_8);
-            assertEquals(request.get("messageId"),read(ack,null).get("correlationId"));
-            var target=new AgentExternalServicePolicyService.QuoteTarget(AGENT,ACTOR.ownerJiacn(),7,0);
-            var observed=costs.read(ACTOR.tenantId(),ACTOR.clientId(),List.of(target),false).get(AGENT);
-            assertNotNull(observed,"registered report must be readable before the next frame");
-            assertEquals(report,CostProfileReportJson.read(observed.canonical()));
-            return peer.call(map("op","registrationAck","wireBase64",Base64.getEncoder().encodeToString(ack)));
-        }
         void supply(Map<String,Object> change) throws Exception {
             String installation=text(object(change.get("target")),"skillInstallationId");
             var body=new java.io.ByteArrayOutputStream(); service.writePackage(proof(),installation,length->body); // real authenticated package service
@@ -132,15 +117,14 @@ public class SkillManagementNodeMySqlTest extends SkillManagementWireMySqlTest {
             var change=installOverHttp(request);var target=object(change.get("target"));
             node.supply(change);runSkillSchedules();runSkillSchedules();
             assertEquals(2,node.receipts);assertEquals("VERIFYING",current(change).get("status"));
-            var catalog=node.peer.call(map("op","registerCosts"));
-            var measured=node.exchangeRegistration(catalog,0);
-            assertEquals("SUCCEEDED",current(change).get("status"));
-            assertExternalPurpose(text(target,"skillInstallationId"),"2.0.0");
-            var done=node.exchangeRegistration(measured,1);
-            assertEquals(List.of("done"),done.stream().map(row->text(row,"kind")).toList());
+            var targetAgent=new AgentExternalServicePolicyService.QuoteTarget(AGENT,ACTOR.ownerJiacn(),7,0);
+            var measured=node.peer.registerCosts(node.handler,node.socket,node.frames,costs,targetAgent,()->{
+                assertEquals("SUCCEEDED",current(change).get("status"));
+                assertExternalPurpose(text(target,"skillInstallationId"),"2.0.0");
+            });
             var spec=exportSpec();var stored=CostProfileReportJson.read(jdbc.queryForObject(
                     "SELECT pricing_profiles_json FROM agent_runtime WHERE agent_id=?",String.class,AGENT));
-            assertEquals(2,stored.sequence());var profile=stored.profiles().getFirst();
+            assertEquals(2,stored.sequence());var profile=stored.profiles().getFirst();assertEquals(measured,profile);
             assertEquals(List.of(new MeasuredCostProfile.Slot(0,spec.capabilityId(),spec.version(),spec.specSha(),List.of(),
                     "pdf-export","2.0.0",text(target,"packageSha256"),text(target,"skillInstallationId"))),profile.scopePattern());
             assertEquals("NATIVE_LOCAL_ARTIFACT_TEXT_V1",profile.capturePolicyVersion());

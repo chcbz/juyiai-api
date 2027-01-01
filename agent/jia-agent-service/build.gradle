@@ -1176,6 +1176,8 @@ dependencies {
     add(taskQuoteRegressionSourceSet.implementationConfigurationName, 'com.zaxxer:HikariCP')
     if (project.findProperty('teamDeliveryRegression') == 'true') {
         add(taskQuoteRegressionSourceSet.implementationConfigurationName, libs.spring.boot.starter.redisson)
+        // AgentWebSocketHandler constructor type; the actual test runtime already comes from Chat.
+        add(taskQuoteRegressionSourceSet.compileOnlyConfigurationName, "org.springframework.ai:spring-ai-client-chat:${libs.versions.spring.ai.asProvider().get()}")
     }
     add(taskQuoteRegressionSourceSet.implementationConfigurationName,
         platform("org.springframework.boot:spring-boot-dependencies:${libs.versions.spring.boot.asProvider().get()}"))

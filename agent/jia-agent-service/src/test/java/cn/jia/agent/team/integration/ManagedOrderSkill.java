@@ -15,6 +15,7 @@ import cn.jia.agent.security.AgentRuntimeAuthenticationService;
 import cn.jia.agent.service.*;
 import cn.jia.agent.skill.*;
 import cn.jia.agent.skill.quote.CapabilityQuoteSpec;
+import cn.jia.agent.skill.quote.MeasuredCostProfile;
 import cn.jia.chat.handler.SkillExecutionSessionRegistry;
 import cn.jia.chat.handler.SkillManagementNodePeer;
 import cn.jia.core.security.FixedTenantAdmissionPolicy;
@@ -133,7 +134,9 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
         assertTrue(observed.sameExecutionFacts(declaration(peer.receive(bytes(accepted)))));
         return observed;
     }
-    SkillCapabilityLookup.RuntimeSkill install(CapabilityQuoteSpec spec,SkillManagementNodePeer peer,Path root) throws Exception {
+    MeasuredCostProfile install(OrdinaryScopePricing pricing,SkillManagementNodePeer peer,Path root,
+            org.springframework.beans.factory.ObjectProvider<AgentService> agents,long binding) throws Exception {
+        CapabilityQuoteSpec spec=pricing.spec;
         var initial=peer.call(map("op","init","root",root.resolve("runtime").toAbsolutePath().toString(),
                 "apiOrigin","http://127.0.0.1","profileId","ordinary-notice",
                 "scope",map("tenantId",actor.tenantId(),"clientId",actor.clientId(),"ownerJiacn",actor.ownerJiacn(),"agentId",receipt.agentId()),
@@ -171,12 +174,22 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
         assertEquals(1,live.skills().size());var fact=live.skills().getFirst();
         assertEquals(installation,fact.skillInstallationId());assertEquals(digest,fact.packageSha256());
         assertEquals(offer.productVersionId(),fact.productVersionId());assertTrue(fact.enabled());
-        InstalledPurposeHttpFixture.register(catalog,auth,socket,receipt,live);skills.capabilitiesChanged(proof);
-        assertEquals("SUCCEEDED",skills.change(actor,agent,id).get("status"));
+        assertEquals("VERIFYING",skills.change(actor,agent,id).get("status"));
+        var handler=new SkillManagementNodePeer.Wire(agents);
+        handler.setRuntimeAuthentication(auth);handler.setSkillManagement(skills);
+        handler.setSkillExecutionSessions(catalog);handler.setPricingProfiles(pricing.profiles);
+        var frames=new ArrayList<String>();var session=SkillManagementNodePeer.socket(socket,proof,frames);
+        handler.afterConnectionEstablished(session);
+        var subject=new AgentExternalServicePolicyService.QuoteTarget(agent,actor.ownerJiacn(),binding,0);
+        var measured=peer.registerCosts(handler,session,frames,pricing.profiles,subject,
+                ()->assertEquals("SUCCEEDED",skills.change(actor,agent,id).get("status")));
+        assertEquals(List.of(new MeasuredCostProfile.Slot(0,spec.capabilityId(),spec.version(),spec.specSha(),List.of(),
+                fact.skillKey(),fact.skillVersion(),digest,installation)),measured.scopePattern());
+        assertEquals("NATIVE_LOCAL_ARTIFACT_TEXT_V1",measured.capturePolicyVersion());
         var capability=new SkillManagementService.QuoteCapability(spec.capabilityId(),spec.version(),spec.specSha(),
                 fact.skillKey(),fact.skillVersion(),digest,installation);
         assertEquals(Set.of(capability),skills.quoteCapabilities(new SkillCapabilityLookup.Scope(actor.tenantId(),actor.clientId(),actor.ownerJiacn(),agent),
                 receipt.installationId(),receipt.hostId()));
-        return fact;
+        return measured;
     }
 }

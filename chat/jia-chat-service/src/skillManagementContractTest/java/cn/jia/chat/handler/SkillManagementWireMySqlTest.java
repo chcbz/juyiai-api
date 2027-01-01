@@ -1,5 +1,7 @@
 package cn.jia.chat.handler;
 
+import cn.jia.chat.handler.SkillManagementNodePeer.Wire;
+
 import cn.jia.agent.skill.SkillManagementTransactionTest;
 import cn.jia.agent.skill.quote.CostProfileReport;
 import cn.jia.agent.skill.quote.MeasuredCostProfile;
@@ -19,11 +21,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import cn.jia.agent.security.*;
 import cn.jia.agent.service.*;
 import cn.jia.agent.entity.*;
-import cn.jia.chat.config.AgentRuntimeHandshakeInterceptor;
-import cn.jia.chat.dao.ChatMessageDao;
-import cn.jia.chat.service.ChatConversationEventBroker;
 import org.junit.jupiter.api.Test;
-import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.web.socket.*;
 import java.util.*;
@@ -35,11 +33,6 @@ import static org.mockito.Mockito.*;
 /** Real Java WS ingress and directory consumer with real SQL/money/outbox state.
  * The Runtime peer and socket IO remain explicit test inputs: this is NOT Node/three-client C01. */
 public class SkillManagementWireMySqlTest extends SkillManagementTransactionTest {
-    static final class Wire extends AgentWebSocketHandler {
-        Wire(ObjectProvider<AgentService> agents){super(mock(ChatClient.class),agents,mock(ChatMessageDao.class),mock(ChatConversationEventBroker.class));}
-        void accept(WebSocketSession session,Map<String,Object> value){handleTextMessage(session,new TextMessage(json(value)));}
-        void raw(WebSocketSession session,String value){handleTextMessage(session,new TextMessage(value));}
-    }
     @SuppressWarnings("unchecked") Wire wire() {
         var agents=mock(AgentService.class);when(agents.register(any())).thenReturn(new AgentRegisterResultDTO(AGENT,"synthetic-token","online"));
         ObjectProvider<AgentService> provider=mock(ObjectProvider.class);when(provider.getIfAvailable()).thenReturn(agents);
@@ -52,11 +45,7 @@ public class SkillManagementWireMySqlTest extends SkillManagementTransactionTest
         var handler=new Wire(provider);handler.setRuntimeAuthentication(authentication);handler.setSkillManagement(service);return handler;
     }
     WebSocketSession socket(List<String> frames) throws Exception {
-        var session=mock(WebSocketSession.class);when(session.getId()).thenReturn("sm-socket");when(session.isOpen()).thenReturn(true);
-        Map<String,Object> attrs=new HashMap<>();attrs.put("agentId",AGENT);attrs.put("jiacn",ACTOR.ownerJiacn());attrs.put("clientId",ACTOR.clientId());attrs.put("tenantId",ACTOR.tenantId());attrs.put("runtimeInstanceId","runtime-1");
-        attrs.put(AgentRuntimeHandshakeInterceptor.PROOF_ATTRIBUTE,proof());when(session.getAttributes()).thenReturn(attrs);
-        when(session.getHandshakeHeaders()).thenReturn(new org.springframework.http.HttpHeaders());
-        doAnswer(call->{frames.add(((TextMessage)call.getArgument(0)).getPayload());return null;}).when(session).sendMessage(any());
+        var session=SkillManagementNodePeer.socket("sm-socket",proof(),frames);
         if(mockingDetails(authentication).isMock()) {
             when(authentication.bind(eq("sm-socket"),any(),any())).thenReturn(new AgentRuntimeAuthenticationService.Receipt("native-runtime-v1",ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT,"runtime-1",runtime.getRuntimeInstallationId(),"host-1",1L,true));
             when(authentication.isCurrentBinding(any(),any(),any(),any(),any(),any())).thenReturn(true);

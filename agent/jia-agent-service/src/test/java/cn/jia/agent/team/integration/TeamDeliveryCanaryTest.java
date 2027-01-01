@@ -595,8 +595,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertFalse(events.allows(TENANT,"other"));
         var owners=prepareRuntime(identities,rt,registry,installs);
         // Exercise the actual task projection: only an open root enables ASSIGN in the hall.
-        var detailService=new AgentServiceImpl(rt,identities,null,null,meta,members,legacy,null,null,
-                beans.getBeanProvider(cn.jia.agent.event.AgentEventPublisher.class),beans.getBeanProvider(cn.jia.task.service.TaskService.class),null,null,null,null,tx,actualEvents,
+        var personas=mock(AgentPersonaDao.class);
+        for(String x:agents())when(personas.findCatalogPersona(TENANT,CLIENT,"persona-"+x))
+                .thenReturn(new AgentPersonaEntity().setPersonaCode("persona-"+x));
+        var detailService=new AgentServiceImpl(rt,identities,personas,null,meta,members,legacy,null,null,
+                beans.getBeanProvider(cn.jia.agent.event.AgentEventPublisher.class),beans.getBeanProvider(cn.jia.task.service.TaskService.class),null,null,new AgentScopePublicationCoordinator(),null,tx,actualEvents,
                 new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT,CLIENT));
         detailService.setRequirementSnapshots(requirements);
         detailService.setExternalServicePolicies(external);
@@ -664,8 +667,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 var observation=new org.springframework.transaction.support.TransactionTemplate(manager);
                 if (managed==null) pricing.install(observation,provider(SKILLED),SKILLED);
                 else {
-                    var installed=managed.install(pricing.spec,skillPeer,httpDirectory);
-                    pricing.observeInstalled(observation,provider(SKILLED),SKILLED,installed);
+                    var installed=managed.install(pricing,skillPeer,httpDirectory,beans.getBeanProvider(AgentService.class),binding(SKILLED));
+                    pricing.bindInstalledRoute(observation,installed);
                     assertInstallationSettled();
                     installationEscrows=db.queryForList("SELECT * FROM economy_escrow");
                     assertEquals(1,installationEscrows.size());

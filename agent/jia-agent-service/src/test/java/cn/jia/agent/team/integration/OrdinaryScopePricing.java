@@ -68,9 +68,14 @@ final class OrdinaryScopePricing {
         InstalledPurposeHttpFixture.completed(db,tenant,client,provider,agent,fence.runtimeInstallationId(),fence.hostId(),specs);
         observe(tx,provider,agent,"rec-skill","1.0.0",H,"si_"+agent);
     }
-    void observeInstalled(TransactionTemplate tx,String provider,String agent,cn.jia.agent.service.SkillCapabilityLookup.RuntimeSkill skill) {
-        readFence(provider,agent);
-        observe(tx,provider,agent,skill.skillKey(),skill.skillVersion(),skill.packageSha256(),skill.skillInstallationId());
+    // Only the test tariff route is supplied here. Never overwrite the Runtime's measured report.
+    void bindInstalledRoute(TransactionTemplate tx,MeasuredCostProfile measured) {
+        assertEquals(1,measured.routeRefs().size());var ref=measured.routeRefs().getFirst();
+        assertEquals("MODEL_RESPONSE",ref.kind());assertEquals("INFERENCE",ref.component());
+        assertEquals("fixture-model",ref.modelOrTool());assertEquals("RESPONSES_TEXT_TOKENS_V1",ref.normalizationBasis());
+        var tariff=new CostPricingRoute.TokenRoute("channel",ref.modelOrTool(),"tier",ref.normalizationBasis());
+        profile=new CostProfile(measured,List.of(new CostProfile.Route(ref,tariff)));
+        tx.executeWithoutResult(status->routes.publish(scope,ref,0,tariff));
     }
     private void readFence(String provider,String agent) {
         fence=db.queryForObject("""
