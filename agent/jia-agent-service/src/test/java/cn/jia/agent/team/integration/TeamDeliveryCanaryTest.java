@@ -1685,7 +1685,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         env.getPropertySources().remove("retired");
         assertEquals(List.of(current),request(list,"",null,worker,subject,200).get("items"));
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_team_offer",Integer.class));
-        assertEquals(2000,balance("test-wallet"));
+        assertUnsigned();
     }
     @Test void liveDiscussionIsNotEnoughToClaimATeamRoute() throws Exception {
         setup("owner-b","owner-a");startHttp(false);

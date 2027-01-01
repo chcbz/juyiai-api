@@ -217,18 +217,14 @@ public class TeamSupplyService {
     public List<Map<String,Object>> list(Scope owner,String agent) {
         lock(owner,agent);
         var approved=approvals(owner,agent);
-        long binding;
-        if (approved.isEmpty()) {
-            // A removed catalogue must not strand a live offer. Never probe a historical binding.
-            try {
-                Long active=identities.activeBindingsForCandidates(owner.tenantId(),owner.clientId(),owner.ownerJiacn(),Set.of(agent)).get(agent);
-                if (active==null || active<=0) throw missing();
-                binding=active;
-            } catch (AgentBizException denied) { throw missing(); }
-        } else binding=approved.getFirst().member().bindingId();
-        binding(owner,agent,binding);
+        // A retired catalogue binding must not hide the current owner's withdrawal option.
+        Long binding;
+        try {
+            binding=identities.activeBindingsForCandidates(owner.tenantId(),owner.clientId(),owner.ownerJiacn(),Set.of(agent)).get(agent);
+        } catch (AgentBizException denied) { throw missing(); }
+        if (binding==null || binding<=0) throw missing();
         var bySlot=new HashMap<List<String>,TeamSupplyApproval>();
-        for (var a:approved) bySlot.put(List.of(a.template(),a.member().slot()),a);
+        for (var a:approved) if (a.member().bindingId()==binding) bySlot.put(List.of(a.template(),a.member().slot()),a);
         var result=new ArrayList<Map<String,Object>>();
         for (var template:TeamTemplates.ALL) for (var slot:template.slots()) {
             var current=latest(owner,agent,binding,template.id(),slot);

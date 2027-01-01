@@ -131,6 +131,7 @@ class TeamSupplyMySqlTest extends SkillManagementMySqlFixture {
         String retired=env.getProperty(CONFIG);
         reset(identities);
         owner(OWNER,9);
+        assertTrue(list().isEmpty());
         assertThrows(TeamFailure.class,()->tx.execute(st->supply.receipt(OWNER,AGENT,APPROVAL,KEY)));
         assertThrows(TeamFailure.class,()->write(KEY,previous,0,true));
         assertThrows(TeamFailure.class,()->write(NEXT,previous,1,false));
