@@ -182,7 +182,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertFalse(TeamPolicy.isolatedScope(env,scope));
         }
     }
-    private boolean trio, notice, cancelOnly, revise, wording, dropConsumeAck;
+    private boolean trio, competingTeams, notice, cancelOnly, revise, wording, dropConsumeAck;
     private String time="15:30";
     private TeamChatService chat;
     private CronSchedule definition;
@@ -206,7 +206,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 new Material("change","确认改到"+time+"，B厅待定，新增报名码。私有标记"+changeMark));
     }
     private final String baseMark=UUID.randomUUID().toString(), changeMark=UUID.randomUUID().toString();
-    private List<String> agents(){return trio?List.of("a","b","c","d"):List.of("a","b");}
+    private List<String> agents(){
+        if (competingTeams) return List.of("a","b","d");
+        return trio?List.of("a","b","c","d"):List.of("a","b");
+    }
     private String template(){return notice?"notice:1":trio?"campaign-trio:1":"campaign:1";}
     private String slot(String x){
         return notice?(x.equals("b")?"base":"change"):Map.of("a","story","b","copy","c","faq","d","story").get(x);
@@ -1941,6 +1944,26 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                   AND c.quote_id=? AND c.reserve_transaction_id=? AND c.amount_wen=160
                   AND c.state='CAPTURED' AND c.terminal_transaction_id IS NOT NULL AND t.outcome='CAPTURED'
                 """,Integer.class,TENANT,CLIENT,OWNER,scope.taskId(),PAYER,offer.get("quoteId"),reserve));
+    }
+    @Test void ordinaryOrderTiedTeamsPublishOnlyTheSelectedQuoteAndSettleOnce() throws Exception {
+        fresh=true;notice=true;competingTeams=true;setup("owner-b","owner-a");startHttp();
+        var picker=request("@"+taskPath()+"/assignee-candidates?pageSize=50","",null,OWNER,PAYER,200);
+        var entries=(List<Map<String,Object>>)picker.get("items");
+        assertEquals(3,entries.size());
+        assertIndependentQuotes(entries);
+        var draft=recommendedPreview();
+        var result=request("/previews",PREVIEW,draft,OWNER,PAYER,200);
+        var offer=confirmationFields(result);
+        // A and D have identical quality, queue depth and price for the change slot.
+        assertEquals(3,((List<?>)result.get("candidates")).size());
+        assertEquals(preview().get("preferences"),offer.get("assignments"));
+        assertEquals(result,request("/operations/request",PREVIEW,null,OWNER,PAYER,200));
+        assertEquals(result,request("/previews",PREVIEW,draft,OWNER,PAYER,200));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_team_plan",Integer.class));
+        assertEquals(entries.size()+1,db.queryForObject("SELECT COUNT(*) FROM economy_task_quote",Integer.class));
+        assertUnsigned();
+        finishPricedTeam(offer);
+        assertEquals(0,balance("earn-agt_"+"d".repeat(32)));
     }
     @Test void ordinaryOrderThirdPageExternalTeamSurvivesLookupAndSettlesOnce() throws Exception {
         fresh=true;notice=true;setup("owner-b","owner-a");startHttp();
