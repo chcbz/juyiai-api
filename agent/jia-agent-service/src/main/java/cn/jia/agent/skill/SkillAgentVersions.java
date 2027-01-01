@@ -30,13 +30,13 @@ public final class SkillAgentVersions {
     public long requireOwned(HostingRentHttp.Actor actor, String agentId, Long expected, boolean ready) {
         return tx.execute(s -> {
             String owner=owners.requireOwner(actor);
-            var dto=agents.getObject().requireApiKeyOwnedAgentForUpdate(actor.clientId(), owner, agentId);
+            var dto=agents.getObject().requireApiKeyOwnedAgentForUpdate(actor.tenantId(), actor.clientId(), owner, agentId);
             require(agentId.equals(dto.getAgentId()) && !Boolean.TRUE.equals(dto.getSystemAgent()),403,"AGENT_FORBIDDEN");
             if(ready) {
                 require(dto.getStatus()!=null && Set.of("online","busy").contains(dto.getStatus()),409,"AGENT_NOT_READY");
                 agents.getObject().requireHostingNewWork(actor.tenantId(),actor.clientId(),agentId);
             }
-            long version=observeLocked(runtimes.findByAgentIdForUpdate(agentId));
+            long version=observeLocked(runtimes.lockInScope(actor.tenantId(),actor.clientId(),agentId));
             require(expected==null || expected==version,409,"AGENT_VERSION_CONFLICT");
             return version;
         });
@@ -54,7 +54,7 @@ public final class SkillAgentVersions {
     /** Called for every existing runtime persistence path, inside its lifecycle transaction. */
     public void observe(AgentRuntimeEntity row) {
         if(row==null || row.getOwnerJiacn()==null || row.getBindingId()==null) return;
-        tx.executeWithoutResult(s -> observeLocked(runtimes.findByAgentIdForUpdate(row.getAgentId())));
+        tx.executeWithoutResult(s -> observeLocked(runtimes.lockInScope(row.getTenantId(),row.getClientId(),row.getAgentId())));
     }
     private long observeLocked(AgentRuntimeEntity row) {
         require(row!=null && row.getBindingId()!=null,403,"AGENT_FORBIDDEN");

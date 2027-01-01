@@ -155,6 +155,7 @@ public class SkillMarketplaceRealTransactionTest {
         runtime.setRuntimeInstallationId("rti_"+"a".repeat(32));
         runtime.setRuntimeHostId("host-1");runtime.setRuntimeInstanceId("runtime-1");runtime.setRuntimeSessionGeneration(1L);
         when(runtimes.findByAgentIdForUpdate(AGENT)).thenAnswer(i->runtime);
+        when(runtimes.lockInScope(ACTOR.tenantId(),ACTOR.clientId(),AGENT)).thenAnswer(i->runtime);
         when(runtimes.findInScope(ACTOR.tenantId(),ACTOR.clientId(),AGENT)).thenAnswer(i->runtime);
         authentication=mock(AgentRuntimeAuthenticationService.class);
         when(authentication.currentRegisteredProof(ACTOR.tenantId(),ACTOR.clientId(),AGENT)).thenAnswer(i->proof());
@@ -173,7 +174,6 @@ public class SkillMarketplaceRealTransactionTest {
             return ACTOR.ownerJiacn();
         });
         var dto=new AgentRuntimeDTO();dto.setAgentId(AGENT);dto.setStatus("online");dto.setSystemAgent(false);
-        when(agents.requireApiKeyOwnedAgentForUpdate(ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT)).thenReturn(dto);
         when(agents.requireApiKeyOwnedAgentForUpdate(ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT)).thenReturn(dto);
         when(agents.requireOwnedAgentCapabilities(ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT)).thenReturn(dto);
         versions=new SkillAgentVersions(app,runtimes,provider(agents),owner,manager);

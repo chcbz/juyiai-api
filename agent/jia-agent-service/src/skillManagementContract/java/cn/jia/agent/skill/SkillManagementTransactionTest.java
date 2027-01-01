@@ -113,7 +113,7 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         });
         when(owner.requireOwner(any())).thenAnswer(i->{if(!ACTOR.equals(i.getArgument(0)))throw new HostingRentApplicationException(403,"FORBIDDEN");return ACTOR.ownerJiacn();});
         var dto=new AgentRuntimeDTO();dto.setAgentId(AGENT);dto.setStatus("online");dto.setSystemAgent(false);
-        when(agents.requireApiKeyOwnedAgentForUpdate(ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT)).thenReturn(dto);
+        when(agents.requireApiKeyOwnedAgentForUpdate(ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT)).thenReturn(dto);
         when(agents.requireApiKeyOwnedAgent(ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT)).thenReturn(dto);
         when(agents.requireOwnedAgentCapabilities(ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT)).thenReturn(dto);
         versions=new SkillAgentVersions(app,runtimes,provider(agents),owner,manager);
@@ -196,7 +196,7 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         var agents=mock(AgentService.class);var owner=mock(HostingRentOwnerResolver.class);
         var dto=new AgentRuntimeDTO();dto.setAgentId(AGENT);dto.setSystemAgent(false);dto.setStatus("online");
         when(owner.requireOwner(ACTOR)).thenReturn(ACTOR.ownerJiacn());
-        when(agents.requireApiKeyOwnedAgentForUpdate(ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT)).thenReturn(dto);
+        when(agents.requireApiKeyOwnedAgentForUpdate(ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT)).thenReturn(dto);
         when(agents.requireApiKeyOwnedAgent(ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT)).thenReturn(dto);
         when(agents.requireOwnedAgentCapabilities(ACTOR.tenantId(),ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT)).thenReturn(dto);
         versions=new SkillAgentVersions(app,rows,provider(agents),owner,manager);
@@ -400,7 +400,7 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         packageChange("INSTALL",null,"0","spv_pdf_1");
         var order=inOrder(identityLocks,runtimeLocks);
         order.verify(identityLocks).lockRegistrationIdentityInScope("0",ACTOR.clientId(),ACTOR.ownerJiacn(),AGENT);
-        order.verify(runtimeLocks).lockInScope("0",ACTOR.clientId(),AGENT);
+        order.verify(runtimeLocks,calls(1)).lockInScope("0",ACTOR.clientId(),AGENT);
     }
 
     private byte[] instructionArchive() throws Exception {

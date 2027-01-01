@@ -36,7 +36,7 @@ class SkillAgentVersionsTest {
         var manager=new DataSourceTransactionManager(ds);var mapper=mock(SkillInstallationMapper.class);
         var runtimes=mock(AgentRuntimeDao.class);var row=runtime();
         var state=new SkillAgentVersionEntity();state.setVersion(17L);state.setSourceHash(SkillAgentVersions.sourceHash(row));
-        when(runtimes.findByAgentIdForUpdate("agt_1")).thenReturn(row);
+        when(runtimes.lockInScope("tenant-blue","client","agt_1")).thenReturn(row);
         when(mapper.lockVersion("tenant-blue","client","agt_1")).thenReturn(state);
         when(mapper.advanceVersion(eq("tenant-blue"),eq("client"),eq("agt_1"),any(),anyLong())).thenAnswer(i->{
             assertEquals(state.getVersion(),i.getArgument(4));state.setVersion(state.getVersion()+1);state.setSourceHash(i.getArgument(3));return 1;
@@ -94,11 +94,11 @@ class SkillAgentVersionsTest {
             var versions=new SkillAgentVersions(mapper,runtimes,provider(mock(AgentService.class)),
                     mock(HostingRentOwnerResolver.class),manager);
             var blue=runtime();var green=runtime();green.setTenantId("tenant-green");
-            when(runtimes.findByAgentIdForUpdate("agt_1")).thenReturn(blue);versions.observe(blue);
-            when(runtimes.findByAgentIdForUpdate("agt_1")).thenReturn(green);versions.observe(green);
+            when(runtimes.lockInScope("tenant-blue","client","agt_1")).thenReturn(blue);versions.observe(blue);
+            when(runtimes.lockInScope("tenant-green","client","agt_1")).thenReturn(green);versions.observe(green);
             assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM agent_skill_agent_version",Integer.class));
             assertNull(mapper.findVersion("owner","client","agt_1"));
-            blue.setStatus("offline");when(runtimes.findByAgentIdForUpdate("agt_1")).thenReturn(blue);versions.observe(blue);
+            blue.setStatus("offline");versions.observe(blue);
             assertEquals(2L,mapper.findVersion("tenant-blue","client","agt_1").getVersion());
             assertEquals(1L,mapper.findVersion("tenant-green","client","agt_1").getVersion());
             var actor=new HostingRentHttp.Actor("user","tenant-blue","client","owner");

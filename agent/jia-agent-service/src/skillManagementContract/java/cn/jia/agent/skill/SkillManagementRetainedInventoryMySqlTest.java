@@ -133,7 +133,7 @@ class SkillManagementRetainedInventoryMySqlTest extends SkillManagementTransacti
         doReturn(next.ownerJiacn()).when(owners).requireOwner(next);
         @SuppressWarnings("unchecked") var agents=(org.springframework.beans.factory.ObjectProvider<cn.jia.agent.service.AgentService>)ReflectionTestUtils.getField(versions,"agents");
         var dto=new cn.jia.agent.entity.AgentRuntimeDTO();dto.setAgentId(AGENT);dto.setStatus("online");dto.setSystemAgent(false);
-        when(agents.getObject().requireApiKeyOwnedAgentForUpdate(next.clientId(),next.ownerJiacn(),AGENT)).thenReturn(dto);
+        when(agents.getObject().requireApiKeyOwnedAgentForUpdate(next.tenantId(),next.clientId(),next.ownerJiacn(),AGENT)).thenReturn(dto);
         when(agents.getObject().requireOwnedAgentCapabilities(next.tenantId(),next.clientId(),next.ownerJiacn(),AGENT)).thenReturn(dto);
         return next;
     }
