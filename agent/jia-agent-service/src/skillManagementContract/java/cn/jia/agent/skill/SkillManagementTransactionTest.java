@@ -466,6 +466,8 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         assertEquals("INSTRUCTION",current.kind());
         assertEquals("NOT_EXECUTABLE",current.runtimeState());
         assertTrue(externalSkills("different-owner").isEmpty());
+        var enabled=assertPolicyCycle(slot,current(upgrade),Set.of(capability));
+        var restored=assertExternalPurpose(slot.installId(),slot.skillVersion());
         publisher.withdrawQuoteSpec(publicationScope,publicationGrant,new SkillPackagePublicationService.WithdrawQuoteSpec("document.export","1"));
         assertTrue(new PublishedCapabilityQuoteSpecs(sql.getMapper(CapabilityQuoteSpecMapper.class)).bindingsForVersion("0",ACTOR.clientId(),"spv_pdf_2").isEmpty());
         assertTrue(costBindings(scope(),List.of(slot)).isEmpty(),"withdrawn semantics cannot authorize new cost metadata");
@@ -473,9 +475,9 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
         assertTrue(service.quoteCapabilities(scope(),runtime.getRuntimeInstallationId(),runtime.getRuntimeHostId()).isEmpty());
         assertTrue(service.descriptors(scope()).stream().anyMatch(d->auth.getInstallationId().equals(d.installationId())),
                 "cost withdrawal is not execution revocation");
-        assertEquals(current,assertExternalPurpose(slot.installId(),slot.skillVersion()),
+        assertEquals(restored,assertExternalPurpose(slot.installId(),slot.skillVersion()),
                 "withdrawing a quote spec must not erase the installed purpose");
-        assertAssignmentAfterWithdrawal(slot,current(upgrade));
+        assertPolicyCycle(slot,enabled,Set.of());
         authentication.disconnect("session-1");
         assertTrue(externalSkills(ACTOR.ownerJiacn()).isEmpty());
         assertTrue(indexablePurposes().isEmpty());
@@ -490,26 +492,44 @@ public class SkillManagementTransactionTest extends SkillManagementMySqlFixture 
                 ConfirmedScope.VERSION,1,items,"export");
         return registry.coversAtAssignment(target,confirmed);
     }
-    /** Follow the actual policy transitions, including the gap before a new catalog arrives. */
-    private void assertAssignmentAfterWithdrawal(Slot slot,Map<String,Object> installed) {
+    /** Same external candidate and installation, before and after price specification withdrawal. */
+    private Map<String,Object> assertPolicyCycle(Slot slot,Map<String,Object> installed,
+            Set<SkillManagementService.QuoteCapability> published) {
         var registry=new RegisteredPricingProfiles(jdbc,service);
-        Supplier<Boolean> covered=()->tx.execute(status->coversSingleItem(registry,slot));
+        var targets=List.of(new AgentExternalServicePolicyService.QuoteTarget(AGENT,ACTOR.ownerJiacn(),7,0));
         long before=wallet();
-        assertTrue(covered.get(),"withdrawing cost semantics alone does not revoke existing coverage");
+        assertQuoteAdmission(slot,registry,targets,published,true);
         var disabled=policyChange("DISABLE",installed);
-        assertFalse(covered.get(),"stale enabled catalog cannot keep an installation eligible");
-        assertTrue(externalSkills(ACTOR.ownerJiacn()).isEmpty());
-        assertTrue(indexablePurposes().isEmpty());
+        assertQuoteAdmission(slot,registry,targets,Set.of(),false);
         report(disabled,"APPLIED",null);catalog(current(disabled));
         var enable=policyChange("ENABLE",current(disabled));
-        assertFalse(covered.get(),"requesting enable is not acknowledgement");
-        assertTrue(indexablePurposes().isEmpty());
-        report(enable,"APPLIED",null);catalog(current(enable));
+        assertQuoteAdmission(slot,registry,targets,Set.of(),false);
+        report(enable,"APPLIED",null);
+        // The command result alone must not restore eligibility against an old disabled catalog.
+        assertEquals("VERIFYING",current(enable).get("status"));
+        assertQuoteAdmission(slot,registry,targets,Set.of(),false);
+        catalog(current(enable));
+        var enabled=current(enable);
+        assertEquals("SUCCEEDED",enabled.get("status"));
+        assertEquals(true,enabled.get("runtimeSynced"));
         assertExternalPurpose(slot.installId(),slot.skillVersion());
-        assertTrue(covered.get());
-        assertTrue(service.quoteCapabilities(scope(),runtime.getRuntimeInstallationId(),runtime.getRuntimeHostId()).isEmpty(),
-                "restoring purpose and execution must not republish withdrawn pricing");
+        assertQuoteAdmission(slot,registry,targets,published,true);
         assertEquals(before,wallet());
+        return enabled;
+    }
+    private void assertQuoteAdmission(Slot slot,RegisteredPricingProfiles registry,List<AgentExternalServicePolicyService.QuoteTarget> targets,
+            Set<SkillManagementService.QuoteCapability> expected,boolean covered) {
+        var observed=registry.readCapabilities(ACTOR.tenantId(),ACTOR.clientId(),targets,false);
+        assertEquals(expected,observed.get(AGENT).capabilities());
+        tx.executeWithoutResult(status->{
+            assertEquals(observed,registry.readCapabilities(ACTOR.tenantId(),ACTOR.clientId(),targets,true));
+            assertEquals(covered,coversSingleItem(registry,slot));
+        });
+        if(!covered) {
+            assertTrue(externalSkills(ACTOR.ownerJiacn()).isEmpty());
+            assertTrue(indexablePurposes().isEmpty());
+            assertTrue(registry.read(ACTOR.tenantId(),ACTOR.clientId(),targets,false).isEmpty());
+        }
     }
     /** Real published version -> installed binding -> authenticated report -> SQL read, no Runtime probe. */
     private java.util.function.Supplier<Map<String,cn.jia.agent.security.RegisteredPricingProfiles.Observed>> assertRegisteredCostProfile(Slot slot) throws Exception {
