@@ -741,7 +741,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 var observation=new org.springframework.transaction.support.TransactionTemplate(manager);
                 if (managed==null) pricing.install(observation,provider(SKILLED),SKILLED);
                 search=new RecommendationHttpTestWiring(details,skills,inputs,tx,text->{
-                    if(List.of(INLINE_NOTICE,BACKLOG_NOTICE,LIVE_NOTICE).stream().anyMatch(title->text.contains("事项: "+title))) {
+                    if(text.lines().anyMatch(inlineQueryTitles::contains)) {
                         assertFalse(text.contains("原始文件名:"));
                     } else {
                         assertTrue(text.contains("事项: 读书会通知核对"));
@@ -2054,6 +2054,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     "All committed receipts must retire the Runtime journal entries");
         }
     }
+    private final Set<String> inlineQueryTitles=ConcurrentHashMap.newKeySet();
     private static final String INLINE_NOTICE="核对通知：读书会由周五改到周六";
     private static final String BACKLOG_NOTICE="核对读书会通知：改为周日下午";
     private static final String LIVE_NOTICE="核对通知：读书会改到二楼";
@@ -2078,6 +2079,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         // Server idempotency under duplicate delivery, not an automatic retry by the browser.
         assertEquals(receipt,request(path,submitKey,command,OWNER,PAYER,202));
         assertEquals(prior+1,db.queryForObject("SELECT COUNT(*) FROM agent_task_meta",Integer.class));
+        if(inputs.isEmpty())inlineQueryTitles.add("事项: "+instruction);
         var created=(Map<?,?>)receipt.get("task");
         assertEquals("0",created.get("taskVersion"));
         return (String)created.get("taskId");
@@ -2404,8 +2406,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
         System.out.println("POINT_CONFIRM inputs=2,0 heldWen=7,4 grants=2 wrongTask=404 stale=409");
         admitSignedOrders(client,Map.of(pairId,pairKey,inlineId,inlineKey),Map.of(pairId,first,inlineId,second));
-        verifyAutomaticDiscussion(client,"backlog",BACKLOG_NOTICE,3);
-        verifyAutomaticDiscussion(client,"live",LIVE_NOTICE,4);
+        verifyAutomaticDiscussion(client,"backlog",BACKLOG_NOTICE,3,0);
+        verifyAutomaticDiscussion(client,"live",LIVE_NOTICE,4,0);
         assertEquals(1981,balance("test-wallet"));assertInstallationSettled();
         assertEquals(6,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
         assertEquals(4,db.queryForObject("SELECT COUNT(DISTINCT reserve_transaction_id) FROM economy_task_charge WHERE state='HELD'",Integer.class));
@@ -2598,9 +2600,6 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     }
 
     // No direct call to the handler, claim, admission or reconciliation for either order.
-    private void verifyAutomaticDiscussion(PointClient client,String key,String text,int count) throws Exception {
-        verifyAutomaticDiscussion(client,key,text,count,0);
-    }
     private String verifyAutomaticDiscussion(PointClient client,String key,String text,int count,int completed) throws Exception {
         String id=submitHallTask(key,text,List.of()),path="/agent/tasks/"+id;
         confirmInline("@"+path,key,text);
