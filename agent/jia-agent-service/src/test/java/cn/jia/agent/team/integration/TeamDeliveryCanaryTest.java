@@ -2151,10 +2151,13 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         for (var reply:List.of(ranked,priced)) {
             assertEquals(id,reply.body().get("taskId"));assertEquals("1",reply.body().get("taskVersion"));
         }
+        exportHallWire(key,Map.of("task",Map.of("id",id,"status",detail.get("status"),"taskVersion",detail.get("taskVersion")),
+                "candidates",candidates.envelope(),"recommend",ranked.envelope(),"quotes",priced.envelope()));
+    }
+    private void exportHallWire(String key,Map<String,Object> data) throws Exception {
         String dir=System.getProperty("cyf.hallWireDirectory");
         if (dir==null) return;
-        var json=new ObjectMapper().writeValueAsString(Map.of("task",Map.of("id",id,"status",detail.get("status"),"taskVersion",detail.get("taskVersion")),
-                "candidates",candidates.envelope(),"recommend",ranked.envelope(),"quotes",priced.envelope()));
+        var json=new ObjectMapper().writeValueAsString(data);
         assertFalse(json.contains(baseMark)||json.contains(changeMark)||json.contains(INLINE_NOTICE));
         for(var source:sources()) assertFalse(json.contains(source.fileId()));
         Path folder=Files.createDirectories(Path.of(dir));
@@ -2589,6 +2592,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         client.call(path+"operations",key,command,OWNER,PAYER,503,"DELIVERY_REVIEW_STORAGE_UNAVAILABLE");
         assertFalse(failAfterAcceptanceEvent.get());
         var pending=client.call(path+"operations/request",key,null,OWNER,PAYER,200,"E0");
+        var recovery=client.call(path+"context",null,null,OWNER,PAYER,200,"E0");
+        assertEquals(pending.path("operationId"),recovery.path("pendingOperation").path("operationId"));
+        assertEquals(List.of("VIEW","CHECK_OPERATION"),new ObjectMapper().convertValue(recovery.path("currentDelivery").path("allowedActions"),List.class));
         assertEquals("PROCESSING",pending.path("state").asText());assertEquals("REVIEWING",pending.path("taskState").asText());
         assertEquals("SUBMITTED",pending.path("deliveryState").asText());
         assertEquals(view.path("taskVersion"),pending.path("taskVersion"));assertEquals(batch.path("deliveryVersion"),pending.path("deliveryVersion"));
@@ -2631,6 +2637,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals("ACCEPTED",completed.path("currentDelivery").path("state").asText());
         assertEquals(batch.path("deliveryId"),completed.path("currentDelivery").path("deliveryId"));
         assertEquals(List.of("VIEW"),new ObjectMapper().convertValue(completed.path("currentDelivery").path("allowedActions"),List.class));
+        assertEquals(receipt,client.call(path+"operations/"+receipt.path("operationId").asText(),null,null,OWNER,PAYER,200,"E0"));
+        var wire=Map.<String,Object>of("submitted",view,"command",command,"pending",pending,"recovery",recovery,
+                "receipt",receipt,"completed",completed);
+        assertFalse(new ObjectMapper().writeValueAsString(wire).contains(text));
+        exportHallWire("text-review",wire);
         System.out.println("POINT_ACCEPTED committed=1 replay=1 foreignDenied=6 wrongDigest=1 capturedWen=4 heldWen=19");
     }
 
