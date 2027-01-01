@@ -1554,6 +1554,34 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         assertCancelled();
     }
 
+    private void changeAssignmentBinding() {
+        // Identity port only. Keep the canonical ID, owner, task, price, readiness and wallet identical.
+        var rebound = mock(TaskAssigneeAuthorityService.class);
+        when(rebound.lockForAssignment(TENANT, CLIENT, OWNER, AGENT)).thenReturn(
+                new TaskAssigneeAuthorityService.Target(TENANT, CLIENT, OWNER, AGENT, 2L, null));
+        assignment.setAssigneeAuthority(rebound);
+    }
+
+    @Test void pointHttpBindingChangeBeforeConfirmationRequiresFreshQuote() throws Exception {
+        changeAssignmentBinding();
+        startHttp();
+        pointExchange("before-rebind", false, 409, "TASK_QUOTE_UNAVAILABLE");
+        pointExchange("before-rebind", true, 404, "ASSIGNMENT_OPERATION_UNAVAILABLE");
+        assertAssignmentAbsent();
+    }
+
+    @Test void pointHttpBindingChangeAfterCommitReplaysWithoutNewHold() throws Exception {
+        startHttp();
+        var receipt = pointExchange("after-rebind", false, 200, "E0");
+        changeAssignmentBinding();
+        assertEquals(receipt, pointExchange("after-rebind", true, 200, "E0"));
+        assertEquals(receipt, pointExchange("after-rebind", false, 200, "E0"));
+        assertEquals(50, wallet(independent));
+        assertEquals(1, count("economy_transaction"));
+        assertEquals(1, count("agent_task_execution_grant"));
+        assertEquals(1, count("agent_task_bounty_bootstrap_outbox"));
+    }
+
     @Test void pointHttpLeaseLossBeforeConfirmationRejectsOnlyNewWork() throws Exception {
         startHttp();
         expiredRelationship(); // quote already issued; now FINISHING
