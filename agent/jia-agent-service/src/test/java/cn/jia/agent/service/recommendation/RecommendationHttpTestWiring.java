@@ -105,9 +105,12 @@ public final class RecommendationHttpTestWiring implements AutoCloseable {
     private volatile boolean enableSkillVectors;
     private final AtomicInteger skillEncodes=new AtomicInteger();
 
-    /** The real node-local sweep discovers the session. No fixture upsert, forced refresh or handler invocation. */
+    /** Use the same transaction-aware notifications and node-local sweep as the application. No fixture upsert, forced refresh or handler invocation. */
     public Runnable registerSkillRepair(AnnotationConfigApplicationContext context,SkillCatalogIndexHints hints,
-                                        SkillManagementService skills) {
+                                        SkillManagementService skills,boolean vectors) {
+        enableSkillVectors=vectors;
+        context.registerBean(org.springframework.transaction.event.TransactionalEventListenerFactory.class);
+        skills.setCapabilityEvents(context);
         var beans=context.getBeanFactory();
         beans.registerSingleton("localCatalog",hints);
         beans.registerSingleton("skills",skills);

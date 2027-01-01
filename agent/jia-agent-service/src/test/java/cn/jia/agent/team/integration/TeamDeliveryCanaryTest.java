@@ -164,6 +164,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private AgentRuntimeAuthenticationService.Receipt managedReceipt;
     private String managedSocket;
     private ManagedOrderSkill managed;
+    private long firstSkillSweep;
     private List<Map<String,Object>> installationEscrows=List.of();
     private AgentExternalServicePolicyService external;
     private cn.jia.agent.config.AgentTaskEventsGate events;
@@ -700,13 +701,6 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             if(indexed) {
                 var observation=new org.springframework.transaction.support.TransactionTemplate(manager);
                 if (managed==null) pricing.install(observation,provider(SKILLED),SKILLED);
-                else {
-                    var installed=managed.install(pricing,skillPeer,httpDirectory,beans.getBeanProvider(AgentService.class),binding(SKILLED));
-                    pricing.bindInstalledRoute(observation,installed);
-                    assertInstallationSettled();
-                    installationEscrows=db.queryForList("SELECT * FROM economy_escrow");
-                    assertEquals(1,installationEscrows.size());
-                }
                 search=new RecommendationHttpTestWiring(details,skills,inputs,tx,text->{
                     if(text.contains("事项: "+INLINE_NOTICE)) {
                         assertFalse(text.contains("原始文件名:"));
@@ -719,12 +713,22 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 publicSkills=skills;
                 if (resident) {
                     env.setProperty("jia.agent.capability-index.enabled","true");
-                    env.setProperty("jia.agent.capability-index.repair-cron","*/2 * * * * *");
-                    queue.registerIndex=ctx->search.registerSkillRepair(ctx,skillSessions,skills);
+                    // Keep the periodic recovery case, but never let a fast sweep mask missing install events.
+                    int later=java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC).plusMinutes(30).getMinute();
+                    env.setProperty("jia.agent.capability-index.repair-cron",managed==null?"*/2 * * * * *":"0 "+later+" * * * *");
+                    queue.registerIndex=ctx->search.registerSkillRepair(ctx,skillSessions,skills,managed!=null);
                     queue.start(httpDirectory);
                 } else {
                     search.repairSkill(TENANT,CLIENT,SKILLED,skills,true);
                     search.refresh();
+                }
+                if (managed!=null) {
+                    firstSkillSweep=nextSkillSweep();
+                    var installed=managed.install(pricing,skillPeer,httpDirectory,beans.getBeanProvider(AgentService.class),binding(SKILLED));
+                    pricing.bindInstalledRoute(observation,installed);
+                    assertInstallationSettled();
+                    installationEscrows=db.queryForList("SELECT * FROM economy_escrow");
+                    assertEquals(1,installationEscrows.size());
                 }
             } else single=RecommendationHttpTestWiring.offline(tx,details,skills,inputs);
             var batches=transactional(new TaskQuoteBatchStore(quoteRows,new ObjectMapper()),TaskQuoteBatches.class);
@@ -2050,12 +2054,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var priced=assertScopedPrice(after,id,4);
         assertNotEquals(originalQuote,priced.get("quoteId"));
         assertEquals(before,request(quotes,"inline-before",intent,OWNER,PAYER,200));
-        verifyHallSelection(id,"inline-after",after);
+        verifyHallSelection(id,"inline-after",after,true);
         assertUnsigned();return after;
     }
     // Read the same task version a user sees after confirming scope. Export only synthetic
     // public discovery and budget responses, never HTTP headers, draft contents or files.
-    private void verifyHallSelection(String id,String key,Map<String,Object> expected) throws Exception {
+    private void verifyHallSelection(String id,String key,Map<String,Object> expected,boolean matched) throws Exception {
         String path="@/agent/tasks/"+id;
         var detail=request(path,"",null,OWNER,PAYER,200);
         assertEquals(id,detail.get("id"));assertEquals("open",detail.get("status"));
@@ -2066,7 +2070,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         for (var row:rows) assertEquals(false,row.get("isMine"));
         var ids=rows.stream().map(row->(String)row.get("agentId")).sorted().toList();
         var ranked=exchange(path+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,Set.of(200));
-        assertRanked(ranked.body(),true);
+        if (matched) assertRanked(ranked.body(),true);
+        else assertEquals("NO_MATCH",ranked.body().get("state"));
         for(var item:(List<Map<String,Object>>)ranked.body().get("recommendations")) {
             var agent=(Map<?,?>)item.get("agent");
             assertEquals(false,agent.get("boundToMe"));assertEquals(false,agent.get("canOperate"));
@@ -2142,10 +2147,31 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             }
         }
     }
+    private long skillSignals() {
+        String node=services.getEnvironment().getRequiredProperty("cyf.task.scheduling.node-id");
+        return db.queryForObject("""
+                SELECT requested_revision FROM task_scheduled_work WHERE tenant_id=? AND client_id=?
+                AND handler='agent.capability-skills' AND business_key=? AND target_node=?
+                """,Long.class,TENANT,CLIENT,"agent:"+SKILLED,node);
+    }
+    private long nextSkillSweep() {
+        return db.queryForObject("""
+                SELECT next_fire_at FROM task_cron_schedule WHERE tenant_id=? AND client_id=?
+                AND handler='agent.capability-skills' AND target_node=? AND enabled=1
+                """,Long.class,TENANT,CLIENT,services.getEnvironment().getRequiredProperty("cyf.task.scheduling.node-id"));
+    }
     private Map<?,?> cycleInstalledSkill(ConfirmedPrice pair,Map<String,Object> inline) throws Exception {
         var old=pair.single();
         var payment=new AgentTaskExecutionGrantService.Payment(PAYER,(String)old.get("quoteId"),(String)old.get("recommendationId"));
+        long installed=skillSignals();assertTrue(installed>0);
+        new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(tx->{
+            assertEquals(false,managed.requestPolicy(false).get("desiredEnabled"));
+            tx.setRollbackOnly();
+        });
+        assertEquals(installed,skillSignals(),"Rolled-back policy must not signal a reindex");
+        assertEquals(1,publicSkills.citableSkillPurposes(TENANT,CLIENT,SKILLED).size());
         managed.setEnabled(false,()->{
+            assertTrue(skillSignals()>installed,"Committed policy must signal before Runtime delivery");
             // Even before the Runtime receives the command, the old catalog cannot authorize a first charge.
             var denied=assertThrows(AgentTaskExecutionGrantException.class,()->assignments.assignForDeliberation(
                     scope.owner(),scope.taskId(),"disabled-first-sign",SKILLED,1,2,payment));
@@ -2170,8 +2196,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 assertNull(row.get("quoteId"));assertNull(row.get("amount"));
             }
             assertEquals(original,request(path+"/quotes",order.getKey(),intent,OWNER,PAYER,200));
+            verifyHallSelection((String)original.get("taskId"),"off-"+order.getKey(),blocked,false);
         }
+        long disabled=skillSignals();
         managed.setEnabled(true,()->{
+            assertTrue(skillSignals()>disabled);
             var pending=request("@"+taskPath()+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,200);
             assertEquals("NO_MATCH",pending.get("state"));assertUnsigned();
         });
@@ -2191,22 +2220,25 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertRanked(request(path+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,200),true);
             var fresh=request(path+"/quotes","on-"+order.getKey(),intent,OWNER,PAYER,200);
             var current=assertScopedPrice(fresh,id,id.equals(scope.taskId())?7:4);
+            verifyHallSelection(id,"on-"+order.getKey(),fresh,true);
             assertNotEquals(((Map<?,?>)((List<?>)original.get("quotes")).getLast()).get("quoteId"),current.get("quoteId"));
             assertEquals(original,request(path+"/quotes",order.getKey(),intent,OWNER,PAYER,200));
         }
         return assertScopedPrice(request("@"+taskPath()+"/quotes","on-after-baseline",intent,OWNER,PAYER,200));
     }
     private void signWithManagedSkill() throws Exception {
-        // Do not repair or refresh the index here: the resident node must discover the observed installation.
+        // Install on a running node. Both initial and restored evidence must arrive before any sweep.
         resident=true;indexed=true;fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
         var pair=confirmAndPrice();
         var inline=verifyInlineNotice(pair.single().get("quoteId"));
-        verifyHallSelection(scope.taskId(),"after-baseline",pair.result());
+        verifyHallSelection(scope.taskId(),"after-baseline",pair.result(),true);
         var prior=request("@/agent/hall/submissions/request","pair-submit",null,OWNER,PAYER,200);
         assertEquals(Map.of("taskId",scope.taskId(),"taskVersion","1"),prior.get("task"));
         assertNotTeamSupply(pair);
         discoverBeforeAssignment(pair);
         var price=cycleInstalledSkill(pair,inline);
+        assertEquals(firstSkillSweep,nextSkillSweep());assertTrue(firstSkillSweep>System.currentTimeMillis());
+        System.out.println("SKILL_EVENTS signals="+skillSignals()+" sweepAdvanced=false rollbackSignal=false");
         assertUnsigned();assertInstallationSettled();
         assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
         var payment=new AgentTaskExecutionGrantService.Payment(PAYER,(String)price.get("quoteId"),(String)price.get("recommendationId"));
@@ -2297,8 +2329,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     }
     private ConfirmedPrice confirmAndPrice() throws Exception {
         var tx=new org.springframework.transaction.support.TransactionTemplate(transactions);
-        if (resident) search.awaitScheduledIndex(false);
-        if(indexed)assertIndexedRecommendation(false,"0");
+        if (resident) search.awaitScheduledIndex(managed!=null);
+        if(indexed)assertIndexedRecommendation(managed!=null,"0");
         else pricing.install(tx,provider(SKILLED),SKILLED);
         String path="@"+taskPath(),edit=path+"/requirements/edit",quote=path+"/quotes",key="confirm-scope";
         var ids=List.of("agt_"+"a".repeat(32),SKILLED);

@@ -201,13 +201,20 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
     }
     // Keep the same installation, session, command scheduler and measurement sequence throughout.
     @FunctionalInterface interface Check { void run() throws Exception; }
-    void setEnabled(boolean enabled,Check beforeDelivery) throws Exception {
+    Map<String,Object> requestPolicy(boolean enabled) {
         String agent=receipt.agentId(),action=enabled?"ENABLE":"DISABLE";
         var prior=skills.change(actor,agent,lastChange);
         String installed=text(object(prior.get("target")),"skillInstallationId");
         var data=map("action",action,"skillKey",prior.get("skillKey"),"sourceSkillInstallationId",installed,
                 "expectedAgentVersion",Long.toString(versions.readOwned(actor,agent)),"expectedSkillRevision",prior.get("skillRevision"));
         var change=skills.create(actor,agent,"policy-"+action,"policy-request-"+action,data,false);
+        assertEquals(installed,object(change.get("target")).get("skillInstallationId"));
+        return change;
+    }
+    void setEnabled(boolean enabled,Check beforeDelivery) throws Exception {
+        String agent=receipt.agentId();
+        var change=requestPolicy(enabled);
+        String installed=text(object(change.get("target")),"skillInstallationId");
         String id=text(change,"skillChangeId");
         assertTrue(skills.citableSkillPurposes(actor.tenantId(),actor.clientId(),agent).isEmpty());
         beforeDelivery.run();
