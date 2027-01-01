@@ -207,8 +207,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     }
     private final String baseMark=UUID.randomUUID().toString(), changeMark=UUID.randomUUID().toString();
     private List<String> agents(){
-        if (competingTeams) return List.of("a","b","d");
-        return trio?List.of("a","b","c","d"):List.of("a","b");
+        return trio || competingTeams?List.of("a","b","c","d"):List.of("a","b");
     }
     private String template(){return notice?"notice:1":trio?"campaign-trio:1":"campaign:1";}
     private String slot(String x){
@@ -287,8 +286,15 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private int phase(String phase) {return db.queryForObject("select count(*) from agent_team_attempt where phase=?",Integer.class,phase);}
     private void poll() throws Exception { poll(false); }
     private void poll(boolean announceOnly) throws Exception {
+        // The notice driver runs two isolated sessions per process, each with its own runtime root.
+        if (competingTeams) {
+            poll(announceOnly,sessions.subList(0,2),httpDirectory);
+            poll(announceOnly,sessions.subList(2,4),httpDirectory.resolve("other-providers"));
+        } else poll(announceOnly,sessions,httpDirectory);
+    }
+    private void poll(boolean announceOnly,List<Map<String,Object>> providers,Path root) throws Exception {
         var p=new ProcessBuilder(System.getenv("CYF_GSS_NODE_BIN"),Path.of(System.getenv("CYF_GSS_RUNTIME_TEST_SOURCE"),"conf/codex-bridge/test/fixtures/team-delivery-http.mjs").toString()).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.INHERIT).start();
-        try(var out=p.getOutputStream()){out.write(new ObjectMapper().writeValueAsBytes(Map.of("origin",origin,"sessions",sessions,"root",httpDirectory.toString(),"template",template(),"announceOnly",announceOnly,"dropConsumeAck",!announceOnly && dropConsumeAck)));}
+        try(var out=p.getOutputStream()){out.write(new ObjectMapper().writeValueAsBytes(Map.of("origin",origin,"sessions",providers,"root",root.toString(),"template",template(),"announceOnly",announceOnly,"dropConsumeAck",!announceOnly && dropConsumeAck)));}
         try {assertTrue(p.waitFor(60,TimeUnit.SECONDS)); assertEquals(0,p.exitValue());} finally {p.destroy();}
     }
     private String provider(String id) { return switch(id) {case "agt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"->worker;case "agt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"->lead;case "agt_dddddddddddddddddddddddddddddddd"->"owner-d";default->"owner-c";}; }
@@ -420,7 +426,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             row.put("bindingId",Long.toString(binding(id))); row.put("template",template()); row.put("slot",slot(x));
             row.put("feeRevision","fee1"); row.put("grossWen",Map.of("a","59","b","101","c","40","d","59").get(x));
             row.put("validUntilMs",Long.toString(now+3600000L)); row.put("capabilityUntilMs",Long.toString(now+7200000L));
-            row.put("canRecruit",x.equals("b")); row.put("qualityScore",10); row.put("queueDepth",0);
+            row.put("canRecruit",x.equals("b")); row.put("qualityScore",competingTeams && x.equals("c")?9:10); row.put("queueDepth",0);
             approvals.add(row);
         }
         env.setProperty("cyf.team.supply.approvals",TeamJson.canonical(approvals));
@@ -1949,13 +1955,14 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         fresh=true;notice=true;competingTeams=true;setup("owner-b","owner-a");startHttp();
         var picker=request("@"+taskPath()+"/assignee-candidates?pageSize=50","",null,OWNER,PAYER,200);
         var entries=(List<Map<String,Object>>)picker.get("items");
-        assertEquals(3,entries.size());
+        assertEquals(4,entries.size());
         assertIndependentQuotes(entries);
         var draft=recommendedPreview();
         var result=request("/previews",PREVIEW,draft,OWNER,PAYER,200);
         var offer=confirmationFields(result);
         // A and D have identical quality, queue depth and price for the change slot.
-        assertEquals(3,((List<?>)result.get("candidates")).size());
+        // C is cheaper but belongs to a lower quality band.
+        assertEquals(4,((List<?>)result.get("candidates")).size());
         assertEquals(preview().get("preferences"),offer.get("assignments"));
         assertEquals(result,request("/operations/request",PREVIEW,null,OWNER,PAYER,200));
         assertEquals(result,request("/previews",PREVIEW,draft,OWNER,PAYER,200));
@@ -1963,7 +1970,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(entries.size()+1,db.queryForObject("SELECT COUNT(*) FROM economy_task_quote",Integer.class));
         assertUnsigned();
         finishPricedTeam(offer);
-        assertEquals(0,balance("earn-agt_"+"d".repeat(32)));
+        for (String x:List.of("c","d")) assertEquals(0,balance("earn-agt_"+x.repeat(32)));
     }
     @Test void ordinaryOrderThirdPageExternalTeamSurvivesLookupAndSettlesOnce() throws Exception {
         fresh=true;notice=true;setup("owner-b","owner-a");startHttp();
