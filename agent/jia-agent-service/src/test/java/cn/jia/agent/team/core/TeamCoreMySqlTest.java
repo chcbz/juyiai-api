@@ -261,6 +261,17 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         verify(external,never()).candidateIds(any(),anyString(),any(),anyInt());
         assertEquals(0,count("HELD")); assertEquals(0,count("work"));
     }
+    @Test void manualTeamNamesComeOnlyFromEachExecutorsBoundDisplay() {
+        when(profiles.findBoundDisplay("0","client","owner-a","a",1L))
+                .thenReturn(new AgentRuntimeDao.BoundDisplay("Name-a","online"));
+        var result=tasks.post(S,PAYER,"PREVIEW",PREVIEW,"",preview());
+        assertEquals(true,result.get("available"));
+        assertEquals(List.of("Name-a","b"),((List<?>)result.get("candidates")).stream()
+                .map(row->(String)((Map<?,?>)row).get("name")).sorted().toList());
+        verify(profiles,atLeastOnce()).findBoundDisplay("0","client","owner-b","b",2L);
+        verify(profiles,never()).findByAgentId(anyString());
+        assertEquals(0,count("HELD")); assertEquals(0,count("work"));
+    }
     @Test void discoveryBatchesOnlineCandidatesButSigningLocksFreshCapabilities() {
         var page=new ArrayList<String>();
         for (int i=0;i<128;i++) page.add("0"+i);

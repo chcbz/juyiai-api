@@ -16,4 +16,13 @@ class AgentRuntimeSessionFenceMapperTest {
             assertEquals(method.equals("lockInScope"), sql.contains("FOR UPDATE"));
         }
     }
+    @Test void boundDisplayDoesNotLoadPrivateRuntimeData() throws Exception {
+        var query = AgentRuntimeMapper.class.getMethod("findBoundDisplay", String.class, String.class,
+                String.class, String.class, long.class).getAnnotation(Select.class);
+        String sql = String.join(" ", query.value()).replaceAll("\\s+", " ").strip();
+        assertTrue(sql.startsWith("SELECT name, status FROM agent_runtime WHERE "), sql);
+        assertTrue(sql.contains("binding_id = #{bindingId}"));
+        assertTrue(sql.contains("CAST(owner_jiacn AS BINARY) = CAST(#{ownerJiacn} AS BINARY)"));
+        assertTrue(sql.contains("OCTET_LENGTH(owner_jiacn) = OCTET_LENGTH(#{ownerJiacn})"));
+    }
 }

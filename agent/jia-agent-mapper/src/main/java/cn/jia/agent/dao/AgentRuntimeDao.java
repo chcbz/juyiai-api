@@ -13,6 +13,10 @@ public interface AgentRuntimeDao extends IBaseDao<AgentRuntimeEntity> {
     /** Registration alone owns model updates; presence must not overwrite a newer report. */
     int updateRegistration(AgentRuntimeEntity entity);
 
+    /** Optional public projection of an already authorized binding, never proof of readiness. */
+    record BoundDisplay(String name, String status) {}
+    BoundDisplay findBoundDisplay(String tenantId, String clientId, String ownerJiacn, String agentId, long bindingId);
+
     AgentRuntimeEntity findByAgentId(String agentId);
 
     java.util.List<AgentRuntimeEntity> registeredProofRows(String tenant,String client,java.util.Set<String> ids);

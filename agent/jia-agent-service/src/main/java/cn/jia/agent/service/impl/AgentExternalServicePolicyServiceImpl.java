@@ -124,17 +124,15 @@ public class AgentExternalServicePolicyServiceImpl implements AgentExternalServi
         var grant=grants.findActiveByTask(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),task);
         if(grant==null) return null;
         var identity=policies.identity(scope.tenantId(),scope.clientId(),grant.getTargetAgentId());
-        if(identity==null || !Objects.equals(identity.getOwnerJiacn(),grant.getExecutorOwnerJiacn())
+        if(identity==null || identity.getBindingId()==null || !Objects.equals(identity.getOwnerJiacn(),grant.getExecutorOwnerJiacn())
                 || !Objects.equals(identity.getBindingId(),grant.getExecutorBindingId())) return null;
 
-        var runtime=runtimes.findByAgentId(identity.getCanonicalAgentId());
-        boolean valid=runtime!=null && Objects.equals(runtime.getClientId(),scope.clientId())
-                && Objects.equals(runtime.getOwnerJiacn(),identity.getOwnerJiacn())
-                && Objects.equals(runtime.getBindingId(),identity.getBindingId());
+        var profile=runtimes.findBoundDisplay(scope.tenantId(),scope.clientId(),identity.getOwnerJiacn(),
+                identity.getCanonicalAgentId(),identity.getBindingId());
         // Public profile source is optional. Never expose the internal login as a nickname.
-        return new AgentTaskTargetSummaryDTO(identity.getCanonicalAgentId(),valid?runtime.getName():identity.getCanonicalAgentId(),
+        return new AgentTaskTargetSummaryDTO(identity.getCanonicalAgentId(),profile!=null?profile.name():identity.getCanonicalAgentId(),
                 null,scope.ownerJiacn().equals(identity.getOwnerJiacn()),
-                valid && "ACTIVE".equals(identity.getLifecycleStatus())?runtime.getStatus():"unavailable");
+                profile!=null && "ACTIVE".equals(identity.getLifecycleStatus())?profile.status():"unavailable");
     }
     private AgentIdentityRegistryEntity owned(AgentTaskExecutionGrantService.Scope scope,String agent) {
         exact(agent,100);var i=policies.identity(scope.tenantId(),scope.clientId(),agent);

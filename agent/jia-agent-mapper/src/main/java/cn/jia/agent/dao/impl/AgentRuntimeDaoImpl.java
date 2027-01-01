@@ -60,6 +60,13 @@ public class AgentRuntimeDaoImpl extends BaseDaoImpl<AgentRuntimeMapper, AgentRu
     }
 
     @Override
+    public BoundDisplay findBoundDisplay(String tenantId, String clientId, String ownerJiacn, String agentId, long bindingId) {
+        requireExactId(tenantId, "tenantId"); requireExactId(clientId, "clientId");
+        requireExactId(ownerJiacn, "ownerJiacn"); requireExactId(agentId, "agentId");
+        return baseMapper.findBoundDisplay(tenantId, clientId, ownerJiacn, agentId, bindingId);
+    }
+
+    @Override
     public AgentRuntimeEntity findInScope(String tenantId, String clientId, String agentId) {
         requireExactId(tenantId, "tenantId"); requireExactId(clientId, "clientId"); requireExactId(agentId, "agentId");
         return baseMapper.findInScope(tenantId, clientId, agentId);

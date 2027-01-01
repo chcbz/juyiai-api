@@ -123,11 +123,8 @@ public class TeamCandidates {
         }
     }
     private String displayName(Executor e) {
-        var profile=agents.findByAgentId(e.agentId());
-        if (profile!=null && e.tenantId().equals(profile.getTenantId()) && e.clientId().equals(profile.getClientId())
-                && e.ownerJiacn().equals(profile.getOwnerJiacn()) && Objects.equals(profile.getBindingId(),e.bindingId())
-                && e.agentId().equals(profile.getAgentId())) return profile.getName();
-        return null;
+        var profile=agents.findBoundDisplay(e.tenantId(),e.clientId(),e.ownerJiacn(),e.agentId(),e.bindingId());
+        return profile==null?null:profile.name();
     }
     private Pool pool(TeamScope s,TeamTemplates.Template template,Collection<Pick> required,int discover,Check check) {
         boolean lock=check!=Check.DISCOVER;

@@ -71,6 +71,26 @@ class AgentExternalServicePolicyServiceImplTest {
         assertEquals(409,assertThrows(AgentTaskExecutionGrantException.class,()->service.write(owner,"one","key",false,0)).status());
         assertEquals(404,assertThrows(AgentTaskExecutionGrantException.class,()->service.write(new AgentTaskExecutionGrantService.Scope("0","client","C"),"one","c-key",true,0)).status());
     }
+    @Test void assignedDisplayUsesOnlyTheGrantedBindingAndDoesNotImplyReadiness() {
+        var buyer=new AgentTaskExecutionGrantService.Scope("tenant","client","buyer");
+        when(tasks.existsInOwnerScope("tenant","client","buyer","task")).thenReturn(true);
+        var grant=new AgentTaskExecutionGrantEntity().setTargetAgentId("one").setExecutorOwnerJiacn("provider").setExecutorBindingId(7L);
+        when(grants.findActiveByTask("tenant","client","buyer","task")).thenReturn(grant);
+        var identity=new AgentIdentityRegistryEntity().setCanonicalAgentId("one").setOwnerJiacn("provider").setBindingId(7L).setLifecycleStatus("ACTIVE");
+        when(policies.identity("tenant","client","one")).thenReturn(identity);
+        var display=new AgentRuntimeDao.BoundDisplay("public-name","online");
+        when(runtimes.findBoundDisplay("tenant","client","provider","one",7L)).thenReturn(display,display,null);
+        assertEquals(new AgentTaskTargetSummaryDTO("one","public-name",null,false,"online"),service.assignedTarget(buyer,"task"));
+        identity.setLifecycleStatus("PROVISIONED");
+        assertEquals("unavailable",service.assignedTarget(buyer,"task").availability());
+        identity.setLifecycleStatus("ACTIVE");
+        assertEquals(new AgentTaskTargetSummaryDTO("one","one",null,false,"unavailable"),service.assignedTarget(buyer,"task"));
+        identity.setBindingId(8L);
+        assertNull(service.assignedTarget(buyer,"task"));
+        verify(runtimes,times(3)).findBoundDisplay("tenant","client","provider","one",7L);
+        verifyNoMoreInteractions(runtimes);
+    }
+
     @Test void taskAuthorityIsRecheckedBeforeEveryCandidateAndPriceRead() {
         when(tasks.existsInOwnerScope("0","client","B","task")).thenReturn(true,false);
         assertTrue(service.recommendationCandidates(owner,"task").isEmpty());

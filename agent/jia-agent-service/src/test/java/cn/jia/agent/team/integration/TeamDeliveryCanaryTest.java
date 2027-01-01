@@ -1847,6 +1847,20 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(false,page.get("available"),reason);
         assertEquals(List.of("NOT_ELIGIBLE"),page.get("reasons"),reason);
     }
+    @Test void ordinaryOrderBoundDisplayRequiresExactExecutorAndDisappearsOnDetach() throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a");
+        long binding=binding(SKILLED);
+        assertEquals(new AgentRuntimeDao.BoundDisplay("Agent-b","online"),rt.findBoundDisplay(TENANT,CLIENT,lead,SKILLED,binding));
+        assertNull(rt.findBoundDisplay("T22GREY",CLIENT,lead,SKILLED,binding));
+        assertNull(rt.findBoundDisplay(TENANT,"Client",lead,SKILLED,binding));
+        assertNull(rt.findBoundDisplay(TENANT,CLIENT,"Owner-b",SKILLED,binding));
+        assertNull(rt.findBoundDisplay(TENANT,CLIENT,worker,SKILLED,binding));
+        assertNull(rt.findBoundDisplay(TENANT,CLIENT,lead,SKILLED.toUpperCase(Locale.ROOT),binding));
+        assertNull(rt.findBoundDisplay(TENANT,CLIENT,lead,SKILLED,binding+1));
+        detach(SKILLED);
+        assertNull(rt.findBoundDisplay(TENANT,CLIENT,lead,SKILLED,binding));
+        assertUnsigned();
+    }
     @Test void ordinaryOrderCandidateAuthorityRequiresExactOwnerPartitionAndTask() throws Exception {
         fresh=true;notice=true;
         var meta=new AgentTaskMetaDaoImpl();setup("owner-b","owner-a",meta);
@@ -2626,6 +2640,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(2,db.queryForObject("SELECT COUNT(DISTINCT reserve_transaction_id) FROM economy_task_charge WHERE state='HELD'",Integer.class));
         for(String table:List.of("agent_team_run","economy_team_allocation"))
             assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+        for (String task:List.of(pairId,inlineId)) {
+            var assigned=external.assignedTarget(scope.owner(),task);
+            assertEquals(SKILLED,assigned.agentId()); assertEquals("Agent-b",assigned.displayName());
+            assertFalse(assigned.isMine()); assertNull(assigned.providerDisplayName());
+        }
+        System.out.println("POINT_DISPLAY external=2 providerNames=0");
         System.out.println("POINT_CONFIRM inputs=2,0 heldWen=7,4 grants=2 wrongTask=404 stale=409");
         admitSignedOrders(client,Map.of(pairId,pairKey,inlineId,inlineKey),Map.of(pairId,first,inlineId,second));
         String backlogId=verifyAutomaticDiscussion(client,"backlog",BACKLOG_NOTICE,3,0);
