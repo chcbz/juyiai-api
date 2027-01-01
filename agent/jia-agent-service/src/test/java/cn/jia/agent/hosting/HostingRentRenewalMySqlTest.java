@@ -1,6 +1,11 @@
 package cn.jia.agent.hosting;
 
 import cn.jia.agent.service.AgentExternalServicePolicyService;
+import cn.jia.agent.service.AgentTaskExecutionGrantService;
+import cn.jia.agent.service.impl.AgentTaskExecutionGrantServiceImpl;
+import cn.jia.agent.service.recommendation.IndependentTaskQuotes;
+import cn.jia.agent.service.recommendation.QuoteHttpTestWiring;
+import cn.jia.economy.task.TaskQuoteBatches;
 import cn.jia.agent.service.AgentTaskExecutionGrantException;
 import cn.jia.agent.service.AgentTaskExecutionGrantService.Scope;
 import cn.jia.agent.service.TaskAssigneeAuthorityService;
@@ -163,7 +168,8 @@ class HostingRentRenewalMySqlTest {
         String expectedPlan = selfHosted ? "agent-self-hosted" : "agent-hosting-preview";
         var identities = identityFixture();
         String schema = new ClassPathResource("db/schema.sql").getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
-        for (String table : List.of("agent_persona", "agent_runtime", "agent_task_meta", "agent_task_member")) {
+        for (String table : List.of("agent_persona", "agent_runtime", "agent_task_meta", "agent_task_member",
+                "agent_task_work_item", "agent_task_event", "agent_task_artifact")) {
             int begin = schema.indexOf("CREATE TABLE IF NOT EXISTS " + table + " (");
             assertTrue(begin >= 0, table);
             jdbc.execute(schema.substring(begin, schema.indexOf(";\n", begin)));
@@ -177,6 +183,11 @@ class HostingRentRenewalMySqlTest {
         config.addMapper(cn.jia.agent.mapper.AgentTaskMetaMapper.class);
         config.addMapper(cn.jia.agent.mapper.AgentTaskExecutionGrantMapper.class);
         config.addMapper(cn.jia.agent.mapper.HostingRentFinishingMapper.class);
+        config.addMapper(cn.jia.agent.mapper.AgentTaskMemberMapper.class);
+        config.addMapper(cn.jia.agent.mapper.AgentTaskWorkItemMapper.class);
+        config.addMapper(cn.jia.agent.mapper.AgentTaskEventMapper.class);
+        config.addMapper(cn.jia.agent.mapper.AgentTaskBountyBootstrapOutboxMapper.class);
+        config.addMapper(EconomyTaskBillingMapper.class);
         var factory = new MybatisSqlSessionFactoryBean(); factory.setDataSource(jdbc.getDataSource()); factory.setConfiguration(config);
         var template = new SqlSessionTemplate(factory.getObject());
         var installations = new cn.jia.agent.dao.impl.AgentRuntimeV1InstallationDaoImpl();
@@ -317,6 +328,9 @@ class HostingRentRenewalMySqlTest {
             var order = new ExternalOrder(first.agentId(), template, identities, runtimeRows);
             var previous = new Scope("tenant", "client", "owner");
             order.optIn(previous, publicRow.getBindingId());
+            var originalOffer = order.quote("original-offer");
+            assertEquals("FIXED_FALLBACK", originalOffer.estimateSummary().method());
+            assertEquals(Money.wen(1), originalOffer.amount());
             application.remove(owner, "wuyong", first.agentId(), first.leaseId());
             // Handover preserves the identity for ongoing work, but new offers must stop immediately.
             var rent = new HostingRentWorkAdmission(leases, true);
@@ -398,6 +412,7 @@ class HostingRentRenewalMySqlTest {
             order.optIn(current, readmitted.getBindingId());
             completion.completeManaged(stopped); // old completion replay must not detach the new relationship
             order.admitted(current, readmitted.getBindingId());
+            order.verifyRequote(originalOffer, current, readmitted.getBindingId());
             assertEquals(readmitted, runtimeRows.findInScope("tenant", "client", first.agentId()));
             assertTrue(Files.isRegularFile(skill)); assertFalse(Files.exists(privateSession));
             assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM economy_transaction WHERE business_type='CAPTURE_HOSTING_RENT'", Integer.class));
@@ -430,6 +445,9 @@ class HostingRentRenewalMySqlTest {
         private final cn.jia.agent.dao.impl.AgentTaskMetaDaoImpl tasks = new cn.jia.agent.dao.impl.AgentTaskMetaDaoImpl();
         private final AgentExternalServicePolicyService policies;
         private final TaskAssigneeAuthorityService authority;
+        private final IndependentTaskQuotes quotes;
+        private final AgentTaskExecutionGrantService assignments;
+        private final HostingRentHttp.Actor buyer = new HostingRentHttp.Actor("customer-user", "tenant", "client", customer.ownerJiacn());
         private final org.springframework.transaction.support.TransactionTemplate tx =
                 new org.springframework.transaction.support.TransactionTemplate(manager);
 
@@ -443,7 +461,78 @@ class HostingRentRenewalMySqlTest {
             var rules = new cn.jia.agent.dao.impl.AgentExternalServicePolicyDaoImpl(externalIdentities);
             policies = new cn.jia.agent.service.impl.AgentExternalServicePolicyServiceImpl(rules, identities, tasks, grants, runtimes);
             authority = new cn.jia.agent.service.impl.TaskAssigneeAuthorityServiceImpl(rules, identities, grants);
+            for (String ddl : List.of("agent-task-requirement-snapshot-v1", "agent-task-current-requirement-v1",
+                    "agent-task-execution-grant-v1", "agent-task-bounty-bootstrap-outbox-v1", "economy-task-quote-preparation-v1",
+                    "economy-task-quote-features-v2", "economy-task-quote-batch-v1")) {
+                new ResourceDatabasePopulator(new ClassPathResource("db/" + ddl + ".sql")).execute(jdbc.getDataSource());
+            }
+            wallet("tenant", "client", buyer.actorId(), 100);
             assertEquals(1, tasks.reserveOpenTaskRootInOwnerScope("tenant", "client", customer.ownerJiacn(), task, System.currentTimeMillis()));
+            var roots = new cn.jia.agent.service.impl.AgentTaskMutationTransactionImpl(tasks, manager);
+            var requirements = new cn.jia.agent.service.impl.AgentTaskRequirementSnapshotServiceImpl(jdbc, roots);
+            tx.executeWithoutResult(status -> requirements.captureOnCreate(customer, task, "核对活动通知", null));
+            var members = new cn.jia.agent.dao.impl.AgentTaskMemberDaoImpl(template.getMapper(cn.jia.agent.mapper.AgentTaskMemberMapper.class));
+            var work = new cn.jia.agent.dao.impl.AgentTaskWorkItemDaoImpl(template.getMapper(cn.jia.agent.mapper.AgentTaskWorkItemMapper.class));
+            var events = new cn.jia.agent.dao.impl.AgentTaskEventDaoImpl();
+            ReflectionTestUtils.setField(events, "baseMapper", template.getMapper(cn.jia.agent.mapper.AgentTaskEventMapper.class));
+            var publisher = new cn.jia.agent.service.AgentTaskEventAfterCommitPublisher(mock(cn.jia.agent.service.AgentTaskEventBroker.class), manager);
+            var legacy = new cn.jia.agent.service.impl.AgentLegacyTaskCompatibilityService(tasks, members, work, identities, roots,
+                    new cn.jia.agent.service.impl.AgentTaskEventWriterImpl(events, manager, publisher));
+            var rows = template.getMapper(EconomyTaskBillingMapper.class);
+            var json = new tools.jackson.databind.ObjectMapper();
+            var billing = new TaskBillingServiceImpl(rows, accounts, posting, json, mock(cn.jia.economy.pricing.TaskPricingService.class));
+            var hosting = new HostingRentWorkAdmission(leases, true);
+            var outbox = new cn.jia.agent.dao.impl.AgentTaskBountyBootstrapOutboxDaoImpl(
+                    template.getMapper(cn.jia.agent.mapper.AgentTaskBountyBootstrapOutboxMapper.class));
+            // This text-only order has no workspace materials, benchmark or live discussion transport.
+            var service = new AgentTaskExecutionGrantServiceImpl(grants, outbox, mock(cn.jia.agent.dao.PersonalWorkspaceTaskLinkDao.class),
+                    mock(cn.jia.agent.dao.PersonalWorkspaceDao.class), legacy, identities, roots, json, requirements, billing, tasks,
+                    hosting, mock(cn.jia.agent.service.recommendation.ScopedBenchmarkEnrollment.class));
+            service.setAssigneeAuthority(authority);
+            service.setDeliberationRuntime(executor -> {
+                assertEquals(new cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope("tenant", "client", "next-owner", agent), executor);
+                return true;
+            });
+            assignments = service;
+            quotes = QuoteHttpTestWiring.ordinary(roots, new TaskQuoteBatchStore(rows, json), requirements, assignments,
+                    policies, mock(cn.jia.agent.service.recommendation.RecommendationMaterials.class), billing, hosting);
+        }
+
+        TaskQuoteBatches.Item quote(String key) {
+            var result = quotes.quote(buyer, task, key, new TaskQuoteBatches.Intent("0", List.of(agent)));
+            assertEquals(1, result.quotes().size());
+            assertEquals(agent, result.quotes().getFirst().agentId());
+            return result.quotes().getFirst();
+        }
+
+        private String sign(String key, TaskQuoteBatches.Item item) {
+            return assignments.assignForDeliberation(customer, task, key, agent, 0, 1,
+                    new AgentTaskExecutionGrantService.Payment(buyer.actorId(), item.quoteId(), item.recommendationId())).getGrantId();
+        }
+
+        void verifyRequote(TaskQuoteBatches.Item original, Scope current, long binding) {
+            assertEquals(original, quote("original-offer"));
+            var rejected = assertThrows(AgentTaskExecutionGrantException.class, () -> sign("old-confirm", original));
+            assertEquals(AgentTaskExecutionGrantException.Reason.TASK_QUOTE_UNAVAILABLE, rejected.reason());
+            String balanceSql = "SELECT balance_wen FROM economy_account WHERE account_id='wallet-customer-user'";
+            assertEquals(100, jdbc.queryForObject(balanceSql, Integer.class));
+            for (String table : List.of("economy_task_charge", "agent_task_execution_grant", "agent_task_work_item",
+                    "agent_task_bounty_bootstrap_outbox", "agent_task_event"))
+                assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Integer.class), table);
+            var renewed = quote("renewed-offer");
+            assertNotEquals(original.quoteId(), renewed.quoteId());
+            assertEquals(original.amount(), renewed.amount());
+            String grant = sign("new-confirm", renewed);
+            assertNotNull(grant);
+            assertEquals(grant, sign("new-confirm", renewed));
+            assertEquals(99, jdbc.queryForObject(balanceSql, Integer.class));
+            assertEquals(1, jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM agent_task_execution_grant WHERE grant_id=? AND task_id=? AND owner_jiacn=?
+                      AND target_agent_id=? AND executor_owner_jiacn=? AND executor_binding_id=? AND external_policy_revision=1
+                    """, Integer.class, grant, task, customer.ownerJiacn(), agent, current.ownerJiacn(), binding));
+            assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM economy_task_charge WHERE quote_id=? AND payer_user_id=? AND state='HELD'",
+                    Integer.class, renewed.quoteId(), buyer.actorId()));
+            assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM agent_task_bounty_bootstrap_outbox", Integer.class));
         }
 
         AgentExternalServicePolicyService.Policy enable(Scope provider) {

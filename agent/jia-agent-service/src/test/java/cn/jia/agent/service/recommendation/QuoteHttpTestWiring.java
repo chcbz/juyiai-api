@@ -35,7 +35,14 @@ public final class QuoteHttpTestWiring {
     public static IndependentTaskQuoteController controller(AgentTaskMutationTransaction roots,TaskQuoteBatches batches,
             AgentTaskRequirementSnapshotService requirements,AgentTaskExecutionGrantService grants,AgentExternalServicePolicyService agents,
             RecommendationMaterials materials,TaskBillingService billing){
+        return new IndependentTaskQuoteController(ordinary(roots,batches,requirements,grants,agents,materials,billing,
+                org.mockito.Mockito.mock(cn.jia.agent.hosting.HostingRentWorkAdmission.class)));
+    }
+    public static IndependentTaskQuotes ordinary(AgentTaskMutationTransaction roots,TaskQuoteBatches batches,
+            AgentTaskRequirementSnapshotService requirements,AgentTaskExecutionGrantService grants,AgentExternalServicePolicyService agents,
+            RecommendationMaterials materials,TaskBillingService billing,cn.jia.agent.hosting.HostingRentWorkAdmission hosting){
         var intents=new TaskQuoteIntentService(roots,batches,requirements,grants,agents,materials);
-        return new IndependentTaskQuoteController(new IndependentTaskQuotes(intents,new CandidateGroupOffers(org.mockito.Mockito.mock(cn.jia.economy.task.GroupBudgetQuotes.class),billing,org.mockito.Mockito.mock(cn.jia.agent.hosting.HostingRentWorkAdmission.class)),org.mockito.Mockito.mock(RegisteredGroupQuoteInputs.class),org.mockito.Mockito.mock(ScopedGroupQuoteInputs.class)));
+        return new IndependentTaskQuotes(intents,new CandidateGroupOffers(org.mockito.Mockito.mock(cn.jia.economy.task.GroupBudgetQuotes.class),billing,hosting),
+                org.mockito.Mockito.mock(RegisteredGroupQuoteInputs.class),org.mockito.Mockito.mock(ScopedGroupQuoteInputs.class));
     }
 }
