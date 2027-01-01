@@ -209,6 +209,34 @@ class AgentTaskCancellationServiceImplTest {
         cancel(); verify(states,never()).transitionMember(anyString(),anyString(),anyString(),anyString(),anyString(),any());
         assertEquals(status,row.getMemberStatus()); assertEquals(2L,row.getCompletedAt());
     }
+    @Test void fullTeamHistoryCancelsOnlyTheUnfinishedSuccessorAndReplaysReadOnly() {
+        var close=mock(cn.jia.agent.service.impl.team.close.TeamClose.class);
+        service.setTeamClose(close);
+        var scope=new cn.jia.agent.team.TeamScope("0","client","owner","417");
+        root.setRewardStatus("blocked").setCollaborationMode("team");
+        var grant=grant().setPolicyRevision(cn.jia.agent.team.TeamState.PURPOSE);
+        when(dao.lockGrants("0","client","owner","417")).thenReturn(List.of(grant));
+        var history=new ArrayList<AgentTaskWorkItemEntity>();
+        for (int i=0;i<497;i++) history.add(item("old-"+i,i%2==0?"completed":"cancelled"));
+        var merge=item("merge","pending");
+        history.addAll(List.of(item("shots","failed"),item("social","failed"),merge));
+        history.forEach(row->row.setWorkType(cn.jia.agent.team.TeamState.WORK_TYPE));
+        when(items.listByTaskForUpdate("0","client","owner","417",501)).thenReturn(history);
+        var receipt=service.cancelTeam("0","client","owner","actor","417",1);
+        assertEquals(new AgentTaskCancellationService.Receipt("417","cancelled",2),receipt);
+        verify(close).cancel(scope,"actor",root,false);
+        verify(close).cancelWork(scope,merge);
+        root.setRewardStatus("cancelled").setTaskVersion(2L);
+        merge.setStatus("cancelled"); grant.setState("REVOKED");
+        when(dao.lockMembers("0","client","owner","417")).thenReturn(List.of(member("a","left")));
+        assertEquals(receipt,service.cancelTeam("0","client","owner","actor","417",1));
+        verify(close).cancel(scope,"actor",root,true);
+        verifyNoMoreInteractions(close);
+        verifyNoInteractions(billing,benchmarks,executions,leases);
+        verify(states,never()).transitionWorkItem(anyString(),anyString(),anyString(),anyString(),any());
+        verify(states).transitionTask(eq("0"),eq("client"),eq("owner"),eq("417"),any());
+        assertEquals(500,history.size());
+    }
     @Test void completeGraphOverflowAndForeignScopeRejected() {
         when(items.listByTaskForUpdate("0","client","owner","417",501)).thenReturn(Collections.nCopies(501,item("w","ready")));
         assertThrows(AgentTaskStateException.class,this::cancel); noWrites();

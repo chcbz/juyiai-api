@@ -105,7 +105,9 @@ public class TeamTasks {
                     actions.add(run.paused()?"RESUME":"PAUSE_NEW");
                     question.ifPresent(q->{out.put("question",q); actions.add("ANSWER");});
                     if ("blocked".equals(root.getRewardStatus()) && !run.paused() && question.isEmpty()) {
-                        if (!policy.greySupplyClosed()) actions.add("PREVIEW_REPLACEMENT");
+                        // Only a drained failure with room for its successor graph can enter replacement.
+                        if (run.initialized() && "FAILED".equals(run.blockedReason()) && delivery.isEmpty()
+                                && !policy.greySupplyClosed()) actions.add("PREVIEW_REPLACEMENT");
                         try { if (policy.provider(TeamPorts.Dispatch.class).recoverable(c)) actions.add("RECOVER_FAILED"); }
                         catch (TeamFailure absent) { if (absent.status()!=503) throw absent; }
                     }

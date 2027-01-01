@@ -587,6 +587,32 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         assertThrows(TeamFailure.class,()->mandates.recruit(S,second,1));
         assertEquals(0,count("HELD")); assertEquals(0,count("work"));
     }
+    @Test void replacementPreviewRequiresDrainedFailureButCapacityBlockKeepsCancellation() {
+        tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",confirmBody());
+        recovery.process(recovery.due("0","client",TeamWakeups.Kind.INIT,1).getFirst());
+        var dispatch=mock(TeamPorts.Dispatch.class);
+        when(policy.provider(TeamPorts.Dispatch.class)).thenReturn(dispatch);
+        for (String reason:List.of("DEPENDENCY","FAILED","TEAM_LIMIT")) {
+            access.locked(S,(root,c)->{
+                var r=c.run();
+                assertTrue(r.initialized());
+                for (var ref:c.refs()) if (!ref.nodeId().equals("merge")) items.get(ref.workItemId()).setStatus("failed");
+                db.update("UPDATE agent_task_meta SET reward_status='blocked' WHERE task_id=?",S.taskId());
+                access.advance(S,r,r.controls(false,true,false,reason,0),"BLOCKED",reason);
+                return true;
+            });
+            when(dispatch.recoverable(any())).thenReturn("FAILED".equals(reason));
+            var snapshot=tasks.snapshot(S,PAYER);
+            assertEquals(reason,snapshot.get("blockedReason"));
+            var actions=(List<?>)snapshot.get("allowedActions");
+            assertTrue(actions.contains("CANCEL"));
+            assertEquals("FAILED".equals(reason),actions.contains("PREVIEW_REPLACEMENT"));
+            assertEquals("FAILED".equals(reason),actions.contains("RECOVER_FAILED"));
+            assertEquals("HELD",snapshot.get("holdState"));
+            assertEquals(3,((List<?>)snapshot.get("nodes")).size());
+        }
+        assertEquals(1,count("HELD")); assertEquals(3,count("work"));
+    }
     @Test void questionRequiresAdoptedBasisAndExactlyOneMatchingDecision() {
         var signed=tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",confirmBody());
         var plan=(String)signed.get("planId");

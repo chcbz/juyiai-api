@@ -153,6 +153,30 @@ class TeamDispatchTest {
         verify(work).finish(s,graph.items.get("shots"),"ready",false);
         verify(work).finish(s,graph.items.get("shots"),"failed",false);
     }
+    @Test void doubleFailureCountsTheSharedSuccessorOnceBeforeOfferingRecovery() {
+        setup("failed","failed","pending",497);
+        assertTrue(pump.prepare(wake).swap());
+        verify(authority).advance(eq(s),eq(run),argThat(next->"FAILED".equals(next.blockedReason())),eq("BLOCKED"),eq("FAILED"));
+        root.setRewardStatus("blocked");
+        assertTrue(dispatch.recoverable(current));
+        dispatch.recover(current,List.of("shots","social"));
+        verify(close).carry(current,2,List.of("merge","shots","social"));
+        verify(work,times(3)).create(eq(s),eq(frozen),any(),anyMap());
+    }
+    @Test void doubleFailureOverCapacityNeverStartsReplacementOrTruncatesTheGraph() {
+        for (int size:List.of(498,499,500)) {
+            setup("failed","failed","pending",size);
+            assertFalse(pump.prepare(wake).swap());
+            root.setRewardStatus("blocked");
+            assertFalse(dispatch.recoverable(current));
+            assertEquals("TEAM_LIMIT",assertThrows(TeamFailure.class,()->dispatch.recover(current,List.of("shots","social"))).code());
+            assertEquals(size,graph.size);
+        }
+        verify(authority,times(3)).advance(eq(s),eq(run),argThat(next->"TEAM_LIMIT".equals(next.blockedReason())),eq("BLOCKED"),eq("TEAM_LIMIT"));
+        verify(work,never()).finish(any(),any(),anyString(),anyBoolean());
+        verify(work,never()).create(any(),any(),any(),anyMap());
+        verifyNoInteractions(close,gateway);
+    }
     @Test void recoveryNeedsDrainedBranchesExactFailureSetAndCapacity() {
         root.setRewardStatus("blocked");
         setup("failed","ready","pending",3);
