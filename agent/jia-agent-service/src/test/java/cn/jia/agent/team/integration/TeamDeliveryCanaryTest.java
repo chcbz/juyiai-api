@@ -161,6 +161,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private cn.jia.chat.handler.SkillManagementNodePeer skillPeer;
     private AgentRuntimeAuthenticationService.Receipt managedReceipt;
     private String managedSocket;
+    private ManagedOrderSkill managed;
     private List<Map<String,Object>> installationEscrows=List.of();
     private AgentExternalServicePolicyService external;
     private cn.jia.agent.config.AgentTaskEventsGate events;
@@ -664,7 +665,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             beans.registerSingleton("agentService",details);
             skillVersions=new SkillAgentVersions(sql.getMapper(SkillInstallationMapper.class),rt,
                     beans.getBeanProvider(AgentService.class),owners,manager);
-            var managed=skillPeer==null?null:new ManagedOrderSkill(httpDirectory,sql,manager,partition,rt,installs,identities,
+            managed=skillPeer==null?null:new ManagedOrderSkill(httpDirectory,sql,manager,partition,rt,installs,identities,
                     hosting,trade,specs,skillVersions,auth,skillSessions,managedSocket,managedReceipt);
             var skills=managed!=null?managed.skills:InstalledPurposeHttpFixture.reader(management,manager,partition,auth,skillSessions,
                     sql.getMapper(SkillCatalogMapper.class),sql.getMapper(SkillInstallationMapper.class),trade,specs);
@@ -1960,7 +1961,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             skillPeer=peer;
             signWithManagedSkill();
             assertTrue(peer.call(Map.of("op","replay")).stream().noneMatch(row->"result".equals(row.get("kind"))),
-                    "Both committed receipts must retire the Runtime journal entries");
+                    "All committed receipts must retire the Runtime journal entries");
         }
     }
     private static final String INLINE_NOTICE="核对通知：读书会由周五改到周六";
@@ -1990,7 +1991,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         return (String)created.get("taskId");
     }
     // Same provider and installation, but no attachments, prior scope, team allowlist or inherited price.
-    private void verifyInlineNotice(Object originalQuote) throws Exception {
+    private Map<String,Object> verifyInlineNotice(Object originalQuote) throws Exception {
         String id=submitHallTask("inline",INLINE_NOTICE,List.of()),path="@/agent/tasks/"+id;
         assertNotEquals(scope.taskId(),id);
         assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_task_meta",Integer.class));
@@ -2023,7 +2024,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertNotEquals(originalQuote,priced.get("quoteId"));
         assertEquals(before,request(quotes,"inline-before",intent,OWNER,PAYER,200));
         verifyHallSelection(id,"inline-after",after);
-        assertUnsigned();
+        assertUnsigned();return after;
     }
     // Read the same task version a user sees after confirming scope. Export only synthetic
     // public discovery and budget responses, never HTTP headers, draft contents or files.
@@ -2059,14 +2060,72 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         Files.writeString(folder.resolve(key+".json"),json,java.nio.file.StandardOpenOption.CREATE_NEW);
         System.out.println("HALL_WIRE_SHA256 "+key+" "+sha(json));
     }
+    private void assertNotTeamSupply(ConfirmedPrice pair) throws Exception {
+        // A priced installation is not a declaration of native team execution readiness.
+        for(String x:List.of("a","b")) supply(x,true,0,409);
+        for(var draft:List.of(new HashMap<>(preview()),recommendedPreview())) {
+            for(String field:List.of("taskVersion","requirementRevision")) draft.put(field,pair.saved().get(field));
+            var result=request("/previews","no-route-"+draft.get("mode"),draft,OWNER,PAYER,200);
+            assertEquals(false,result.get("available"));assertEquals(List.of("NOT_ELIGIBLE"),result.get("reasons"));
+            assertFalse(result.containsKey("quoteId"));
+        }
+        for(String table:List.of("agent_team_capability","economy_team_offer","economy_task_charge"))
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+        assertUnsigned();
+    }
+    private Map<?,?> cycleInstalledSkill(ConfirmedPrice pair,Map<String,Object> inline) throws Exception {
+        var old=pair.single();
+        var payment=new AgentTaskExecutionGrantService.Payment(PAYER,(String)old.get("quoteId"),(String)old.get("recommendationId"));
+        managed.setEnabled(false,()->{
+            // Even before the Runtime receives the command, the old catalog cannot authorize a first charge.
+            var denied=assertThrows(AgentTaskExecutionGrantException.class,()->assignments.assignForDeliberation(
+                    scope.owner(),scope.taskId(),"disabled-first-sign",SKILLED,1,2,payment));
+            assertEquals(AgentTaskExecutionGrantException.Reason.TASK_QUOTE_UNAVAILABLE,denied.reason());
+            assertUnsigned();
+        });
+        var ids=List.of("agt_"+"a".repeat(32),SKILLED);
+        var intent=Map.<String,Object>of("expectedTaskVersion","1","agentIds",ids);
+        var originals=Map.of("after-baseline",pair.result(),"inline-after",inline);
+        for(var order:originals.entrySet()) {
+            var original=order.getValue();String path="@/agent/tasks/"+original.get("taskId");
+            var ranked=request(path+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,200);
+            assertEquals("NO_MATCH",ranked.get("state"));assertEquals("NOT_NEEDED",ranked.get("retrievalMode"));
+            var rows=(List<Map<String,Object>>)ranked.get("recommendations");
+            assertEquals(ids,rows.stream().map(row->(String)((Map<?,?>)row.get("agent")).get("agentId")).sorted().toList());
+            for(var row:rows) assertEquals(List.of(),row.get("evidence"));
+            var blocked=request(path+"/quotes","off-"+order.getKey(),intent,OWNER,PAYER,200);
+            var quotes=(List<Map<String,Object>>)blocked.get("quotes");
+            assertEquals(ids,quotes.stream().map(row->row.get("agentId")).toList());
+            for(var row:quotes) {
+                assertEquals("UNAVAILABLE",row.get("state"));assertEquals("CAPABILITY_MISMATCH",row.get("unavailableReason"));
+                assertNull(row.get("quoteId"));assertNull(row.get("amount"));
+            }
+            assertEquals(original,request(path+"/quotes",order.getKey(),intent,OWNER,PAYER,200));
+        }
+        managed.setEnabled(true,()->{
+            var pending=request("@"+taskPath()+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,200);
+            assertEquals("NO_MATCH",pending.get("state"));assertUnsigned();
+        });
+        for(var order:originals.entrySet()) {
+            var original=order.getValue();String id=(String)original.get("taskId"),path="@/agent/tasks/"+id;
+            assertRanked(request(path+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,200),true);
+            var fresh=request(path+"/quotes","on-"+order.getKey(),intent,OWNER,PAYER,200);
+            var current=assertScopedPrice(fresh,id,id.equals(scope.taskId())?7:4);
+            assertNotEquals(((Map<?,?>)((List<?>)original.get("quotes")).getLast()).get("quoteId"),current.get("quoteId"));
+            assertEquals(original,request(path+"/quotes",order.getKey(),intent,OWNER,PAYER,200));
+        }
+        return assertScopedPrice(request("@"+taskPath()+"/quotes","on-after-baseline",intent,OWNER,PAYER,200));
+    }
     private void signWithManagedSkill() throws Exception {
         // Do not repair or refresh the index here: the resident node must discover the observed installation.
         resident=true;indexed=true;fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
-        var pair=confirmAndPrice();var price=pair.single();
-        verifyInlineNotice(price.get("quoteId"));
+        var pair=confirmAndPrice();
+        var inline=verifyInlineNotice(pair.single().get("quoteId"));
         verifyHallSelection(scope.taskId(),"after-baseline",pair.result());
         var prior=request("@/agent/hall/submissions/request","pair-submit",null,OWNER,PAYER,200);
         assertEquals(Map.of("taskId",scope.taskId(),"taskVersion","1"),prior.get("task"));
+        assertNotTeamSupply(pair);
+        var price=cycleInstalledSkill(pair,inline);
         assertUnsigned();assertInstallationSettled();
         assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
         var payment=new AgentTaskExecutionGrantService.Payment(PAYER,(String)price.get("quoteId"),(String)price.get("recommendationId"));

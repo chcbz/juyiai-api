@@ -55,6 +55,11 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
     private final PositionAuthority.Scope scope;
     private final PositionAuthority.Grant grant;
     final SkillManagementService skills;
+    private record Channel(SkillManagementNodePeer peer,SkillManagementNodePeer.Wire handler,
+            org.springframework.web.socket.WebSocketSession session,List<String> frames,OrdinaryScopePricing pricing,
+            AgentExternalServicePolicyService.QuoteTarget target,MeasuredCostProfile installed) {}
+    private Channel channel;
+    private String lastChange;
 
     ManagedOrderSkill(Path root,SqlSessionTemplate sql,PlatformTransactionManager manager,FixedTenantAdmissionPolicy partition,
             AgentRuntimeDao rows,AgentRuntimeV1InstallationDao installs,AgentIdentityService identities,HostingRentWorkAdmission hosting,
@@ -190,6 +195,35 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
                 fact.skillKey(),fact.skillVersion(),digest,installation);
         assertEquals(Set.of(capability),skills.quoteCapabilities(new SkillCapabilityLookup.Scope(actor.tenantId(),actor.clientId(),actor.ownerJiacn(),agent),
                 receipt.installationId(),receipt.hostId()));
+        channel=new Channel(peer,handler,session,frames,pricing,subject,measured);
+        lastChange=id;
         return measured;
+    }
+    // Keep the same installation, session, command scheduler and measurement sequence throughout.
+    @FunctionalInterface interface Check { void run() throws Exception; }
+    void setEnabled(boolean enabled,Check beforeDelivery) throws Exception {
+        String agent=receipt.agentId(),action=enabled?"ENABLE":"DISABLE";
+        var prior=skills.change(actor,agent,lastChange);
+        String installed=text(object(prior.get("target")),"skillInstallationId");
+        var data=map("action",action,"skillKey",prior.get("skillKey"),"sourceSkillInstallationId",installed,
+                "expectedAgentVersion",Long.toString(versions.readOwned(actor,agent)),"expectedSkillRevision",prior.get("skillRevision"));
+        var change=skills.create(actor,agent,"policy-"+action,"policy-request-"+action,data,false);
+        String id=text(change,"skillChangeId");
+        assertTrue(skills.citableSkillPurposes(actor.tenantId(),actor.clientId(),agent).isEmpty());
+        beforeDelivery.run();
+        var proof=auth.currentRegisteredProof(actor.tenantId(),actor.clientId(),agent);
+        var reported=deliver(channel.peer(),next("POLICY",id),"APPLIED",proof);
+        assertEquals(1,reported.skills().size());var fact=reported.skills().getFirst();
+        assertEquals(installed,fact.skillInstallationId());assertEquals(enabled,fact.enabled());
+        var report=channel.peer().refreshCosts(channel.handler(),channel.session(),channel.frames(),channel.pricing().profiles,
+                channel.target(),()->{
+                    var current=skills.change(actor,agent,id);
+                    assertEquals("SUCCEEDED",current.get("status"));assertEquals(true,current.get("runtimeSynced"));
+                    assertEquals(enabled,current.get("desiredEnabled"));
+                    assertEquals(installed,object(current.get("target")).get("skillInstallationId"));
+                },3,enabled);
+        if(enabled) assertEquals(channel.installed().scopePattern(),report.profiles().getFirst().scopePattern());
+        assertEquals(enabled?1:0,skills.citableSkillPurposes(actor.tenantId(),actor.clientId(),agent).size());
+        lastChange=id;
     }
 }

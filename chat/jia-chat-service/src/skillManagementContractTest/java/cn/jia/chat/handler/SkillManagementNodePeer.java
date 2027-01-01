@@ -9,6 +9,7 @@ import org.springframework.web.socket.*;
 import cn.jia.agent.common.AgentMessageWire;
 import cn.jia.agent.security.*;
 import cn.jia.agent.service.*;
+import cn.jia.agent.skill.quote.CostProfileReport;
 import cn.jia.agent.skill.quote.MeasuredCostProfile;
 import static org.mockito.Mockito.*;
 import cn.jia.agent.service.impl.AgentCommandCanonicalCodec;
@@ -39,15 +40,26 @@ public final class SkillManagementNodePeer implements AutoCloseable {
     // The external peer owns both frames. Verify what the scoped quote reader sees before forwarding each ACK.
     public MeasuredCostProfile registerCosts(Wire handler,WebSocketSession socket,List<String> frames,
             RegisteredPricingProfiles costs,AgentExternalServicePolicyService.QuoteTarget target,Runnable afterCatalog) throws Exception {
+        return exchangeCosts(handler,socket,frames,costs,target,afterCatalog,"registerCosts",1,true).profiles().getFirst();
+    }
+    public CostProfileReport refreshCosts(Wire handler,WebSocketSession socket,List<String> frames,
+            RegisteredPricingProfiles costs,AgentExternalServicePolicyService.QuoteTarget target,Runnable afterCatalog,
+            long emptySequence,boolean enabled) throws Exception {
+        return exchangeCosts(handler,socket,frames,costs,target,afterCatalog,"refreshCosts",emptySequence,enabled);
+    }
+    private CostProfileReport exchangeCosts(Wire handler,WebSocketSession socket,List<String> frames,
+            RegisteredPricingProfiles costs,AgentExternalServicePolicyService.QuoteTarget target,Runnable afterCatalog,
+            String op,long emptySequence,boolean enabled) throws Exception {
         var tenant=(String)socket.getAttributes().get("tenantId");var client=(String)socket.getAttributes().get("clientId");
         var mapper=new tools.jackson.databind.ObjectMapper();
-        var rows=call(map("op","registerCosts"));
-        cn.jia.agent.skill.quote.CostProfileReport stored=null;
-        for(int expectedProfiles:List.of(0,1)) {
+        var rows=call(map("op",op));
+        CostProfileReport stored=null;
+        for(int expectedProfiles:enabled?List.of(0,1):List.of(0)) {
             assertEquals(List.of("registration","done"),rows.stream().map(row->text(row,"kind")).toList());
             byte[] raw=Base64.getDecoder().decode(text(rows.getFirst(),"wireBase64"));
             var request=read(raw,null);assertEquals("agent.register",request.get("messageType"));
             var report=CostProfileReportJson.readWire(object(request.get("data")).get("pricingProfiles"));
+            assertEquals(emptySequence+expectedProfiles,report.sequence());
             assertEquals(expectedProfiles,report.profiles().size());
             int before=frames.size();handler.raw(socket,new String(raw,StandardCharsets.UTF_8));
             // The adjacent capability index can carry decimal success rates. It is not an SM-C1 command.
@@ -68,7 +80,7 @@ public final class SkillManagementNodePeer implements AutoCloseable {
             rows=call(map("op","registrationAck","wireBase64",Base64.getEncoder().encodeToString(ack)));
         }
         assertEquals(List.of("done"),rows.stream().map(row->text(row,"kind")).toList());
-        assertEquals(2,stored.sequence());return stored.profiles().getFirst();
+        return stored;
     }
     final Process process;
     final BufferedWriter input;
@@ -82,7 +94,7 @@ public final class SkillManagementNodePeer implements AutoCloseable {
         Path executable=Path.of(binary),script=Path.of(entry);
         assertTrue(executable.isAbsolute()&&Files.isExecutable(executable));assertTrue(script.isAbsolute()&&Files.isRegularFile(script));
         String entrySha=HexFormat.of().formatHex(AgentCommandCanonicalCodec.sha256(Files.readAllBytes(script)));
-        assertEquals("553bb40d8231ba6be07034803b99968c074415fd0b506e0665a3ef8f779df18a",entrySha,"Pinned native Runtime peer input changed");
+        assertEquals("093f8c8bff33fd60e51a5868e8f7b000a15d3edd1ea598cac93f6e30d9d44109",entrySha,"Pinned native Runtime peer input changed");
         System.out.println("CYF_SM_NODE_PEER entrySha256="+entrySha);
         diagnostics=nodeScratch.resolve("node-stderr.log");
         process=new ProcessBuilder(executable.toString(),script.toString()).redirectError(diagnostics.toFile()).start();
