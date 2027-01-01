@@ -176,6 +176,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private ChatDeliberationOutboxRelay sender;
     private ChatDeliberationService discussionTurns;
     private ChatActionFinalService discussionFinals;
+    private ChatTaskDeliveryReviewReadService reviewReads;
+    private ChatTypedReviewContextStore reviewContexts;
     private ChatTaskDispatchOriginService dispatchOrigins;
     private List<Map<String,Object>> installationEscrows=List.of();
     private AgentExternalServicePolicyService external;
@@ -724,7 +726,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 skillPolicy.setAssigneeAuthority(guards);
                 var caps=new ChatActionCapabilityService(installed,skillSessions,skillPolicy);
                 caps.setNativeSessions(ready);caps.setNativeExecutions(ordinaryInbox);
-                discussionEntry=wireDiscussion(sql,tx,guards,executions,caps,new TaskLinkedMaterialReaderImpl(links,storage),partition);
+                discussionEntry=wireDiscussion(sql,tx,meta,guards,executions,caps,new TaskLinkedMaterialReaderImpl(links,storage),partition);
             }
             var inputs=new RecommendationMaterials(taskLinks,filesService);
             if(indexed) {
@@ -2451,7 +2453,16 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertNotNull(turn.finalMessageId());assertEquals(replies.remove(turn.dispatchId()),turn.finalMessageId());
             var conversation=request.conversationId();long generation=Long.parseLong(request.conversationGeneration());
             var scope=new cn.jia.chat.deliberation.ChatTypedDeliberationStore.Scope(TENANT,OWNER,CLIENT,conversation,generation);
-            var view=discussionFinals.readActionIfPresent(scope,id,turn.turnId(),Long.parseLong(request.requestRevision()),"CHAT");
+            long revision=Long.parseLong(request.requestRevision());
+            assertNull(reviewContexts.require(scope,id,revision));
+            var foreign=new cn.jia.chat.deliberation.ChatTypedDeliberationStore.Scope("0",OWNER,CLIENT,conversation,generation);
+            assertThrows(IllegalStateException.class,()->reviewContexts.require(foreign,id,revision));
+            var taskId=db.queryForObject("SELECT task_id FROM agent_task_bounty_bootstrap_outbox WHERE admitted_request_id=?",String.class,id);
+            var review=reviewReads.read(new ChatDeliveryReviewContract.Scope(TENANT,CLIENT,OWNER),taskId);
+            assertEquals(taskId,review.taskId());assertEquals("1",review.assignmentRevision());
+            assertNull(review.currentDelivery());assertNull(review.pendingOperation());
+            var view=discussionFinals.readActionIfPresent(scope,id,turn.turnId(),revision,"CHAT");
+            assertNull(view.get("submissionProgress"));
             assertEquals("READY",view.get("state"));var answer=(Map<?,?>)view.get("outcome");
             assertEquals(turn.finalMessageId(),answer.get("assistantMessageId"));assertEquals(false,answer.get("deliverable"));
             assertEquals(ChatDeliberationException.Reason.NOT_FOUND_OR_FORBIDDEN,assertThrows(ChatDeliberationException.class,
@@ -2463,6 +2474,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals(1,events.size());assertEquals(turn.turnId(),events.getFirst().getTurnId());
             assertEquals(turn.dispatchId(),events.getFirst().getDispatchId());
             for(String other:List.of(provider(SKILLED),"owner-a")) {
+                assertThrows(ChatSelectedOutputFinalizationStore.Missing.class,
+                        ()->reviewReads.read(new ChatDeliveryReviewContract.Scope(TENANT,CLIENT,other),taskId));
                 assertEquals(ChatDeliberationException.Reason.NOT_FOUND_OR_FORBIDDEN,assertThrows(ChatDeliberationException.class,
                         ()->discussionTurns.getRequest(TENANT,other,CLIENT,id)).reason());
                 assertEquals(ChatDeliberationException.Reason.NOT_FOUND_OR_FORBIDDEN,assertThrows(ChatDeliberationException.class,
@@ -2471,6 +2484,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         }
         assertTrue(replies.isEmpty());assertEquals(1981,balance("test-wallet"));
         assertEquals(4,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge WHERE state='HELD'",Integer.class));
+        assertEquals(4,db.queryForObject("SELECT COUNT(*) FROM chat_typed_review_context",Integer.class));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM chat_dispatch_outbox WHERE event_type='DELIVERY_REQUESTED'",Integer.class));
+        for(String table:List.of("chat_selected_output_finalization","agent_task_formal_delivery","chat_task_delivery_review_operation"))
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+        System.out.println("POINT_REVIEW frozen=4 foreignDenied=8 submissions=0 deliveries=0 decisions=0");
         System.out.println("POINT_REPLIES confirmed=4 duplicates=4 replayOnly=4 heldWen=19");
     }
 
@@ -2504,11 +2522,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertDiscussionCount(count);
     }
 
-    private ChatBountyBootstrapAdmissionService wireDiscussion(SqlSessionTemplate sql,AgentTaskMutationTransaction tx,
+    private ChatBountyBootstrapAdmissionService wireDiscussion(SqlSessionTemplate sql,AgentTaskMutationTransaction tx,AgentTaskMetaDaoImpl meta,
             TaskAssigneeAuthorityService guards,PersonalWorkspaceExecutionDao executions,
             ChatActionCapabilityService caps,TaskLinkedMaterialReader reader,cn.jia.core.security.FixedTenantAdmissionPolicy partition) {
         var schema=new ResourceDatabasePopulator();
-        for(String name:List.of("chat-deliberation-schema","chat-native-execution-v6","chat-typed-deliberation-schema-v1","chat-task-dispatch-origin-v1","task-thread-schema"))
+        for(String name:List.of("chat-deliberation-schema","chat-native-execution-v6","chat-typed-deliberation-schema-v1","chat-task-dispatch-origin-v1","task-thread-schema",
+                "chat-selected-output-finalization-v1","chat-task-delivery-review-v1","chat-typed-review-context-v1"))
             schema.addScript(new org.springframework.core.io.ClassPathResource("db/"+name+".sql"));
         schema.execute(db.getDataSource());
         var conversations=wire(new cn.jia.chat.dao.impl.ChatConversationDaoImpl(),sql.getMapper(cn.jia.chat.mapper.ChatConversationMapper.class));
@@ -2525,7 +2544,18 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         deliberation.setContextHistory(sql.getMapper(cn.jia.chat.deliberation.ChatContextHistoryMapper.class));
         deliberation.setTaskMembers(new cn.jia.agent.service.usage.TaskDiscussionMembershipService(executions));
         var outcomes=new cn.jia.chat.deliberation.JdbcChatTypedDeliberationStore(db);
-        var finals=transactional(new ChatActionFinalService(outcomes,dao,new cn.jia.chat.handler.TypedInspectionSessionRegistry()),ChatActionFinalService.class);
+        var deliveries=transactional(new AgentTaskFormalDeliveryReadServiceImpl(
+                new AgentTaskFormalDeliveryDaoImpl(sql.getMapper(AgentTaskFormalDeliveryMapper.class)),meta),AgentTaskFormalDeliveryReadService.class);
+        var operations=new ChatSelectedOutputFinalizationStore(db);
+        var reviews=new ChatTaskDeliveryReviewReadService(db,deliveries,operations);
+        var beans=services.getBeanFactory();
+        beans.autowireBean(operations);beans.autowireBean(reviews);
+        reviewReads=transactional(reviews,ChatTaskDeliveryReviewReadService.class);
+        reviewContexts=transactional(new ChatTypedReviewContextStore(db),ChatTypedReviewContextStore.class);
+        deliberation.setReviewContexts(transactional(new ChatTypedReviewContextService(reviewReads,reviewContexts,outcomes),ChatTypedReviewContextService.class));
+        var finalService=new ChatActionFinalService(outcomes,dao,new cn.jia.chat.handler.TypedInspectionSessionRegistry());
+        finalService.setReviewContextStore(reviewContexts);
+        var finals=transactional(finalService,ChatActionFinalService.class);
         deliberation.setActionFinals(finals);
         discussionFinals=finals;
         var turns=transactional(deliberation,ChatDeliberationService.class);
@@ -2544,11 +2574,17 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         managed.handler.setChatConversationService(conversationsApi);
         sender=new ChatDeliberationOutboxRelay(discussionOutbox,turns,managed.handler,new BuiltinHallAgentSupport(details),broker,
                 conversationsApi,mock(org.springframework.ai.chat.client.ChatClient.class));
+        var scopes=new JuyitingConversationScopeService(new BuiltinHallAgentSupport(details),details);
+        beans.registerSingleton("discussionFinals",finals);beans.registerSingleton("discussionTurns",turns);
+        var submissions=transactional(new ChatDeliverySubmissionService(dao,outcomes,beans.getBeanProvider(ChatActionFinalService.class),
+                reviewContexts,operations,beans.getBeanProvider(ChatSelectedOutputFinalizationService.class),reviewReads,tx,bindings,conversations,
+                scopes,discussionOutbox,beans.getBeanProvider(ChatDeliberationService.class)),ChatDeliverySubmissionService.class);
+        finalService.setDeliverySubmissions(submissions);sender.setDeliverySubmissions(submissions);
         var context=new ChatTypedDeliberationContextService(db,ready,()->cn.jia.chat.config.ChatTypedDeliberationReadiness.Readiness.READY,caps,true);
         context.setDispatchAuthority(dispatch);context.setMaterials(reader);
         discussionContext=context;
         var typed=new ChatTypedDiscussionAdmissionService(tx,bindings,conversations,
-                new JuyitingConversationScopeService(new BuiltinHallAgentSupport(details),details),deliberation,dao,context,
+                scopes,deliberation,dao,context,
                 new ChatTypedDeliberationService(outcomes),finals,partition);
         typed.setSkillGrants(assignments);typed.setDispatchAuthority(dispatch);
         var entry=new ChatBountyBootstrapAdmissionService(snapshots,discussions,conversations,messages,dao,
@@ -2622,7 +2658,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     }
     private void assertDiscussionCount(int expected) {
         for(String table:List.of("chat_bounty_binding","chat_conversation","chat_request","chat_message","chat_turn",
-                "chat_context_snapshot","chat_dispatch_outbox","chat_typed_admission"))
+                "chat_context_snapshot","chat_dispatch_outbox","chat_typed_admission","chat_typed_review_context"))
             assertEquals(expected,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
     }
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")

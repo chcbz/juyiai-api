@@ -74,12 +74,13 @@ class ChatDeliverySubmissionServiceTest {
                 .when(tasks).executeWithLockedTaskRootInOwnerScope(eq("0"),eq("client"),eq("owner"),eq("task"),any());
     }
     void consumer() {doReturn(candidate).when(service).load(any());root("running",7);}
-    void current() {
+    void current() { current(scope.tenantId()); }
+    void current(String persistedTenant) {
         consumer();var binding=mock(ChatBountyBindingStore.Binding.class);when(binding.conversationId()).thenReturn(123L);when(binding.assignmentRevision()).thenReturn(1L);
         when(bindings.lock(any(),eq("task"))).thenReturn(binding);
         var c=new ChatConversationEntity().setId(123L).setJiacn("owner").setConversationType("juyiting").setConversationScopeType("bounty")
                 .setConversationScopeKey("task:task").setTaskId("task").setLifecycleGeneration(1L).setTargetAgentIds("[\"agent\"]");
-        c.setTenantId("0");c.setClientId("client");when(conversations.lockScopedById("owner","client","123")).thenReturn(c);
+        c.setTenantId(persistedTenant);c.setClientId("client");when(conversations.lockScopedById(scope.tenantId(),"owner","client","123")).thenReturn(c);
         when(scopes.parsePersistedTargetAgentIds(any())).thenReturn(List.of("agent"));when(outbox.requireActiveClaim(eq(claim),anyLong())).thenReturn(event);
         when(reviews.read(any(),eq("task"))).thenReturn(new ChatTaskDeliveryReviewReadService.Context(2,"task","7","RUNNING","1",null,List.of(),null));
         when(typed.findOutcome(scope,"outcome",false)).thenReturn(row);when(dao.findTurn("0","owner","client","turn")).thenReturn(turn());
@@ -147,6 +148,12 @@ class ChatDeliverySubmissionServiceTest {
         verify(operations,never()).create(any(),any(),any(),any(),any(),any(),any(),any(),anyLong(),anyLong(),any(),any());verifyNoInteractions(submissions,bindings);
     }
     @Test void missingContextIsRetryableNotNullBasis() {consumer();when(contexts.require(scope,"request",1)).thenThrow(new IllegalStateException("missing"));assertThrows(IllegalStateException.class,()->service.consume(claim));verifyNoInteractions(submissions);}
+    @Test void foreignConversationCannotStartASubmission() {
+        current("foreign");
+        assertEquals("DELIVERY_CONVERSATION_CHANGED",assertThrows(ChatDeliverySubmissionService.Rejected.class,()->service.consume(claim)).code());
+        verify(conversations).lockScopedById(scope.tenantId(),"owner","client","123");
+        verifyNoInteractions(reviews,submissions,outbox);
+    }
     @Test void freezeThenSubmitThenAckNeverCallsAcceptance() {
         current();receipt("completed","SUBMITTED","submitted",null,false);when(outbox.sent(eq(claim),anyLong())).thenReturn(true);
         var completedEvent=new ChatConversationEventEntity().setEventType("delivery_submission_completed");

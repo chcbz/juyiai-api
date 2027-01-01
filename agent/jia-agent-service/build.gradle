@@ -1108,6 +1108,7 @@ gradle.projectsEvaluated {
 // Database task quotes: affected real consumers and fixtures only.
 def taskQuoteRegressionSourceSet = sourceSets.create('taskQuoteRegression') {
     java {
+        include 'cn/jia/agent/service/impl/AgentTaskFormalDeliveryWindowTest.java'
         include 'cn/jia/agent/service/impl/DispatchCaptureBindingTest.java'
         include 'cn/jia/agent/service/impl/AgentTaskRequirementSnapshotServiceImplTest.java'
         srcDir 'src/test/java'

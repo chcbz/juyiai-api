@@ -762,6 +762,7 @@ def runtimeCapabilityRegressionSourceSet = sourceSets.create('runtimeCapabilityR
     java.include 'cn/jia/chat/service/ChatBootstrapTransactionBoundaryTest.java'
     java.include 'cn/jia/chat/service/ChatDeliveryRevisionServiceTest.java'
     java.include 'cn/jia/chat/service/ChatFormalDeliveryRetentionServiceTest.java'
+    java.include 'cn/jia/chat/service/ChatDeliverySubmissionServiceTest.java'
     java.include 'cn/jia/chat/service/ChatActionOutcomeV5Test.java'
     java.include 'cn/jia/chat/service/ChatDeliveryRevisionContractTest.java'
 
