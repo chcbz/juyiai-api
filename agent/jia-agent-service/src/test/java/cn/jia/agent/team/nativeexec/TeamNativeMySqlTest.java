@@ -27,6 +27,9 @@ import static cn.jia.agent.service.impl.team.nativeexec.NativeWire.*;
 import static cn.jia.agent.team.TeamJson.*;
 
 class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
+    private static void stale(Runnable operation) {
+        assertEquals("STALE_EXECUTION",assertThrows(TeamFailure.class,operation::run).code());
+    }
     @Test void realInboxSingleConsumptionAndSeal() throws Exception {
         admin.execute("CREATE DATABASE native_test"); var ds=source("native_test"); var db=new JdbcTemplate(ds);
         new TeamPlanSchemaInitializer(db).afterPropertiesSet();
@@ -105,8 +108,13 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         assertTrue(service.eligible(current,"base"));
         when(workspace.findVersion("tenant","client","buyer","file",1)).thenReturn(new PersonalWorkspaceVersionEntity().setStorageUri("private")
                 .setContentMimeType("text/plain").setContentHash(hash(bytes)).setByteLength((long)bytes.length));
+        var stored=new PersonalWorkspaceStorage.StoredContent(bytes,hash(bytes),bytes.length,"text/plain");
         when(storage.read(any(),eq("private"),eq(hash(bytes)),eq((long)bytes.length),eq("text/plain")))
-                .thenReturn(new PersonalWorkspaceStorage.StoredContent(bytes,hash(bytes),bytes.length,"text/plain"));
+                .thenAnswer(i->{
+                    // The session loses its template after authorization but before bytes can leave storage.
+                    assertTrue(service.commands(proof,null).isEmpty());
+                    return stored;
+                }).thenReturn(stored);
         long until=System.currentTimeMillis()+60000;
         var w=new AgentTaskWorkItemEntity().setStatus("claimed").setAttemptCount(1).setVersion(3L).setLeaseToken("tl_private").setLeaseUntil(until).setAssigneeAgentId("actor");
         when(work.findByTaskAndWorkItemId("tenant","client","buyer","task","work")).thenReturn(w);
@@ -147,12 +155,39 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         assertEquals(cmd,service.commands(proof,"notice:1").getFirst());
         var lease=call.apply("lease",claim);
         Map<String,Object> fence=Map.of("version",lease.get("version"),"token",lease.get("token"));
+        stale(()->call.apply("lease",claim));
+        assertTrue(service.commands(proof,null).isEmpty());
+        for (String op:List.of("context","inputs","renew")) stale(()->call.apply(op,fence));
+        stale(()->service.content(proof,"execution","run","base",fence));
+        verifyNoInteractions(storage);
         assertTrue(service.commands(proof,"notice:1").isEmpty()); call.apply("renew",fence);
         var ctx=call.apply("context",fence); var binding=Map.of("bindingDigest",ctx.get("bindingDigest"),"nativeEpoch",ctx.get("nativeEpoch"),"workEpoch",ctx.get("workEpoch"));
         var admission=new HashMap<>(binding); admission.put("fence",fence); admission.put("inputDigest",ctx.get("inputDigest")); admission.put("mountedRefs",ctx.get("inputManifest"));
         assertThrows(TeamFailure.class,()->call.apply("admission",admission));
+        stale(()->service.content(proof,"execution","run","base",fence));
+        assertNull(service.verifiedRoute(actor,plan.template()));
+        // Failure reporting still works, but an outer rollback must not close the lease.
+        tx.executeWithoutResult(status->{
+            service.post(proof,"execution","run","failure","",Map.of("fence",fence,"code","AGENT_DELIVERY_FAILED"));
+            assertEquals("REJECTED",call.apply("receipt",binding).get("disposition"));
+            status.setRollbackOnly();
+        });
+        assertEquals("RECONCILING",call.apply("receipt",binding).get("disposition"));
+        assertTrue(service.commands(proof,"notice:1").isEmpty());
+        // Restoring readiness cannot retroactively count the interrupted download as delivered.
+        stale(()->call.apply("admission",admission));
+        verify(usage,never()).reserve(any(),anyString(),anyBoolean(),anyLong());
         assertArrayEquals(bytes,service.content(proof,"execution","run","base",fence));
         var permit=call.apply("admission",admission); var consume=new HashMap<>(binding); consume.put("fence",fence); consume.put("admissionId",permit.get("admissionId"));
+        assertTrue(service.commands(proof,null).isEmpty());
+        stale(()->call.apply("consume",consume));
+        assertEquals("RESERVED",call.apply("receipt",binding).get("disposition"));
+        verify(usage,never()).consume(any(),anyString());
+        assertTrue(service.commands(proof,"notice:1").isEmpty());
+        for (String epoch:List.of("workEpoch","nativeEpoch")) {
+            var changed=new HashMap<>(consume); changed.put(epoch,"0");
+            stale(()->call.apply("consume",changed));
+        }
         assertEquals("STARTED",call.apply("consume",consume).get("disposition"));
         assertTrue(service.commands(proof,null).isEmpty());
         assertFalse(service.eligible(current,"base"));
@@ -175,6 +210,9 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         var commit=new HashMap<String,Object>(); commit.put("fence",fence); commit.put("data",null); commit.put("snapshotSha256",ctx.get("inputDigest"));
         commit.put("artifacts",artifacts); commit.put("inputReceipts",receipts); commit.put("effectDependencies",List.of());
         Object staged=service.post(proof,"execution","run","commit",manifest(artifacts,receipts),commit);
+        assertEquals(staged,service.post(proof,"execution","run","commit",manifest(artifacts,receipts),commit));
+        var different=new HashMap<>(commit); different.put("snapshotSha256",hash("different".getBytes(UTF_8)));
+        stale(()->service.post(proof,"execution","run","commit",manifest(artifacts,receipts),different));
         assertEquals(staged,call.apply("receipt",binding));
         tx.executeWithoutResult(st->{
             assertEquals(map(staged).get("receiptId"),service.sealed(current,"execution").receiptId());

@@ -233,15 +233,19 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
         verifyWork(row); var v=view(c,row.node()); check(v.commitment().equals(b.child.inputs())); return v;
     }
     private interface Operation<T> { T apply(AgentTaskMetaEntity root,Current c,Row row,View view); }
-    private <T> T access(Proof proof,Hint h,boolean receipt,Operation<T> op) {
+    private enum Access { WORK, FAILURE, RECEIPT }
+    private <T> T access(Proof proof,Hint h,Access mode,Operation<T> op) {
         return authority.locked(h.scope(),(root,c)->auth.withFence(proof,false,()->{
             var row=rows.lock(c.scope(),h.execution()); var t=identity(c,row);
             if (!h.run().equals(row.run()) || !proof.equals(online(c,t))) throw missing();
-            if (receipt) { authority.active(c); return op.apply(root,c,row,null); }
+            if (mode==Access.RECEIPT) { authority.active(c); return op.apply(root,c,row,null); }
             var b=row.binding();
             check(b.boot.isEmpty()?row.phase().equals("CLAIMED"):b.boot.equals(boot(proof)));
             var v=authorized(c,row,t);
             if (!row.phase().equals("STAGED")) check(now()<(b.boot.isEmpty()?Math.min(b.workUntil,b.child.hardUntil()):b.expiry()));
+            // Discovery can withdraw a template while a download is in flight. Recheck here on
+            // both sides of storage I/O. A consumed call must still be able to finish once.
+            if (mode==Access.WORK && b.started==0) check(declared(proof,c.frozen().plan().template()));
             return op.apply(root,c,row,v);
         }));
     }
@@ -258,9 +262,9 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
         var s=proof.scope(); var out=new ArrayList<Map<String,String>>();
         for (var h:rows.inbox(s.tenantId(),s.clientId(),s.agentId(),s.ownerJiacn(),supported)) {
             try {
-                out.add(access(proof,h,false,(root,c,row,v)->{
+                out.add(access(proof,h,Access.WORK,(root,c,row,v)->{
                     var template=c.frozen().plan().template();
-                    check(row.phase().equals("CLAIMED") && templates.contains(template) && declared(proof,template));
+                    check(row.phase().equals("CLAIMED") && templates.contains(template));
                     var g=row.binding().child;
                     return Map.of("schema",PROTOCOL,"executionId",row.execution(),"runId",row.run(),"actorAgentId",s.agentId(),
                             "commandId",g.commandId(),"messageId",g.messageId());
@@ -317,7 +321,7 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
         var h=locate(proof,execution,run);
         if (action.equals("receipt")) {
             exact(data,"bindingDigest","workEpoch","nativeEpoch");
-            return access(proof,h,true,(root,c,row,v)->{
+            return access(proof,h,Access.RECEIPT,(root,c,row,v)->{
                 epochs(row.binding(),data);
                 String phase=switch (row.phase()) {
                     case "STAGED","ADOPTED","SUBMITTED","RESERVED","STARTED","RECONCILING" -> row.phase();
@@ -328,11 +332,9 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
                 return row.journal().receipt.isEmpty()?Map.of("disposition",phase):Map.of("disposition",phase,"receiptId",row.journal().receipt);
             });
         }
-        return access(proof,h,false,(root,c,row,v)->{
+        var mode="failure".equals(action)?Access.FAILURE:Access.WORK;
+        return access(proof,h,mode,(root,c,row,v)->{
             var b=row.binding(); var j=row.journal(); var s=row.scope();
-            // A previously delivered command cannot start work on an undeclared boot.
-            if (b.started==0 && Set.of("lease","admission","consume").contains(action))
-                check(declared(proof,c.frozen().plan().template()));
             switch (action) {
                 case "lease","renew": return lease(proof,root,c,row,action.equals("lease"),data);
                 case "context","inputs":
@@ -388,14 +390,14 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
     /** Never hold a task or session lock during storage I/O. Recheck the entire projection before release. */
     public byte[] content(Proof p,String execution,String run,String ref,Map<String,Object> data) {
         var h=locate(p,execution,run); var s=h.scope();
-        Input input=access(p,h,false,(root,c,row,v)->{
+        Input input=access(p,h,Access.WORK,(root,c,row,v)->{
             fence(row.binding(),data); check(row.phase().equals("LEASED")); return v.input(ref);
         });
         var r=input.ref();
         byte[] bytes=input.bytes()!=null?input.bytes():storage.read(new PersonalWorkspaceStorage.Scope(s.tenantId(),s.clientId(),s.ownerJiacn()),
                 input.location(),r.sha256(),Long.parseLong(r.byteLength()),input.mime()).content();
         utf8(bytes); check(r.sha256().equals(hash(bytes)) && r.byteLength().equals(""+bytes.length));
-        return access(p,h,false,(root,c,row,v)->{
+        return access(p,h,Access.WORK,(root,c,row,v)->{
             fence(row.binding(),data); check(row.phase().equals("LEASED") && v.input(ref).ref().equals(r));
             if (row.journal().delivered.add(ref)) rows.save(row,row.phase(),true,row.binding().expiry());
             return bytes;
@@ -403,7 +405,7 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
     }
     public Map<String,String> upload(Proof p,String execution,String run,String output,Map<String,Object> data,
                                       String name,String mime,byte[] bytes,String sha) {
-        return access(p,locate(p,execution,run),false,(root,c,row,v)->{
+        return access(p,locate(p,execution,run),Access.WORK,(root,c,row,v)->{
             var b=row.binding(); fence(b,data); check(row.phase().equals("STARTED") && b.started>0);
             var result=stage(b,row.journal(),v,output,new Upload(name,mime,bytes,sha));
             check(now()<b.expiry()); rows.save(row,row.phase(),true,b.expiry()); return result;
