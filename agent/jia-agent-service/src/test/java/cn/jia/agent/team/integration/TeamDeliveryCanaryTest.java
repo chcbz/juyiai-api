@@ -805,6 +805,19 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         for (String table:List.of("agent_task_execution_grant","agent_team_run","economy_team_allocation"))
             assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
     }
+    private String createDirectTask(Map<String,Object> command,List<Map<String,String>> attachments) throws Exception {
+        String key="ordinary-create-001";
+        var receipt=request(CREATE,key,command,OWNER,PAYER,201);
+        String id=(String)receipt.get("taskId");
+        assertEquals("COMMITTED",receipt.get("state"));
+        assertEquals("1",receipt.get("requirementRevision"));
+        assertEquals("0",((Map<?,?>)receipt.get("task")).get("taskVersion"));
+        assertEquals(attachments.stream().sorted(Comparator.comparing(ref->ref.get("fileId"))).toList(),receipt.get("attachments"));
+        var lookup=request(CREATE+"/request",key,null,OWNER,PAYER,200);
+        assertEquals(receipt.get("operationId"),lookup.get("operationId"));
+        assertEquals(id,request(CREATE,key,command,OWNER,PAYER,200).get("taskId"));
+        return id;
+    }
     private void createOrdinaryTask(org.springframework.core.env.ConfigurableEnvironment env) throws Exception {
         var spec=Path.of(System.getenv("CYF_TEAM_SPEC_DIR"));
         for (String name:List.of("grey-creation-preflight.sql","grey-preflight.sql"))
@@ -816,20 +829,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         for (var src:originals) inputs.add(upload(src));
         uploaded=List.copyOf(inputs);
         assertNotEquals(uploaded.getFirst().fileId(),uploaded.getLast().fileId());
-        String key="ordinary-create-001";
         var attachments=sources().stream().map(src->Map.of("fileId",src.fileId(),"version","1")).toList();
-        var command=Map.<String,Object>of("title",notice?"读书会通知核对":"写社群预告和分镜","attachments",attachments);
-        var receipt=request(CREATE,key,command,OWNER,PAYER,201);
-        String id=(String)receipt.get("taskId");
+        String title=notice?"读书会通知核对":"写社群预告和分镜";
+        var command=Map.<String,Object>of("title",title,"attachments",attachments);
+        String id=drafts==null?createDirectTask(command,attachments):submitHallTask("pair",title,attachments);
         assertTrue(id.matches("[1-9][0-9]{0,18}"));
         scope=new TeamScope(TENANT,CLIENT,OWNER,id);
-        assertEquals("COMMITTED",receipt.get("state"));
-        assertEquals("1",receipt.get("requirementRevision"));
-        assertEquals("0",((Map<?,?>)receipt.get("task")).get("taskVersion"));
-        assertEquals(attachments.stream().sorted(Comparator.comparing(ref->ref.get("fileId"))).toList(),receipt.get("attachments"));
-        var lookup=request(CREATE+"/request",key,null,OWNER,PAYER,200);
-        assertEquals(receipt.get("operationId"),lookup.get("operationId"));
-        assertEquals(id,request(CREATE,key,command,OWNER,PAYER,200).get("taskId"));
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_task_creation_operation",Integer.class));
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM task_item WHERE plan_id=?",Integer.class,id));
         assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_personal_workspace_task_file_link WHERE task_id=? AND link_role='INPUT' AND link_state='ACTIVE'",Integer.class,id));
@@ -1958,21 +1963,35 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         }
     }
     private static final String INLINE_NOTICE="核对通知：读书会由周五改到周六";
-    // Same provider and installation, but no attachments, prior scope, team allowlist or inherited price.
-    private void verifyInlineNotice(Object originalQuote) throws Exception {
-        // HallDraftEditor derives its short title from the sole user-entered instruction.
-        String hall="@/agent/hall/",submitKey="inline-submit";
-        var draft=request(hall+"drafts","inline-notice",Map.of("kind","TASK_CREATE","originRef","juyiting",
-                "title",INLINE_NOTICE,"instruction",INLINE_NOTICE,"inputs",List.of()),OWNER,PAYER,201);
+    // HallDraftEditor derives the short title from the only text field filled by the user.
+    private String submitHallTask(String key,String instruction,List<Map<String,String>> inputs) throws Exception {
+        String hall="@/agent/hall/",submitKey=key+"-submit";
+        int prior=db.queryForObject("SELECT COUNT(*) FROM agent_task_meta",Integer.class);
+        var fields=Map.<String,Object>of("kind","TASK_CREATE","originRef","juyiting",
+                "title",instruction,"instruction",instruction,"inputs",inputs);
+        if (!inputs.isEmpty()) request(hall+"drafts",key+"-other",fields,"other","user-other",422);
+        var draft=request(hall+"drafts",key+"-notice",fields,OWNER,PAYER,201);
         assertEquals("EDITING",draft.get("state"));assertEquals("1",draft.get("revision"));
-        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_task_meta",Integer.class));
-        var receipt=request(hall+"drafts/"+draft.get("draftId")+"/submit",submitKey,
-                Map.of("expectedRevision",draft.get("revision"),"authorizationAcknowledgement",true),OWNER,PAYER,202);
+        var saved=(Map<?,?>)draft.get("editableFields");
+        assertEquals(instruction,saved.get("instruction"));assertEquals(inputs,saved.get("inputs"));
+        assertEquals(prior,db.queryForObject("SELECT COUNT(*) FROM agent_task_meta",Integer.class));
+        String path=hall+"drafts/"+draft.get("draftId")+"/submit";
+        var command=Map.<String,Object>of("expectedRevision",draft.get("revision"),"authorizationAcknowledgement",true);
+        var receipt=request(path,submitKey,command,OWNER,PAYER,202);
         assertNull(receipt.get("execution"));
         assertEquals(receipt,request(hall+"submissions/request",submitKey,null,OWNER,PAYER,200));
         request(hall+"submissions/request",submitKey,null,"other","user-other",404);
-        var created=(Map<?,?>)receipt.get("task");String id=(String)created.get("taskId"),path="@/agent/tasks/"+id;
-        assertNotEquals(scope.taskId(),id);assertEquals("0",created.get("taskVersion"));
+        // Server idempotency under duplicate delivery, not an automatic retry by the browser.
+        assertEquals(receipt,request(path,submitKey,command,OWNER,PAYER,202));
+        assertEquals(prior+1,db.queryForObject("SELECT COUNT(*) FROM agent_task_meta",Integer.class));
+        var created=(Map<?,?>)receipt.get("task");
+        assertEquals("0",created.get("taskVersion"));
+        return (String)created.get("taskId");
+    }
+    // Same provider and installation, but no attachments, prior scope, team allowlist or inherited price.
+    private void verifyInlineNotice(Object originalQuote) throws Exception {
+        String id=submitHallTask("inline",INLINE_NOTICE,List.of()),path="@/agent/tasks/"+id;
+        assertNotEquals(scope.taskId(),id);
         assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_task_meta",Integer.class));
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_personal_workspace_task_file_link WHERE task_id=?",Integer.class,id));
         request(path+"/team/options","",null,OWNER,PAYER,403);
@@ -2010,6 +2029,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         resident=true;indexed=true;fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
         var price=confirmAndPrice().single();
         verifyInlineNotice(price.get("quoteId"));
+        var prior=request("@/agent/hall/submissions/request","pair-submit",null,OWNER,PAYER,200);
+        assertEquals(Map.of("taskId",scope.taskId(),"taskVersion","1"),prior.get("task"));
         assertUnsigned();assertInstallationSettled();
         assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
         var payment=new AgentTaskExecutionGrantService.Payment(PAYER,(String)price.get("quoteId"),(String)price.get("recommendationId"));
@@ -2117,7 +2138,13 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var item=Map.of("itemId","w0","capabilityId",option.get("capabilityId"),"capabilityVersion",option.get("capabilityVersion"),
                 "parameters",Map.of(),"deliverables",Map.of(),"inputRefs",refs,"dependsOn",List.of());
         var confirmation=Map.of("schemaVersion","CONFIRMED_SCOPE_V1","workItems",List.of(item),"acceptanceText","列出通知变更");
-        var command=new HashMap<String,Object>(Map.of("title",current.get("title"),"description","","expectedTaskVersion","0",
+        if (drafts!=null) {
+            assertEquals("读书会通知核对",current.get("description"));
+            assertEquals(sources().stream().map(m->Map.of("fileId",m.fileId(),"version",1)).collect(java.util.stream.Collectors.toSet()),
+                    new HashSet<>(attached));
+        }
+        String description=Objects.toString(current.get("description"),"");
+        var command=new HashMap<String,Object>(Map.of("title",current.get("title"),"description",description,"expectedTaskVersion","0",
                 "expectedRequirementRevision","1","attachments",attached,"scopeConfirmation",confirmation));
         request(edit,key,command,"other","user-other",404);
         request(edit,"",command,OWNER,PAYER,400);
@@ -2129,7 +2156,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         command.put("attachments",attached);
         var saved=request(edit,key,command,OWNER,PAYER,200);
         assertEquals("1",saved.get("taskVersion"));assertEquals("2",saved.get("requirementRevision"));
-        assertEquals("",saved.get("description"));assertEquals(confirmation,saved.get("confirmedScope"));
+        assertEquals(description,saved.get("description"));assertEquals(confirmation,saved.get("confirmedScope"));
         assertEquals(saved,request(edit,key,null,OWNER,PAYER,200));
         assertEquals(saved,request(edit,key,command,OWNER,PAYER,200));
         request(edit,"stale-edit",command,OWNER,PAYER,409);
