@@ -36,7 +36,8 @@ final class OrdinaryScopePricing {
     final CapabilityQuoteSpec spec=new CapabilityQuoteSpec(CapabilityQuoteSpec.SCHEMA,"notice.check","1",Map.of(),
             List.of(new CapabilityQuoteSpec.CostDimension("count",CapabilityQuoteSpec.Source.INPUT_COUNT,null,
                     ConfirmedScope.ValueType.INTEGER,"unit/items",null,Set.of())),
-            List.of(new CapabilityQuoteSpec.Bucket("pair",Map.of("count",new CapabilityQuoteSpec.Range("2","3",Set.of())))));
+            List.of(new CapabilityQuoteSpec.Bucket("inline",Map.of("count",new CapabilityQuoteSpec.Range("0","1",Set.of()))),
+                    new CapabilityQuoteSpec.Bucket("pair",Map.of("count",new CapabilityQuoteSpec.Range("2","3",Set.of())))));
     private final CostRouteReference reference=new CostRouteReference("MODEL_RESPONSE","INFERENCE","provider","model","TOKENS_V1");
     private final CostPricingRoute.TokenRoute route=new CostPricingRoute.TokenRoute("channel","model","tier","TOKENS_V1");
     private CostProfile profile;
@@ -124,9 +125,9 @@ final class OrdinaryScopePricing {
             assertTrue(specs.lockBindingsForVersions(tenant,client,List.of("rec-version")).get("rec-version").isEmpty());
         });
     }
-    void publishBaseline(TransactionTemplate tx) {
+    void publishBaseline(TransactionTemplate tx,String bucket,java.math.BigDecimal totalYuan) {
         var shape=List.of(new GroupMeanPricing.ScopeSlot(0,spec.capabilityId(),"1",spec.specSha(),List.of()));
-        var input=new GroupMeanPricing.ScopeInput(shape,List.of("pair"),profile.configSemanticSha());
+        var input=new GroupMeanPricing.ScopeInput(shape,List.of(bucket),profile.configSemanticSha());
         var policy=new GroupMeanPricing.ScopedPolicy("scope-1",input.specShas(),input.scopeShapeSha(),"config-1",
                 GroupMeanPricing.ScopedPolicy.definitionsSha(input.specShas()),3);
         var group=new GroupMeanPricing.ScopeGroup(policy.featureVersion(),policy.sha(),shape,input.bucketIds(),profile.compatibleConfiguration());
@@ -145,7 +146,7 @@ final class OrdinaryScopePricing {
                     INSERT INTO economy_budget_group_head(tenant_id,client_id,group_sha,generation,status,active_revision,book_epoch,tariff_sha,attempt,policy_sha,updated_at)
                     VALUES(?,?,?,1,'ACTIVE',1,1,?,0,?,CURRENT_TIMESTAMP(3))
                     """,t,c,group.key(),H,policy.sha());
-            db.update("INSERT INTO economy_budget_group_revision VALUES(?,?,?,1,1,?,?,3,0.21,?,CURRENT_TIMESTAMP(3))",t,c,group.key(),H,policy.sha(),H);
+            db.update("INSERT INTO economy_budget_group_revision VALUES(?,?,?,1,1,?,?,3,?,?,CURRENT_TIMESTAMP(3))",t,c,group.key(),H,policy.sha(),totalYuan,H);
         });
     }
 }

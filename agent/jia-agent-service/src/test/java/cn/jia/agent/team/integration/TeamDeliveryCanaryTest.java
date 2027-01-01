@@ -674,8 +674,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     assertEquals(1,installationEscrows.size());
                 }
                 search=new RecommendationHttpTestWiring(details,skills,inputs,tx,text->{
-                    assertTrue(text.contains("事项: 读书会通知核对"));
-                    for(var src:sources())assertTrue(text.contains("原始文件名: "+src.filename()));
+                    if(text.contains("事项: "+INLINE_NOTICE)) {
+                        assertFalse(text.contains("原始文件名:"));
+                    } else {
+                        assertTrue(text.contains("事项: 读书会通知核对"));
+                        for(var src:sources())assertTrue(text.contains("原始文件名: "+src.filename()));
+                    }
                     assertFalse(text.contains("私有标记"));
                 });
                 publicSkills=skills;
@@ -1059,7 +1063,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private void assertIndexedRecommendation(boolean hybrid,String taskVersion) throws Exception {
         String path="@"+taskPath()+"/recommend";
         var version=Map.<String,Object>of("expectedTaskVersion",taskVersion);
-        var result=request(path,"",version,OWNER,PAYER,200);
+        assertRanked(request(path,"",version,OWNER,PAYER,200),hybrid);
+        request(path,"",version,"other","user-other",404);
+        assertEquals(hybrid?1:0,search.encodes.get());
+        assertUnsigned();
+    }
+    private void assertRanked(Map<String,Object> result,boolean hybrid) {
         assertEquals(hybrid?"READY":"DEGRADED",result.get("state"));
         assertEquals(hybrid?"HYBRID":"LEXICAL_ONLY",result.get("retrievalMode"));
         assertEquals(hybrid?List.of():List.of("CAPABILITY_VECTOR_INCOMPLETE"),result.get("degradedReasons"));
@@ -1074,9 +1083,6 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals("通知核对",evidence.getFirst().get("label"));
         assertEquals("agt_"+"a".repeat(32),((Map<?,?>)rows.getLast().get("agent")).get("agentId"));
         assertEquals(List.of(),rows.getLast().get("evidence"));
-        request(path,"",version,"other","user-other",404);
-        assertEquals(hybrid?1:0,search.encodes.get());
-        assertUnsigned();
     }
     private void assertOrdinaryRecommendation(List<?> candidates) throws Exception {
         assertOrdinaryRecommendation(candidates,"0");
@@ -1937,10 +1943,43 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     "Both committed receipts must retire the Runtime journal entries");
         }
     }
+    private static final String INLINE_NOTICE="核对通知：读书会由周五改到周六";
+    // Same provider and installation, but no attachments, prior scope, team allowlist or inherited price.
+    private void verifyInlineNotice(Object originalQuote) throws Exception {
+        var created=request(CREATE,"inline-notice",Map.of("title",INLINE_NOTICE),OWNER,PAYER,201);
+        String id=(String)created.get("taskId"),path="@/agent/tasks/"+id;
+        assertNotEquals(scope.taskId(),id);assertEquals(List.of(),created.get("attachments"));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_personal_workspace_task_file_link WHERE task_id=?",Integer.class,id));
+        request(path+"/team/options","",null,OWNER,PAYER,403);
+        assertRanked(request(path+"/recommend","",Map.of("expectedTaskVersion","0"),OWNER,PAYER,200),true);
+        assertEquals(2,search.encodes.get());
+        String edit=path+"/requirements/edit",quotes=path+"/quotes";
+        var view=request(edit+"?includeScopeOptions=true","",null,OWNER,PAYER,200);
+        assertEquals(INLINE_NOTICE,view.get("title"));assertEquals(List.of(),view.get("attachments"));assertNull(view.get("confirmedScope"));
+        var option=(Map<?,?>)((List<?>)view.get("scopeOptions")).getFirst();
+        var item=Map.of("itemId","inline","capabilityId",option.get("capabilityId"),"capabilityVersion",option.get("capabilityVersion"),
+                "parameters",Map.of(),"deliverables",Map.of(),"inputRefs",List.of(),"dependsOn",List.of());
+        var confirmation=Map.of("schemaVersion","CONFIRMED_SCOPE_V1","workItems",List.of(item),"acceptanceText","指出变更前后时间");
+        var saved=request(edit,"inline-confirm",Map.of("title",INLINE_NOTICE,"description","","attachments",List.of(),
+                "expectedTaskVersion","0","expectedRequirementRevision","1","scopeConfirmation",confirmation),OWNER,PAYER,200);
+        assertEquals(confirmation,saved.get("confirmedScope"));assertEquals("1",saved.get("taskVersion"));
+        var intent=Map.<String,Object>of("expectedTaskVersion","1","agentIds",List.of("agt_"+"a".repeat(32),SKILLED));
+        var before=request(quotes,"inline-before",intent,OWNER,PAYER,200);
+        var row=(Map<?,?>)((List<?>)before.get("quotes")).getLast();
+        assertEquals("FIXED_FALLBACK",((Map<?,?>)row.get("estimateSummary")).get("method"));
+        pricing.publishBaseline(new org.springframework.transaction.support.TransactionTemplate(transactions),"inline",new java.math.BigDecimal("0.12"));
+        var after=request(quotes,"inline-after",intent,OWNER,PAYER,200);
+        var priced=assertScopedPrice(after,id,4);
+        assertNotEquals(originalQuote,priced.get("quoteId"));
+        assertEquals(before,request(quotes,"inline-before",intent,OWNER,PAYER,200));
+        assertEquals(after,request(quotes,"inline-after",intent,OWNER,PAYER,200));
+        assertUnsigned();
+    }
     private void signWithManagedSkill() throws Exception {
         // Do not repair or refresh the index here: the resident node must discover the observed installation.
         resident=true;indexed=true;fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
         var price=confirmAndPrice().single();
+        verifyInlineNotice(price.get("quoteId"));
         assertUnsigned();assertInstallationSettled();
         assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
         var payment=new AgentTaskExecutionGrantService.Payment(PAYER,(String)price.get("quoteId"),(String)price.get("recommendationId"));
@@ -2081,24 +2120,27 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var fixed=request(quote,"before-baseline",intent,OWNER,PAYER,200);
         var fixedRow=(Map<?,?>)((List<?>)fixed.get("quotes")).getLast();
         assertEquals("FIXED_FALLBACK",((Map<?,?>)fixedRow.get("estimateSummary")).get("method"));
-        pricing.publishBaseline(tx);
+        pricing.publishBaseline(tx,"pair",new java.math.BigDecimal("0.21"));
         var result=request(quote,"after-baseline",intent,OWNER,PAYER,200);
         assertScopedPrice(result);
         assertEquals(fixed,request(quote,"before-baseline",intent,OWNER,PAYER,200));
         return new ConfirmedPrice(command,saved,result);
     }
     private Map<?,?> assertScopedPrice(Map<String,Object> result) {
+        return assertScopedPrice(result,scope.taskId(),7);
+    }
+    private Map<?,?> assertScopedPrice(Map<String,Object> result,String taskId,int wen) {
         var rows=(List<?>)result.get("quotes");assertEquals(2,rows.size());
         var unavailable=(Map<?,?>)rows.getFirst();var priced=(Map<?,?>)rows.getLast();
         assertEquals("UNAVAILABLE",unavailable.get("state"));assertEquals("CAPABILITY_MISMATCH",unavailable.get("unavailableReason"));
         assertNull(unavailable.get("quoteId"));assertNull(unavailable.get("amount"));
-        assertEquals(SKILLED,priced.get("agentId"));assertEquals("7",((Map<?,?>)priced.get("amount")).get("amountMinor"));
+        assertEquals(SKILLED,priced.get("agentId"));assertEquals(Integer.toString(wen),((Map<?,?>)priced.get("amount")).get("amountMinor"));
         var summary=(Map<?,?>)priced.get("estimateSummary");assertEquals("GROUP_MEAN",summary.get("method"));
         assertEquals(3,summary.get("sampleCount"));assertEquals("PUBLISHED",summary.get("qualityStatus"));
         assertEquals(1,db.queryForObject("""
                 SELECT COUNT(*) FROM economy_task_quote WHERE quote_id=? AND tenant_id=? AND client_id=?
-                AND owner_jiacn=? AND task_id=? AND payer_user_id=? AND amount_wen=7
-                """,Integer.class,priced.get("quoteId"),TENANT,CLIENT,OWNER,scope.taskId(),PAYER));
+                AND owner_jiacn=? AND task_id=? AND payer_user_id=? AND amount_wen=?
+                """,Integer.class,priced.get("quoteId"),TENANT,CLIENT,OWNER,taskId,PAYER,wen));
         return priced;
     }
     private void disablePricedSkill() {
