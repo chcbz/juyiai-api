@@ -2202,6 +2202,45 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         cancelOnly=true;finishSignedOrder();
         assertEquals(0,balance("earn-agt_"+"d".repeat(32)));
     }
+    private Map<String,Object> refreshedSingleAfterOptOut() throws Exception {
+        var entries=(List<Map<String,Object>>)request("@"+taskPath()+"/assignee-candidates?pageSize=50","",null,OWNER,PAYER,200).get("items");
+        var ids=entries.stream().map(row->(String)row.get("agentId")).sorted().toList();
+        assertEquals(List.of(SKILLED,"agt_"+"c".repeat(32),"agt_"+"d".repeat(32)),ids);
+        var prices=request("@"+taskPath()+"/quotes","updated-list",Map.of("expectedTaskVersion","1","agentIds",ids),OWNER,PAYER,200);
+        var rows=(List<Map<String,Object>>)prices.get("quotes");
+        assertEquals(ids,rows.stream().map(row->(String)row.get("agentId")).toList());
+        assertEquals("7",((Map<?,?>)rows.getFirst().get("amount")).get("amountMinor"));
+        for(var row:rows.subList(1,3)) assertEquals("CAPABILITY_MISMATCH",row.get("unavailableReason"));
+        assertEquals("GROUP_MEAN",((Map<?,?>)rows.getFirst().get("estimateSummary")).get("method"));
+        return rows.getFirst();
+    }
+    @Test void ordinaryOrderNoTeamRouteStillAllowsExplicitSingleAfterPeerOptOut() throws Exception {
+        fresh=true;notice=true;competingTeams=true;setup("owner-b","owner-a");startHttp(false);
+        var price=confirmAndPrice();
+        policy("agt_"+"a".repeat(32),false,1);
+        var current=refreshedSingleAfterOptOut();
+        assertNotEquals(price.single().get("quoteId"),current.get("quoteId"));
+        supply("b",true,0,409);
+        var draft=recommendedPreview();
+        for(String field:List.of("taskVersion","requirementRevision")) draft.put(field,price.saved().get(field));
+        var unavailable=request("/previews",PREVIEW,draft,OWNER,PAYER,200);
+        assertEquals(false,unavailable.get("available"));
+        assertEquals(List.of("NOT_ELIGIBLE"),unavailable.get("reasons"));
+        assertFalse(unavailable.containsKey("quoteId"));
+        assertUnsigned();
+        for(String table:List.of("agent_team_capability","economy_team_offer","economy_task_charge","economy_transaction"))
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+
+        var payment=new AgentTaskExecutionGrantService.Payment(PAYER,(String)current.get("quoteId"),(String)current.get("recommendationId"));
+        java.util.function.Supplier<String> sign=()->assignments.assignForDeliberation(scope.owner(),scope.taskId(),
+                "explicit-single",SKILLED,1,2,payment).getGrantId();
+        var grant=sign.get();assertNotNull(grant);assertEquals(grant,sign.get());
+        assertEquals(1993,balance("test-wallet"));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge WHERE quote_id=? AND amount_wen=7 AND state='HELD'",
+                Integer.class,payment.quoteId()));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_team_run",Integer.class));
+    }
     @Test void ordinaryOrderOptOutRecommendsAnotherProviderAndPaysOnlySignedTeam() throws Exception {
         competingTeams=true;
         var offers=pricedTeamOffers(new AgentTaskMetaDaoImpl());
@@ -2211,14 +2250,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         String former="agt_"+"a".repeat(32), other="agt_"+"c".repeat(32), replacement="agt_"+"d".repeat(32);
         policy(former,false,1);
         rejectPriorTeam(offers.team(),draft,"confirm-former-team");
-        var entries=(List<Map<String,Object>>)request("@"+taskPath()+"/assignee-candidates?pageSize=50","",null,OWNER,PAYER,200).get("items");
-        var ids=entries.stream().map(row->(String)row.get("agentId")).sorted().toList();
-        assertEquals(List.of(SKILLED,other,replacement),ids);
-        var prices=request("@"+taskPath()+"/quotes","updated-list",Map.of("expectedTaskVersion","1","agentIds",ids),OWNER,PAYER,200);
-        var rows=(List<Map<String,Object>>)prices.get("quotes");
-        assertEquals(ids,rows.stream().map(row->(String)row.get("agentId")).toList());
-        assertEquals("7",((Map<?,?>)rows.getFirst().get("amount")).get("amountMinor"));
-        for(var row:rows.subList(1,3)) assertEquals("CAPABILITY_MISMATCH",row.get("unavailableReason"));
+        refreshedSingleAfterOptOut();
 
         // A single-agent mismatch need not disqualify a provider from an approved team role.
         var result=request("/previews",PREVIEW,draft,OWNER,PAYER,200);
