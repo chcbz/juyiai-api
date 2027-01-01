@@ -253,7 +253,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private final cn.jia.chat.handler.TypedDeliberationSessionRegistry ready=new cn.jia.chat.handler.TypedDeliberationSessionRegistry();
     private DataSourceTransactionManager transactions;
     private AgentIdentityService identities;
-    private AgentHostingWorkAdmission hosting;
+    private cn.jia.agent.hosting.HostingRentWorkAdmission hosting;
     private AgentRuntimeDao rt;
     private boolean policyCycle, unbindWorker, raceClose;
     private final java.util.concurrent.atomic.AtomicInteger payoutAttempts = new java.util.concurrent.atomic.AtomicInteger();

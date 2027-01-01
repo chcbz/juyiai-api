@@ -26,8 +26,9 @@ import static org.mockito.Mockito.*;
 class TeamSupplyMySqlTest extends SkillManagementMySqlFixture {
     private static final String AGENT="agt_"+"a".repeat(32), APPROVAL="notice_base", ROUTE="b".repeat(64);
     private static final String KEY="supply-request-001", NEXT="supply-request-002", CONFIG="cyf.team.supply.approvals";
-    private static final Scope OWNER=new Scope("0","client","owner");
-    private static final Executor ACTOR=new Executor("0","client","owner",AGENT,7);
+    private static final String TENANT="t22grey";
+    private static final Scope OWNER=new Scope(TENANT,"client","owner");
+    private static final Executor ACTOR=new Executor(TENANT,"client","owner",AGENT,7);
     private final AgentIdentityService identities=mock(AgentIdentityService.class);
     private final AgentHostingWorkAdmission hosting=mock(AgentHostingWorkAdmission.class);
     private final TeamSupplyService.Evidence evidence=mock(TeamSupplyService.Evidence.class);
@@ -44,13 +45,13 @@ class TeamSupplyMySqlTest extends SkillManagementMySqlFixture {
         var ds=source(schema); db=new JdbcTemplate(ds); tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
         new TeamPlanSchemaInitializer(db).afterPropertiesSet();
         db.execute("CREATE TABLE economy_team_fee(tenant_id VARCHAR(50),client_id VARCHAR(50),fee_revision VARCHAR(100),fee_bps INT)");
-        db.update("INSERT INTO economy_team_fee VALUES ('0','client','fee1',500)");
+        db.update("INSERT INTO economy_team_fee VALUES (?,'client','fee1',500)",TENANT);
         db.execute("CREATE TABLE economy_team_offer(tenant_id VARCHAR(50),client_id VARCHAR(50),offer_id VARCHAR(100),"
                 +"template_id VARCHAR(100),slot_id VARCHAR(100),agent_id VARCHAR(100),owner_jiacn VARCHAR(100),binding_id BIGINT,"
                 +"revision_no BIGINT,fee_revision VARCHAR(100),gross_wen BIGINT,valid_until_ms BIGINT,accepted TINYINT,"
                 +"UNIQUE KEY uk_publication(tenant_id,client_id,agent_id,template_id,slot_id,revision_no))");
         env=new MockEnvironment().withProperty("cyf.security.fixed-tenant.enabled","true")
-                .withProperty("cyf.security.fixed-tenant.tenant-id","0").withProperty("cyf.security.fixed-tenant.client-id","client")
+                .withProperty("cyf.security.fixed-tenant.tenant-id",TENANT).withProperty("cyf.security.fixed-tenant.client-id","client")
                 .withProperty("cyf.team.native-isolated-enabled","true").withProperty("economy.team.isolated-enabled","true")
                 .withProperty("cyf.team.grey-task-ids","seed").withProperty("cyf.team.grey-policy-agent-ids",AGENT)
                 .withProperty("cyf.team.enabled","true").withProperty("cyf.team.dispatch-enabled","true")
@@ -75,12 +76,12 @@ class TeamSupplyMySqlTest extends SkillManagementMySqlFixture {
                 beans.getBeanProvider(TeamOfferPublication.class));
     }
     private void owner(Scope s,long binding) {
-        when(identities.lockActiveCanonicalAgentIdsInScope("0","client",s.ownerJiacn(),List.of(AGENT))).thenReturn(List.of(AGENT));
-        when(identities.activeBindingsForCandidates("0","client",s.ownerJiacn(),Set.of(AGENT))).thenReturn(Map.of(AGENT,binding));
+        when(identities.lockActiveCanonicalAgentIdsInScope(TENANT,"client",s.ownerJiacn(),List.of(AGENT))).thenReturn(List.of(AGENT));
+        when(identities.activeBindingsForCandidates(TENANT,"client",s.ownerJiacn(),Set.of(AGENT))).thenReturn(Map.of(AGENT,binding));
         var identity=new AgentIdentityRegistryEntity().setOwnerJiacn(s.ownerJiacn()).setBindingId(binding)
                 .setCanonicalAgentId(AGENT).setLifecycleStatus("ACTIVE");
-        identity.setTenantId("0"); identity.setClientId("client");
-        when(identities.requireActiveIdentityForBinding("0","client",s.ownerJiacn(),binding,AGENT)).thenReturn(identity);
+        identity.setTenantId(TENANT); identity.setClientId("client");
+        when(identities.requireActiveIdentityForBinding(TENANT,"client",s.ownerJiacn(),binding,AGENT)).thenReturn(identity);
     }
     private void configure() { env.setProperty(CONFIG,TeamJson.canonical(List.of(approval))); }
     private Map<String,Object> terms() { return tx.execute(st->supply.terms(OWNER,AGENT,APPROVAL)); }
@@ -138,7 +139,7 @@ class TeamSupplyMySqlTest extends SkillManagementMySqlFixture {
         approval.put("bindingId","9"); configure();
         var fresh=terms(); assertEquals(false,fresh.get("accepted")); assertEquals("1",fresh.get("revision"));
         String current=(String)fresh.get("approvalDigest"); assertNotEquals(previous,current);
-        when(evidence.verifiedRoute(new Executor("0","client","owner",AGENT,9),"notice:1")).thenReturn(ROUTE);
+        when(evidence.verifiedRoute(new Executor(TENANT,"client","owner",AGENT,9),"notice:1")).thenReturn(ROUTE);
         var consent=write(NEXT,current,1,true);
         env.setProperty(CONFIG,retired);
         assertThrows(TeamFailure.class,this::terms);
@@ -157,7 +158,7 @@ class TeamSupplyMySqlTest extends SkillManagementMySqlFixture {
 
     @Test void successorInheritsOnlyTheSequenceAndNeverThePreviousConsent() {
         String original=digest(); write(KEY,original,0,true);
-        var successor=new Scope("0","client","next");
+        var successor=new Scope(TENANT,"client","next");
         assertThrows(TeamFailure.class,()->tx.execute(st->supply.list(successor,AGENT)));
         owner(successor,9);
         approval.put("ownerJiacn","next"); approval.put("bindingId","9"); approval.put("grossWen","90"); configure();
@@ -166,7 +167,7 @@ class TeamSupplyMySqlTest extends SkillManagementMySqlFixture {
         assertEquals("90",row.get("grossWen")); assertNotEquals(original,row.get("approvalDigest"));
         assertThrows(TeamFailure.class,()->tx.execute(st->supply.receipt(successor,AGENT,APPROVAL,KEY)));
         assertThrows(TeamFailure.class,()->tx.execute(st->supply.write(successor,AGENT,APPROVAL,KEY,original,1,false)));
-        when(evidence.verifiedRoute(new Executor("0","client","next",AGENT,9),"notice:1")).thenReturn(ROUTE);
+        when(evidence.verifiedRoute(new Executor(TENANT,"client","next",AGENT,9),"notice:1")).thenReturn(ROUTE);
         var published=tx.execute(st->supply.write(successor,AGENT,APPROVAL,KEY,(String)row.get("approvalDigest"),1,true));
         assertEquals("2",published.get("revision")); assertEquals(2,offers());
         assertThrows(TeamFailure.class,()->write(NEXT,original,1,false));
@@ -182,7 +183,7 @@ class TeamSupplyMySqlTest extends SkillManagementMySqlFixture {
         assertNull(cap()); assertEquals(0,offers());
         assertThrows(TeamFailure.class,()->tx.execute(st->supply.receipt(OWNER,AGENT,APPROVAL,KEY)));
         badAppend=false; write(KEY,digest,0,true);
-        verify(hosting,atLeastOnce()).requireNewWork("0","client",AGENT);
+        verify(hosting,atLeastOnce()).requireNewWork(TENANT,"client",AGENT);
         when(evidence.verifiedRoute(ACTOR,"notice:1")).thenReturn("a".repeat(64));
         assertThrows(TeamFailure.class,()->write(NEXT,digest,1,true));
         when(evidence.verifiedRoute(ACTOR,"notice:1")).thenReturn(ROUTE);
