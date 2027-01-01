@@ -149,10 +149,14 @@ public final class InstalledPurposeHttpFixture {
     }
     public static void register(cn.jia.chat.handler.SkillExecutionSessionRegistry catalog,AgentRuntimeAuthenticationService auth,
                                 String socket,AgentRuntimeAuthenticationService.Receipt receipt) {
+        register(catalog,auth,socket,receipt,new SkillCapabilityLookup.RuntimeSkill("rec-skill","1.0.0",HASH,null,null,
+                SkillCapabilityLookup.Readiness.NOT_EXECUTABLE,null,null,null,"si_"+receipt.agentId(),"rec-version","INSTRUCTION","1",true,1L));
+    }
+    public static void register(cn.jia.chat.handler.SkillExecutionSessionRegistry catalog,AgentRuntimeAuthenticationService auth,
+                                String socket,AgentRuntimeAuthenticationService.Receipt receipt,SkillCapabilityLookup.RuntimeSkill fact) {
         String tenant=receipt.tenantId(),client=receipt.clientId(),owner=receipt.ownerJiacn(),agent=receipt.agentId();
-        String install="si_"+agent,instance=receipt.runtimeInstanceId();
+        String instance=receipt.runtimeInstanceId();
         var fence=new AgentManagedSessionLookup.SessionFence(receipt.installationId(),receipt.hostId(),instance,receipt.sessionGeneration());
-        var fact=new SkillCapabilityLookup.RuntimeSkill("rec-skill","1.0.0",HASH,null,null,SkillCapabilityLookup.Readiness.NOT_EXECUTABLE,null,null,null,install,"rec-version","INSTRUCTION","1",true,1L);
         catalog.registerObserved(socket,new SkillCapabilityLookup.Scope(tenant,client,owner,agent),fence,new SkillCapabilityLookup.Catalog("1",List.of(fact)),
                 ()->auth.isCurrentBinding(socket,tenant,client,owner,agent,instance),
                 observation->observation instanceof AgentRuntimeAuthenticationService.RecommendationChannel channel && channel.issued(receipt)

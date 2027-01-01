@@ -158,6 +158,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private AnnotationConfigApplicationContext services;
     private AgentService details;
     private SkillAgentVersions skillVersions;
+    private Path managedRoot;
+    private AgentRuntimeAuthenticationService.Receipt managedReceipt;
+    private String managedSocket;
+    private List<Map<String,Object>> installationEscrows=List.of();
     private AgentExternalServicePolicyService external;
     private cn.jia.agent.config.AgentTaskEventsGate events;
 
@@ -273,7 +277,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals(proof,auth.currentRegisteredProof(TENANT,CLIENT,id));
             registerDiscussion("channel-"+x,id,own,receipt);
             if(indexed && id.equals(SKILLED)) {
-                InstalledPurposeHttpFixture.register(skillSessions,auth,"channel-"+x,receipt);
+                if (managedRoot==null) InstalledPurposeHttpFixture.register(skillSessions,auth,"channel-"+x,receipt);
+                else { managedReceipt=receipt;managedSocket="channel-"+x; }
             }
             sessions.add(Map.of("session",sess,"receipt",receipt));
         }
@@ -365,6 +370,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     new FileSystemResource("../../task/jia-task-mapper/src/test/resources/db/schema.sql"),
                     new org.springframework.core.io.ClassPathResource("db/task-scheduled-work-v1.sql"),
                     new org.springframework.core.io.ClassPathResource("db/task-cron-schedule-v1.sql")).execute(source);
+            if (managedRoot!=null) new ResourceDatabasePopulator(
+                    new FileSystemResource(DDL.resolve("agent-command-transport-schema.sql"))).execute(source);
             OrdinaryScopePricing.schema(source);
         } else db.update("insert into agent_task_meta(task_id,owner_jiacn,tenant_id,client_id,task_version) values('task','buyer',?,?,7)",TENANT,CLIENT);
         var config = new MybatisConfiguration(); config.setMapUnderscoreToCamelCase(true);
@@ -386,6 +393,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         if (fresh) {
             config.addMapper(AgentTaskCreationOperationMapper.class);
             config.addMapper(SkillManagementMapper.class);
+            if (managedRoot!=null) {
+                config.addMapper(AgentCommandTransportMapper.class);
+                config.addMapper(AgentCommandRecoveryMapper.class);
+                config.addMapper(AgentSkillInstallRecoveryMapper.class);
+            }
             config.addMapper(SkillCatalogMapper.class);
             config.addMapper(SkillInstallationMapper.class);
             config.addMapper(SkillTradeMapper.class);
@@ -510,6 +522,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         db.update("INSERT INTO economy_team_control VALUES (?,?,1,1,1,'fee1',1000000,20000000,1000000,200000000,0)",t,c);
         String account="INSERT INTO economy_account(account_id,owner_type,owner_id,purpose,currency,balance_wen,allow_negative,status,version,tenant_id,client_id,create_time,update_time) VALUES(?,?,?,?,'WEN',?,0,'ACTIVE',0,?,?,1,1)";
         db.update(account,"test-wallet","USER",payer,"AVAILABLE",2000,t,c);
+        if (managedRoot!=null) db.update(account,"skill-wallet","USER","user-"+provider(SKILLED),"AVAILABLE",100,t,c);
         db.update("INSERT INTO economy_team_eligibility VALUES (?,?,'USER',?,?,0,'test-wallet','SYNTHETIC_UNRESTRICTED')",t,c,payer,buyer);
         for(String x:agents()) {
             String agent="agt_"+x.repeat(32),provider=provider(agent);
@@ -635,14 +648,24 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             beans.registerSingleton("agentService",details);
             skillVersions=new SkillAgentVersions(sql.getMapper(SkillInstallationMapper.class),rt,
                     beans.getBeanProvider(AgentService.class),owners,manager);
-            var skills=InstalledPurposeHttpFixture.reader(management,manager,partition,auth,skillSessions,
+            var managed=managedRoot==null?null:new ManagedOrderSkill(managedRoot,sql,manager,partition,rt,installs,identities,
+                    hosting,trade,specs,skillVersions,auth,skillSessions,managedSocket,managedReceipt);
+            var skills=managed!=null?managed.skills:InstalledPurposeHttpFixture.reader(management,manager,partition,auth,skillSessions,
                     sql.getMapper(SkillCatalogMapper.class),sql.getMapper(SkillInstallationMapper.class),trade,specs);
             skills.setRelationshipAuthorizations(new SkillRelationshipAuthorizations(management,true));
             pricing=new OrdinaryScopePricing(db,sql,TENANT,CLIENT,specs,skills);
             ReflectionTestUtils.setField(catalogue,"pricingProfiles",pricing.profiles);
             var inputs=new RecommendationMaterials(taskLinks,filesService);
             if(indexed) {
-                pricing.install(new org.springframework.transaction.support.TransactionTemplate(manager),provider(SKILLED),SKILLED);
+                var observation=new org.springframework.transaction.support.TransactionTemplate(manager);
+                if (managed==null) pricing.install(observation,provider(SKILLED),SKILLED);
+                else {
+                    var installed=managed.install(pricing.spec);
+                    pricing.observeInstalled(observation,provider(SKILLED),SKILLED,installed);
+                    assertInstallationSettled();
+                    installationEscrows=db.queryForList("SELECT * FROM economy_escrow");
+                    assertEquals(1,installationEscrows.size());
+                }
                 search=new RecommendationHttpTestWiring(details,skills,inputs,tx,text->{
                     assertTrue(text.contains("事项: 读书会通知核对"));
                     for(var src:sources())assertTrue(text.contains("原始文件名: "+src.filename()));
@@ -744,9 +767,21 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 Map.of("cyf.grey.ordinary-tasks.enabled","true","cyf.grey.ordinary-tasks.quotes-enabled","true",
                         "cyf.team.grey-task-ids",taskId)));
     }
+    private void assertInstallationSettled() {
+        assertEquals(50,balance("skill-wallet"));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_skill_order",Integer.class));
+        assertEquals(1,db.queryForObject("""
+                SELECT COUNT(*) FROM economy_skill_order o JOIN economy_escrow e
+                ON e.tenant_id=o.tenant_id AND e.client_id=o.client_id AND e.business_id=o.order_id AND e.escrow_id=o.escrow_id
+                WHERE o.tenant_id=? AND o.client_id=? AND o.target_agent_id=? AND o.buyer_id=? AND o.price_wen=50
+                  AND e.business_type='SKILL_ORDER' AND e.payer_account_id='skill-wallet' AND e.gross_wen=50
+                  AND e.captured_wen=50 AND e.refunded_wen=0
+                """,Integer.class,TENANT,CLIENT,SKILLED,"user-"+provider(SKILLED)));
+    }
     private void assertUnsigned() {
         assertEquals(2000,balance("test-wallet"));
-        for (String table:List.of("agent_task_execution_grant","agent_team_run","economy_team_allocation","economy_escrow"))
+        assertEquals(installationEscrows,db.queryForList("SELECT * FROM economy_escrow"));
+        for (String table:List.of("agent_task_execution_grant","agent_team_run","economy_team_allocation"))
             assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
     }
     private void createOrdinaryTask(org.springframework.core.env.ConfigurableEnvironment env) throws Exception {
@@ -1883,6 +1918,24 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     }
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
     void indexedOrdinaryConfirmedScope() throws Exception { indexed=true;confirmedScopeRepricing(); }
+    @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
+    void indexedOrdinaryManagedInstallToSignedQuote(@org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+        managedRoot=root;indexed=true;fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
+        var price=confirmAndPrice().single();
+        assertUnsigned();assertInstallationSettled();
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
+        var payment=new AgentTaskExecutionGrantService.Payment(PAYER,(String)price.get("quoteId"),(String)price.get("recommendationId"));
+        java.util.function.Supplier<String> sign=()->assignments.assignForDeliberation(scope.owner(),scope.taskId(),
+                "installed-skill-single",SKILLED,1,2,payment).getGrantId();
+        var grant=sign.get();assertNotNull(grant);assertEquals(grant,sign.get());
+        assertEquals(1993,balance("test-wallet"));assertInstallationSettled();
+        assertEquals(installationEscrows,db.queryForList("SELECT * FROM economy_escrow WHERE business_type='SKILL_ORDER'"));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge WHERE quote_id=? AND amount_wen=7 AND state='HELD'",
+                Integer.class,payment.quoteId()));
+        assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_task_execution_grant",Integer.class));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_team_run",Integer.class));
+    }
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
     void residentIndexedOrdinaryConfirmedScope() throws Exception {
         resident=true;indexed=true;confirmedScopeRepricing();

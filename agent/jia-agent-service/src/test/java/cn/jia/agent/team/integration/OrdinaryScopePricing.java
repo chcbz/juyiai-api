@@ -33,7 +33,7 @@ final class OrdinaryScopePricing {
     final DatabaseCostRouteBindings routes;
     final DatabaseScopedGroupPolicies policies;
     private final ObjectMapper json=new ObjectMapper();
-    private final CapabilityQuoteSpec spec=new CapabilityQuoteSpec(CapabilityQuoteSpec.SCHEMA,"notice.check","1",Map.of(),
+    final CapabilityQuoteSpec spec=new CapabilityQuoteSpec(CapabilityQuoteSpec.SCHEMA,"notice.check","1",Map.of(),
             List.of(new CapabilityQuoteSpec.CostDimension("count",CapabilityQuoteSpec.Source.INPUT_COUNT,null,
                     ConfirmedScope.ValueType.INTEGER,"unit/items",null,Set.of())),
             List.of(new CapabilityQuoteSpec.Bucket("pair",Map.of("count",new CapabilityQuoteSpec.Range("2","3",Set.of())))));
@@ -64,12 +64,23 @@ final class OrdinaryScopePricing {
         InstalledPurposeHttpFixture.publish(db,tenant,client,"通知核对","对照两份通知，列出变更事项");
         assertEquals(1,declarations.insertSpec(tenant,client,spec.capabilityId(),"1",spec.specSha(),CapabilityQuoteSpecJson.write(spec)));
         assertEquals(1,declarations.insertBinding(tenant,client,"rec-version",spec.capabilityId(),"1",spec.specSha()));
+        readFence(provider,agent);
+        InstalledPurposeHttpFixture.completed(db,tenant,client,provider,agent,fence.runtimeInstallationId(),fence.hostId(),specs);
+        observe(tx,provider,agent,"rec-skill","1.0.0",H,"si_"+agent);
+    }
+    void observeInstalled(TransactionTemplate tx,String provider,String agent,cn.jia.agent.service.SkillCapabilityLookup.RuntimeSkill skill) {
+        readFence(provider,agent);
+        observe(tx,provider,agent,skill.skillKey(),skill.skillVersion(),skill.packageSha256(),skill.skillInstallationId());
+    }
+    private void readFence(String provider,String agent) {
         fence=db.queryForObject("""
                 SELECT runtime_installation_id,runtime_host_id,runtime_instance_id,runtime_session_generation
                 FROM agent_runtime WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND agent_id=?
-                """,(r,i)->new SessionFence(r.getString(1),r.getString(2),r.getString(3),r.getLong(4)),tenant,client,provider,agent);
-        InstalledPurposeHttpFixture.completed(db,tenant,client,provider,agent,fence.runtimeInstallationId(),fence.hostId(),specs);
-        var slot=new MeasuredCostProfile.Slot(0,spec.capabilityId(),"1",spec.specSha(),List.of(),"rec-skill","1.0.0",H,"si_"+agent);
+                """,(r,i)->new SessionFence(r.getString(1),r.getString(2),r.getString(3),r.getLong(4)),scope.tenantId(),scope.clientId(),provider,agent);
+    }
+    private void observe(TransactionTemplate tx,String provider,String agent,String key,String version,String digest,String installation) {
+        String tenant=scope.tenantId(),client=scope.clientId();
+        var slot=new MeasuredCostProfile.Slot(0,spec.capabilityId(),spec.version(),spec.specSha(),List.of(),key,version,digest,installation);
         var measurement=new MeasuredCostProfile("plan",1,0,List.of(slot),"native-1","ctx",H,H,"capture-1",List.of(reference));
         profile=new CostProfile(measurement,List.of(new CostProfile.Route(reference,route)));
         tx.executeWithoutResult(status->{
