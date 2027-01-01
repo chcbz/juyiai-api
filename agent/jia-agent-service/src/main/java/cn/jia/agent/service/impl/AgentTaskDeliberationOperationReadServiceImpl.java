@@ -468,9 +468,8 @@ public final class AgentTaskDeliberationOperationReadServiceImpl
     }
 
     private static void validateScope(AgentTaskExecutionGrantService.Scope scope) {
-        if (scope == null || !"0".equals(scope.tenantId())) {
-            throw new IllegalArgumentException("scope");
-        }
+        if (scope == null) throw new IllegalArgumentException("scope");
+        exact(scope.tenantId(), 50);
         exact(scope.clientId(), 50);
         exact(scope.ownerJiacn(), 50);
         if ("0".equals(scope.ownerJiacn())) throw new IllegalArgumentException("scope");

@@ -15,6 +15,7 @@ import cn.jia.agent.service.AgentTaskDeliberationOperationReadService;
 import cn.jia.agent.service.AgentTaskExecutionGrantService;
 import cn.jia.agent.service.AgentTaskMutationTransaction;
 import cn.jia.agent.service.AgentTaskRequirementSnapshotService;
+import cn.jia.core.context.EsContextHolder;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -292,6 +293,33 @@ class AgentTaskBountyBootstrapOutboxServiceImplTest {
      */
     @Nested
     class AssignmentOperationReadContract {
+        @BeforeEach void admittedContext() {
+            var context = EsContextHolder.getContext();
+            context.setTenantId(scope().tenantId());
+            context.setClientId(scope().clientId());
+            context.setJiacn(scope().ownerJiacn());
+        }
+        @org.junit.jupiter.api.AfterEach void clearContext() { EsContextHolder.clearContext(); }
+
+        @Test void confirmationAndLookupRequireTheAdmittedIdentityBeforeCallingServices() throws Exception {
+            var reads = mock(AgentTaskDeliberationOperationReadService.class);
+            var grants = mock(AgentTaskExecutionGrantService.class);
+            var mvc = MockMvcBuilders.standaloneSetup(new AgentTaskDeliberationOperationController(reads, grants)).build();
+            var body = Objects.requireNonNull(getClass().getResourceAsStream("/billing/task-assignment-quote.json")).readAllBytes();
+            String path = "/agent/tasks/task-1/point-and-deliberate";
+            for (var change : List.<Runnable>of(() -> EsContextHolder.getContext().setTenantId("other"),
+                    () -> EsContextHolder.getContext().setClientId("other"),
+                    () -> EsContextHolder.getContext().setJiacn("other"), EsContextHolder::clearContext)) {
+                admittedContext();
+                change.run();
+                mvc.perform(post(path).principal(jwtToken("owner", "client")).header("Idempotency-Key", "point-key")
+                                .contentType("application/json").content(body)).andExpect(status().isUnauthorized());
+                mvc.perform(get(path + "/request").principal(jwtToken("owner", "client")).header("Idempotency-Key", "point-key"))
+                        .andExpect(status().isUnauthorized());
+            }
+            verifyNoInteractions(grants, reads);
+        }
+
         @Test
         void readsOnlyPersistedFactsInRootGrantBootstrapOrderWithoutSideEffects() {
             ReadFixture fixture = new ReadFixture();
@@ -458,6 +486,11 @@ class AgentTaskBountyBootstrapOutboxServiceImplTest {
         @Test
         void missingHalfAndCorruptFactsHaveNonLeakingFailureBoundaries() {
             ReadFixture exactScope = new ReadFixture();
+            assertReadReason(AgentTaskDeliberationOperationReadService.ReadException.Reason.NOT_FOUND,
+                    () -> exactScope.service.read(new AgentTaskExecutionGrantService.Scope("other", "client", "owner"),
+                            "task-1", "original-key"));
+            assertThrows(IllegalArgumentException.class, () -> exactScope.service.read(
+                    new AgentTaskExecutionGrantService.Scope("tenant ", "client", "owner"), "task-1", "original-key"));
             assertReadReason(AgentTaskDeliberationOperationReadService.ReadException.Reason.NOT_FOUND,
                     () -> exactScope.service.read(
                             new AgentTaskExecutionGrantService.Scope("0", "Client", "owner"),

@@ -133,10 +133,12 @@ class MinimalGreyTenantRouteFilterTest {
             assertEquals(ordinary && quotes,through(filter,"POST",path,null));
             assertFalse(through(filter,"GET",path,null));
             assertFalse(through(filter,"POST",path,"team-2"));
-            for(String route:java.util.List.of("/agent/tasks/082/quotes","/agent/tasks/82/assign","/agent/tasks/82/quotes/confirm","/economy/pay"))
+            for(String route:java.util.List.of("/agent/tasks/082/quotes","/agent/tasks/82/assign","/agent/tasks/82/point-and-deliberate",
+                    "/agent/tasks/82/quotes/confirm","/economy/pay"))
                 assertFalse(through(filter,"POST",route,null));
             for(String route:java.util.List.of("/economy/capabilities","/agent/skill-products","/agent/agt_sm/skills",
-                    "/internal/agent/skill-installations/si_demo/package"))assertFalse(through(filter,"GET",route,null));
+                    "/agent/tasks/82/requirements/current","/agent/tasks/82/assignment-operation",
+                    "/agent/tasks/82/point-and-deliberate/request","/internal/agent/skill-installations/si_demo/package"))assertFalse(through(filter,"GET",route,null));
             for(String route:java.util.List.of("/agent/skill-orders/quotes","/agent/agt_sm/skill-changes",
                     "/internal/agent/skill-management/results"))assertFalse(through(filter,"POST",route,null));
             var post=new MockHttpServletRequest("POST",path);post.setQueryString("owner=other");

@@ -5,6 +5,7 @@ import cn.jia.agent.hosting.HostingRentWorkAdmission;
 import cn.jia.agent.service.AgentTaskDeliberationOperationReadService;
 import cn.jia.agent.service.AgentTaskExecutionGrantService;
 import cn.jia.agent.service.AgentTaskExecutionGrantException;
+import cn.jia.core.context.EsContextHolder;
 import cn.jia.core.security.TenantClaimPolicy;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.DeserializationFeature;
@@ -235,17 +236,20 @@ public final class AgentTaskDeliberationOperationController {
             throw new AuthenticationFailure();
         }
         Map<String,Object> claims = jwt.getToken().getClaims();
+        final String tenant;
         try {
-            if (!"0".equals(TenantClaimPolicy.resolve(claims))) throw new AuthenticationFailure();
+            tenant = TenantClaimPolicy.resolve(claims);
         } catch (IllegalArgumentException invalid) { throw new AuthenticationFailure(); }
         Object owner = claims.get("jiacn");
         Object client = claims.get("client_id");
+        var context = EsContextHolder.getContext();
         if (!(owner instanceof String ownerJiacn) || !(client instanceof String clientId)
                 || !validExact(ownerJiacn, 50) || "0".equals(ownerJiacn)
-                || !validExact(clientId, 50)) {
+                || !validExact(clientId, 50) || !tenant.equals(context.getTenantId())
+                || !clientId.equals(context.getClientId()) || !ownerJiacn.equals(context.getJiacn())) {
             throw new AuthenticationFailure();
         }
-        return new AgentTaskExecutionGrantService.Scope("0", clientId, ownerJiacn);
+        return new AgentTaskExecutionGrantService.Scope(tenant, clientId, ownerJiacn);
     }
 
     // requireOwnerJwt already authenticates this boundary; only extract the separate wallet principal.
