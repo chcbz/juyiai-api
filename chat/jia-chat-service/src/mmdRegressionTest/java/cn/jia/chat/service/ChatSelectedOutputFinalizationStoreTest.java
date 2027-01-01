@@ -12,6 +12,9 @@ import static org.mockito.ArgumentMatchers.*;
 
 class ChatSelectedOutputFinalizationStoreTest {
     static final class MemoryJdbc extends JdbcTemplate {
+        final String tenant;
+        MemoryJdbc(){this("0");}
+        MemoryJdbc(String tenant){this.tenant=tenant;}
         Object[] operation;final List<Object[]> items=new ArrayList<>();int writes;
         boolean duplicateItem,parentRace,hideSnapshot; final List<String> queries=new ArrayList<>();
         @Override public int update(String sql,Object...args){
@@ -39,7 +42,7 @@ class ChatSelectedOutputFinalizationStoreTest {
                     return List.of(mapper.mapRow(rs,0));
                 }
                 if(hideSnapshot&&!sql.contains("FOR UPDATE"))return List.of();
-                if(!Arrays.equals(Arrays.copyOf(args,3),new Object[]{"0","owner","client"}))return List.of();
+                if(!Arrays.equals(Arrays.copyOf(args,3),new Object[]{tenant,"owner","client"}))return List.of();
                 if(sql.contains("FROM chat_selected_output_finalization_item")){
                     List<T> result=new ArrayList<>();for(Object[] item:items){
                         Object[] values=new Object[]{item[4],item[5],item[6],item[7],item[8],item[9],item[10],item[11],item[12],item[13],item[14],item[15],item[16],item[17],item[18]};

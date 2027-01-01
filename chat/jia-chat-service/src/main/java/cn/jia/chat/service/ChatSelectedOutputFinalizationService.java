@@ -8,6 +8,7 @@ import cn.jia.agent.service.AgentSelectedOutputFinalizationService;
 import cn.jia.agent.service.PersonalWorkspaceExecutionService;
 import cn.jia.agent.service.SelectedOutputFinalizationDigest;
 import cn.jia.chat.deliberation.ChatInteractionStepStore;
+import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
@@ -34,6 +35,7 @@ public final class ChatSelectedOutputFinalizationService {
     private final AgentSelectedOutputFinalizationService agent;
     private final ChatCompletedMessageSourceService messages;
     private final AgentTaskExecutionGrantService grants;
+    private final FixedTenantAdmissionPolicy partition;
     private cn.jia.agent.service.SkillExecutionService skills;
     @org.springframework.beans.factory.annotation.Autowired
     public void setSkills(cn.jia.agent.service.SkillExecutionService skills) {this.skills=Objects.requireNonNull(skills);}
@@ -42,7 +44,8 @@ public final class ChatSelectedOutputFinalizationService {
     public ChatSelectedOutputFinalizationService(ChatSelectedOutputFinalizationStore store,
             ChatDeliberationService deliberations,ChatInteractionStepStore steps,
             PersonalWorkspaceExecutionService executions,AgentSelectedOutputFinalizationService agent,
-            ChatCompletedMessageSourceService messages,AgentTaskExecutionGrantService grants){
+            ChatCompletedMessageSourceService messages,AgentTaskExecutionGrantService grants,FixedTenantAdmissionPolicy partition){
+        this.partition=Objects.requireNonNull(partition);
         this.store=Objects.requireNonNull(store);this.deliberations=Objects.requireNonNull(deliberations);
         this.steps=Objects.requireNonNull(steps);this.executions=Objects.requireNonNull(executions);
         this.agent=Objects.requireNonNull(agent);this.messages=Objects.requireNonNull(messages);this.grants=Objects.requireNonNull(grants);
@@ -402,7 +405,7 @@ public final class ChatSelectedOutputFinalizationService {
         if(row.deliveryId()!=null)persistedId(row.deliveryId(),100);
     }
 
-    private static Valid validate(Scope scope,String taskId,String key,Command c,boolean trusted){
+    private Valid validate(Scope scope,String taskId,String key,Command c,boolean trusted){
         validateScope(scope);id(taskId,100);key(key);if(c==null)throw bad();
         if(c.expectedTaskVersion()<0||c.expectedTaskVersion()>MAX_SAFE_INTEGER
                 ||c.expectedAssignmentRevision()<0||c.expectedAssignmentRevision()>MAX_SAFE_INTEGER)throw bad();
@@ -466,9 +469,11 @@ public final class ChatSelectedOutputFinalizationService {
         try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(v));}
         catch(NoSuchAlgorithmException e){throw new IllegalStateException(e);}
     }
-    private static void validateScope(Scope s){
-        if(s==null||!"0".equals(s.tenantId())||!safeId(s.clientId(),50)||!safeId(s.ownerJiacn(),50)
+    private void validateScope(Scope s){
+        if(s==null||"0".equals(s.clientId())||!safeId(s.clientId(),50)||!safeId(s.ownerJiacn(),50)
                 ||"0".equals(s.ownerJiacn()))throw new ChatSelectedOutputFinalizationStore.Missing();
+        try { partition.requireAdmitted(s.tenantId(),s.clientId()); }
+        catch(IllegalArgumentException outsidePartition) { throw new ChatSelectedOutputFinalizationStore.Missing(); }
     }
     private static boolean safeId(String value,int max){
         return value!=null&&value.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,"+(max-1)+"}");

@@ -19,6 +19,16 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class ChatSelectedOutputFinalizationServiceTest {
+    @Test void partitionIsCheckedBeforeAnyNewOrExistingOperation() {
+        Fixture f=new Fixture();
+        for(var scope:List.of(new ChatSelectedOutputFinalizationService.Scope("other","client-1","owner-1"),
+                new ChatSelectedOutputFinalizationService.Scope("0","other","owner-1"))) {
+            assertThrows(ChatSelectedOutputFinalizationStore.Missing.class,()->f.service.submit(scope,"task-1",Fixture.KEY,f.command()));
+            assertThrows(ChatSelectedOutputFinalizationStore.Missing.class,()->f.service.getByKey(scope,"task-1",Fixture.KEY));
+            assertThrows(ChatSelectedOutputFinalizationStore.Missing.class,()->f.service.getByOperation(scope,"task-1","op-1"));
+        }
+        verifyNoInteractions(f.store,f.agent,f.grants,f.messages);
+    }
     @Test void publicBrowserPathCannotInjectTrustedFormalSourceEvenWithAValidHash() {
         Fixture f=new Fixture();var formal=new SelectedOutputFinalizationDigest.FormalArtifactSource("old-delivery","old-artifact",2);
         var command=new ChatSelectedOutputFinalizationService.Command(7,7,"100","submit",List.of(
@@ -343,10 +353,11 @@ class ChatSelectedOutputFinalizationServiceTest {
 
     @Test void actualHttpStoreFinalReaderAndTextSourceComposeAndRecoverWithoutReloadOrToolExecution(){
         var source=new ChatCompletedMessageSourceServiceTest.Fixture();
-        var jdbc=new ChatSelectedOutputFinalizationStoreTest.MemoryJdbc();var store=new ChatSelectedOutputFinalizationStore(jdbc);
+        var jdbc=new ChatSelectedOutputFinalizationStoreTest.MemoryJdbc(source.owner.tenantId());var store=new ChatSelectedOutputFinalizationStore(jdbc);
         var agent=mock(AgentSelectedOutputFinalizationService.class);var grants=mock(AgentTaskExecutionGrantService.class);
         var execution=mock(PersonalWorkspaceExecutionService.class);var steps=mock(ChatInteractionStepStore.class);
-        var service=new ChatSelectedOutputFinalizationService(store,source.deliberations,steps,execution,agent,source.service,grants);
+        var service=new ChatSelectedOutputFinalizationService(store,source.deliberations,steps,execution,agent,source.service,grants,
+                new cn.jia.core.security.FixedTenantAdmissionPolicy(source.owner.tenantId(),source.owner.clientId()));
         when(grants.resolveSelectedOutputPromotion(any(),eq("task"),eq(3L),eq("agent"))).thenReturn(
                 new AgentTaskExecutionGrantService.Admission("grant",2,3,"agent","FINALIZE_SELECTED_OUTPUTS",false));
         when(agent.reconcile(any(),eq("task"),anyString(),anyString())).thenThrow(
@@ -360,7 +371,7 @@ class ChatSelectedOutputFinalizationServiceTest {
                 new AgentSelectedOutputFinalizationService.PromotionView(i.getArgument(2),"task","SUBMITTED","delivery","submitted","reviewing",9));
         var identities=mock(HumanSenderIdentityResolver.class);var tenants=mock(TenantScopeResolver.class);
         var authentication=mock(org.springframework.security.core.Authentication.class);
-        when(tenants.resolve(authentication)).thenReturn("0");
+        when(tenants.resolve(authentication)).thenReturn(source.owner.tenantId());
         when(identities.resolve(nullable(cn.jia.core.context.EsContext.class))).thenReturn(
                 new ServerResolvedSender("user","Owner","owner","client",DisplayNameSource.JIACN));
         var controller=new cn.jia.chat.api.AgentTaskSelectedOutputFinalizationController(service,identities,tenants);
@@ -381,7 +392,7 @@ class ChatSelectedOutputFinalizationServiceTest {
         replayRequest.setContentType("application/json");replayRequest.setContent(json.getBytes(StandardCharsets.UTF_8));
         assertEquals(response.getBody().getData(),controller.submit("task","original-key",replayRequest,authentication).getBody().getData());
         assertEquals(writes,jdbc.writes);
-        verify(source.messages,times(1)).find("0","owner","client","task","42",1,9);
+        verify(source.messages,times(1)).find(source.owner.tenantId(),"owner","client","task","42",1,9);
         verify(agent,times(1)).prepare(any(),any());verifyNoInteractions(steps,execution,source.sessions);
     }
 
@@ -424,7 +435,8 @@ class ChatSelectedOutputFinalizationServiceTest {
         final ChatCompletedMessageSourceService messages=mock(ChatCompletedMessageSourceService.class);
         final AgentTaskExecutionGrantService grants=mock(AgentTaskExecutionGrantService.class);
         final ChatSelectedOutputFinalizationService service=
-                new ChatSelectedOutputFinalizationService(store,deliberations,steps,executions,agent,messages,grants);
+                new ChatSelectedOutputFinalizationService(store,deliberations,steps,executions,agent,messages,grants,
+                        new cn.jia.core.security.FixedTenantAdmissionPolicy("0","client-1"));
         final ChatSelectedOutputFinalizationService.Scope scope=
                 new ChatSelectedOutputFinalizationService.Scope("0","client-1","owner-1");
         final byte[] bytes="chosen".getBytes(StandardCharsets.UTF_8);final String hash=sha(bytes);
@@ -457,7 +469,7 @@ class ChatSelectedOutputFinalizationServiceTest {
                     "EXECUTE",committed,"3","intent-1","exec-1",committed)));
             when(deliberations.getRequest("0","owner-1","client-1","req-1")).thenReturn(request);
             var step=new ChatInteractionStepStore.Step("step-1","0","owner-1","client-1","req-1",1,1,"100",4,
-                    "task-1",7,"grant-1",2,"agent-1","EXECUTE",committed,3,"digest",1,2);
+                    "task-1",7L,"grant-1",2L,"agent-1","EXECUTE",committed,3,"digest",1,2);
             when(steps.findSteps("0","owner-1","client-1","req-1",1)).thenReturn(List.of(step));
             when(steps.findLink("0","owner-1","client-1","step-1")).thenReturn(
                     new ChatInteractionStepStore.ExecutionLink("intent-1","0","owner-1","client-1","step-1",

@@ -2458,14 +2458,16 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertNull(reviewContexts.require(scope,id,revision));
             var foreign=new cn.jia.chat.deliberation.ChatTypedDeliberationStore.Scope("0",OWNER,CLIENT,conversation,generation);
             assertThrows(IllegalStateException.class,()->reviewContexts.require(foreign,id,revision));
-            var taskId=db.queryForObject("SELECT task_id FROM agent_task_bounty_bootstrap_outbox WHERE admitted_request_id=?",String.class,id);
+            var original=db.queryForMap("SELECT task_id,assignment_revision FROM agent_task_bounty_bootstrap_outbox WHERE admitted_request_id=?",id);
+            String taskId=(String)original.get("task_id");
             var review=reviewReads.read(new ChatDeliveryReviewContract.Scope(TENANT,CLIENT,OWNER),taskId);
-            assertEquals(taskId,review.taskId());assertEquals("1",review.assignmentRevision());
+            assertEquals(taskId,review.taskId());assertEquals(original.get("assignment_revision").toString(),review.assignmentRevision());
             assertNull(review.currentDelivery());assertNull(review.pendingOperation());
             var view=discussionFinals.readActionIfPresent(scope,id,turn.turnId(),revision,"CHAT");
             assertNull(view.get("submissionProgress"));
             assertEquals("READY",view.get("state"));var answer=(Map<?,?>)view.get("outcome");
             assertEquals(turn.finalMessageId(),answer.get("assistantMessageId"));assertEquals(false,answer.get("deliverable"));
+            assertEquals(review.assignmentRevision(),answer.get("assignmentRevision"));
             assertFalse(answer.containsKey("messageSource"));
             var exactSource=new SelectedOutputFinalizationDigest.MessageSource(turn.turnId(),turn.finalMessageId(),
                     turn.contextSnapshotId(),(String)answer.get("finalDigest"));
