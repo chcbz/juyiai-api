@@ -109,7 +109,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private static final Path DDL=Path.of("../jia-agent-mapper/src/main/resources/db");
     private static final String HASH="e0a70f8de85fa579c4bddfb71441496941caa2ae6fd966aee3f22de2a32f7164", PAYER="authenticated-user";
     private TeamScope scope=new TeamScope(TENANT,CLIENT,OWNER,"task");
-    private boolean fresh, reversePair;
+    private boolean fresh, reversePair, cancellationControl;
     private TeamScope otherOrder;
     private TaskAssigneeAuthorityServiceImpl signingAuthority;
     private String taskPath() { return "/agent/tasks/" + scope.taskId(); }
@@ -995,10 +995,14 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         request(path+"/recommend","",Map.of("expectedTaskVersion","1"),OWNER,PAYER,409);
         request("/options","",null,OWNER,PAYER,403);
         request("/previews",PREVIEW,preview(),OWNER,PAYER,403);
-        if (reversePair) {
-            var next=request(CREATE,"ordinary-create-002",command,OWNER,PAYER,201);
-            String second=(String)next.get("taskId");
-            assertEquals("COMMITTED",next.get("state"));
+        if (reversePair || cancellationControl) {
+            String second;
+            if (drafts!=null) second=submitHallTask("refund",title,attachments);
+            else {
+                var next=request(CREATE,"ordinary-create-002",command,OWNER,PAYER,201);
+                second=(String)next.get("taskId");
+                assertEquals("COMMITTED",next.get("state"));
+            }
             assertTrue(second.matches("[1-9][0-9]{0,18}")); assertNotEquals(id,second);
             otherOrder=new TeamScope(TENANT,CLIENT,OWNER,second);
             assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_personal_workspace_task_file_link WHERE task_id=? AND link_role='INPUT' AND link_state='ACTIVE'",Integer.class,second));
@@ -1007,7 +1011,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertUnsigned();
         stopServer();
         // Re-register the production filters with precisely the server-issued IDs, keeping SQL and storage.
-        ordinaryAdmission(env,reversePair?id+","+otherOrder.taskId():id);
+        ordinaryAdmission(env,otherOrder==null?id:id+","+otherOrder.taskId());
         clearInvocations(details);
     }
     private void startHttp() throws Exception { startHttp(true); }
@@ -2166,15 +2170,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var publisher=simultaneousPublication();
         var providers=publishFirstOffers(publisher,false);
         var change=providers.getFirst();var base=providers.getLast();
-        var members=List.of(new TeamBilling.Member("base",base.agent(),lead,binding(base.agent())),
-                new TeamBilling.Member("change",change.agent(),worker,binding(change.agent())));
         var reader=services.getBean(TeamSupplyService.class);
-        java.util.function.Function<TeamScope,TeamBilling.Receipt> reserve=order->access.root(order,root->{
-            var quote=money.quote(order.billing(),PAYER,template(),sha(order.taskId()),members,Long.MAX_VALUE);
-            return money.hold(order.billing(),PAYER,quote.quoteId(),quote.planDigest());
-        });
-        var held=reserve.apply(scope);
-        var other=reserve.apply(otherOrder);
+        var held=reservePair(scope,providers);
+        var other=reservePair(otherOrder,providers);
         assertNotEquals(held.reserveTransactionId(),other.reserveTransactionId());
         assertEquals(1680,balance("test-wallet"));
         for (var c:providers) assertTrue(reader.earnings(c.owner(),c.agent(),null,1).rows().isEmpty());
@@ -2195,6 +2193,60 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         detach(base.agent());
         assertEquals(404,assertThrows(TeamFailure.class,()->reader.earnings(base.owner(),base.agent(),null,1)).status());
         assertEquals(57L,reader.earnings(change.owner(),change.agent(),null,1).rows().getFirst().netWen());
+    }
+    private TeamBilling.Receipt reservePair(TeamScope order,List<Consent> providers) {
+        var base=providers.getLast();var change=providers.getFirst();
+        var members=List.of(new TeamBilling.Member("base",base.agent(),lead,binding(base.agent())),
+                new TeamBilling.Member("change",change.agent(),worker,binding(change.agent())));
+        return access.root(order,root->{
+            var quote=money.quote(order.billing(),PAYER,template(),sha(order.taskId()),members,Long.MAX_VALUE);
+            return money.hold(order.billing(),PAYER,quote.quoteId(),quote.planDigest());
+        });
+    }
+    // Storage and wallet projection only; never use this publisher to authorize a team in the HTTP canary.
+    @Test void pairedRefundAfterSettlementPreservesOriginalSplitAndPayerLedger() throws Exception {
+        fresh=true;notice=true;cancellationControl=true;setup("owner-b","owner-a");startHttp(false);
+        var providers=publishFirstOffers(simultaneousPublication(),false);
+        var client=new PointClient(walletReads);
+        var first=reservePair(scope,providers);
+        var paid=access.root(scope,root->money.captureSplit(scope.billing(),first.allocationRevision(),first.allocationDigest(),
+                "storage-delivery",1,HASH));
+        assertEquals(TeamBilling.State.CAPTURED,paid.state());
+        assertPairEarnings(true);
+        client.wallet(OWNER,PAYER,1840,0);
+        var second=reservePair(otherOrder,providers);
+        client.wallet(OWNER,PAYER,1680,160);
+        var refund=access.root(otherOrder,root->money.release(otherOrder.billing()));
+        assertEquals(TeamBilling.State.RELEASED,refund.state());
+        assertEquals(refund,access.root(otherOrder,root->money.release(otherOrder.billing())));
+        assertPairedTerminals(client,first.reserveTransactionId(),second.reserveTransactionId());
+    }
+    private void assertPairedTerminals(PointClient client,String paid,String returned) throws Exception {
+        assertNotEquals(paid,returned);
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM economy_team_terminal",Integer.class));
+        for(var order:List.of(scope,otherOrder)) {
+            boolean settled=order.equals(scope);
+            String state=settled?"CAPTURED":"RELEASED";
+            assertEquals(1,db.queryForObject("""
+                    SELECT COUNT(*) FROM economy_task_charge c JOIN economy_team_terminal t
+                      ON t.tenant_id=c.tenant_id AND t.client_id=c.client_id AND t.reserve_id=c.reserve_transaction_id
+                    JOIN economy_escrow e ON e.tenant_id=c.tenant_id AND e.client_id=c.client_id
+                      AND e.business_id=c.task_id AND e.business_type='BOUNTY'
+                    WHERE c.tenant_id=? AND c.client_id=? AND c.owner_jiacn=? AND c.task_id=? AND c.payer_user_id=?
+                      AND c.amount_wen=160 AND c.reserve_transaction_id=? AND c.state=? AND t.outcome=c.state
+                      AND c.terminal_transaction_id IS NOT NULL AND e.payer_account_id='test-wallet'
+                      AND e.gross_wen=160 AND e.captured_wen=? AND e.refunded_wen=?
+                    """,Integer.class,TENANT,CLIENT,OWNER,order.taskId(),PAYER,settled?paid:returned,state,
+                    settled?160:0,settled?0:160));
+            var entries=db.queryForList("SELECT business_type FROM economy_transaction WHERE business_id=? ORDER BY business_type",
+                    String.class,order.taskId());
+            assertEquals(settled?List.of("CAPTURE_FEE","PAY_AGENT","PAY_AGENT","RESERVE_BOUNTY")
+                    :List.of("REFUND_BOUNTY","RESERVE_BOUNTY"),entries);
+        }
+        assertEquals(7,db.queryForObject("SELECT balance_wen FROM economy_account WHERE purpose='PLATFORM_FEE'",Long.class));
+        assertPairEarnings(true);
+        client.wallet(OWNER,PAYER,1840,0);
+        client.verifyPayerLedger(3);
     }
     private void assertPairEarnings(boolean paid) {
         var reader=services.getBean(TeamSupplyService.class);
@@ -2386,6 +2438,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     void indexedOrdinaryDualInstallBeforeTeamPreview(@org.junit.jupiter.api.io.TempDir Path root) throws Exception {
         try(var first=new cn.jia.chat.handler.SkillManagementNodePeer(root)) {
             skillPeer=first;
+            String delivery=System.getenv("CYF_TEAM_DELIVERY_NODE_BIN");
+            cancellationControl=delivery!=null;
             resident=true;indexed=true;fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
             firstSkillSweep=nextSkillSweep();
             var cold=verifyColdHall();
@@ -2418,7 +2472,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 var client=new PointClient();client.wallet(OWNER,PAYER,2000,0);
                 System.out.println("DUAL_PAIR inputs=2 installs=2 matched=2 wen=7,7 admitted="+confirmed.size()+" previews=2 grants=0 held=0");
                 assertPairEarnings(false);
-                deliveryNode=pairedDeliveryNode(confirmed.size(),System.getenv("CYF_GSS_NODE_BIN"),System.getenv("CYF_TEAM_DELIVERY_NODE_BIN"));
+                deliveryNode=pairedDeliveryNode(confirmed.size(),System.getenv("CYF_GSS_NODE_BIN"),delivery);
                 if(deliveryNode==null) {
                     verifyExplicitSingleAfterRefusal(client,id,prices.getLast());
                     assertPairEarnings(false);
@@ -2433,12 +2487,51 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     finishPricedTeam(offer);
                     client.wallet(OWNER,PAYER,1840,0);
                     assertPairEarnings(true);
+                    cancelOtherPairedOrder(client,offer);
                     System.out.println("DUAL_PAIR_EARNINGS posted=2 peerDenied=2 netWen=96,57 feeWen=7");
+                    System.out.println("DUAL_PAIR_CANCEL distinct=1 heldWen=160 refundedWen=160 replay=1 providerDenied=2 payerRows=3");
                 }
                 assertSkillPayment(SKILLED,"skill-wallet");assertSkillPayment(SECOND_AGENT,"second-wallet");
                 for(var peer:List.of(first,second)) assertTrue(peer.call(Map.of("op","replay")).stream().noneMatch(row->"result".equals(row.get("kind"))));
             }
         }
+    }
+    // Same installed providers and wallet. Only the second, manually confirmed order is cancelled.
+    private void cancelOtherPairedOrder(PointClient client,Map<String,Object> paid) throws Exception {
+        var original=store.run(scope);
+        String id=otherOrder.taskId(),path="@/agent/tasks/"+id;
+        assertNull(store.run(otherOrder));
+        assertEquals("open",request(path,"",null,OWNER,PAYER,200).get("status"));
+        poll(true);
+        var manual=preview();
+        var offer=confirmationFields(request(path+"/team/previews","refund-preview",manual,OWNER,PAYER,200));
+        assertEquals(manual.get("preferences"),offer.get("assignments"));
+        assertEquals(paid.get("assignments"),offer.get("assignments"));
+        for (String field:List.of("quoteId","planId")) assertNotEquals(paid.get(field),offer.get(field));
+        client.wallet(OWNER,PAYER,1840,0);
+        var signed=request(path+"/team/confirmations","refund-confirm",offer,OWNER,PAYER,200);
+        assertEquals(signed,request(path+"/team/confirmations","refund-confirm",offer,OWNER,PAYER,200));
+        ResidentQueue.await("second order has its own two claims",()->db.queryForObject(
+                "SELECT COUNT(*) FROM agent_team_attempt WHERE task_id=? AND phase='CLAIMED' AND active=1",Integer.class,id)==2);
+        var held=store.run(otherOrder);
+        assertEquals(offer.get("planId"),held.planId());
+        assertNotEquals(original.reserveTransactionId(),held.reserveTransactionId());
+        var view=request(path+"/team","",null,OWNER,PAYER,200);
+        assertEquals("HELD",view.get("holdState"));
+        var command=Map.<String,Object>of("expectedTaskVersion",view.get("taskVersion"));
+        for(String actor:List.of(lead,worker)) request(path+"/cancel","",command,actor,"user-"+actor,404);
+        client.wallet(OWNER,PAYER,1680,160);
+        var cancelled=request(path+"/cancel","",command,OWNER,PAYER,200);
+        assertEquals(id,cancelled.get("taskId"));assertEquals("cancelled",cancelled.get("status"));
+        assertEquals(cancelled,request(path+"/cancel","",command,OWNER,PAYER,200));
+        assertEquals("RELEASED",request(path+"/team","",null,OWNER,PAYER,200).get("holdState"));
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_team_attempt WHERE task_id=? AND phase='CANCELLED' AND active=0",Integer.class,id));
+        assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM agent_task_work_item WHERE task_id=? AND status='cancelled'",Integer.class,id));
+        assertEquals("REVOKED",db.queryForObject("SELECT state FROM agent_task_execution_grant WHERE task_id=?",String.class,id));
+        assertEquals(original,store.run(scope));
+        assertEquals("completed",request("@"+taskPath(),"",null,OWNER,PAYER,200).get("status"));
+        assertPairedTerminals(client,original.reserveTransactionId(),held.reserveTransactionId());
+        client.verifyInstallLedger();
     }
     private void verifyExplicitSingleAfterRefusal(PointClient client,String id,Map<?,?> price) throws Exception {
         client.confirm(id,"explicit-after-team-refusal",price,2,7);
@@ -2781,16 +2874,21 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     // with the same security chain, signed test identities and database, without changing grey admission.
     private final class PointClient {
         private final ObjectMapper json=new ObjectMapper();
-        private final org.springframework.test.web.servlet.MockMvc mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(
-                new cn.jia.agent.api.AgentTaskRequirementSnapshotController(snapshots),
+        private final org.springframework.test.web.servlet.MockMvc mvc;
+        PointClient() {
+            this(new cn.jia.agent.api.AgentTaskRequirementSnapshotController(snapshots),
                 new cn.jia.agent.api.AgentTaskDeliberationOperationController(pointReads,assignments),
                 new AgentTaskCancellationController(cancellation),walletReads,
-                httpContext.getBean(AgentTaskDeliveryReviewController.class))
+                httpContext.getBean(AgentTaskDeliveryReviewController.class));
+        }
+        PointClient(Object... controllers) {
+            mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(controllers)
                 .setControllerAdvice(new ApiEnvelopeAdvice(),new ApiRequestEnvelopeAdvice())
                 .addFilters(new RequestIdFilter(),new cn.jia.core.filter.EsContextFilter(),
                         httpContext.getBean("springSecurityFilterChain",jakarta.servlet.Filter.class),
                         new cn.jia.oauth.filter.EsSecurityContextFilter(httpContext.getBean(cn.jia.core.security.FixedTenantAdmissionPolicy.class)))
                 .build();
+        }
         tools.jackson.databind.JsonNode call(String route,String key,Map<String,Object> body,String actor,String user,int status,String code) throws Exception {
             String id=UUID.randomUUID().toString();
             var request=org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request(
@@ -2820,11 +2918,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals(String.valueOf(available),snapshot.path("available").path("amountMinor").asText());
             assertEquals(String.valueOf(held),snapshot.path("held").path("amountMinor").asText());
         }
-        void verifyWalletLedger() throws Exception {
+        void verifyPayerLedger(int count) throws Exception {
             var page=call("/economy/ledger",null,null,OWNER,PAYER,200,"E0");
             assertFalse(page.path("hasMore").asBoolean(true));
             var items=page.path("items");
-            assertEquals(12,items.size());
+            assertEquals(count,items.size());
             record Entry(String transaction,String task,String type,String direction,String amount) {}
             var expected=new HashSet<Entry>();
             for (var charge:db.queryForList("SELECT task_id,amount_wen,reserve_transaction_id,terminal_transaction_id,state FROM economy_task_charge")) {
@@ -2839,6 +2937,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                         item.path("businessType").asText(),item.path("direction").asText(),item.path("amount").path("amountMinor").asText())));
             }
             assertTrue(expected.isEmpty());
+        }
+        void verifyInstallLedger() throws Exception {
             for(String agent:List.of(SKILLED,SECOND_AGENT)) {
                 String owner=provider(agent),user="user-"+owner;
                 wallet(owner,user,50,0);
@@ -2851,7 +2951,13 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 assertEquals(db.queryForObject("SELECT order_id FROM economy_skill_order WHERE target_agent_id=? AND buyer_id=?",
                         String.class,agent,user),entry.path("businessRef").asText());
                 call("/economy/ledger?ownerId="+PAYER,null,null,owner,user,400,"BAD_REQUEST");
-                var self=new AgentTaskExecutionGrantService.Scope(TENANT,CLIENT,owner);
+            }
+        }
+        void verifyWalletLedger() throws Exception {
+            verifyPayerLedger(12);
+            verifyInstallLedger();
+            for(String agent:List.of(SKILLED,SECOND_AGENT)) {
+                var self=new AgentTaskExecutionGrantService.Scope(TENANT,CLIENT,provider(agent));
                 var credits=services.getBean(TeamSupplyService.class).earnings(self,agent,null,10);
                 assertTrue(credits.rows().isEmpty());
                 assertNull(credits.nextCursor());
