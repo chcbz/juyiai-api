@@ -438,6 +438,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     new org.springframework.core.io.ClassPathResource("db/task-scheduled-work-v1.sql"),
                     new org.springframework.core.io.ClassPathResource("db/task-cron-schedule-v1.sql")).execute(source);
             if (skillPeer!=null) new ResourceDatabasePopulator(
+                    new FileSystemResource(DDL.resolve("agent-position-skills.sql")),
                     new FileSystemResource(DDL.resolve("agent-command-transport-schema.sql")),
                     new FileSystemResource(DDL.resolve("agent-selected-output-finalization-v1.sql")),
                     new org.springframework.core.io.ClassPathResource("db/economy-task-benchmark-case-v1.sql"),
@@ -773,7 +774,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             beans.registerSingleton("agentService",details);
             skillVersions=new SkillAgentVersions(sql.getMapper(SkillInstallationMapper.class),rt,
                     beans.getBeanProvider(AgentService.class),owners,manager);
-            management=skillPeer==null?null:new ManagedOrderSkill(httpDirectory,sql,manager,partition,rt,installs,identities,
+            management=skillPeer==null?null:new ManagedOrderSkill(httpDirectory,sql,
+                    new cn.jia.agent.position.PositionSkillStore(db),manager,partition,rt,installs,identities,
                     hosting,trade,specs,skillVersions,auth,skillSessions,managedReceipt,beans.getBeanProvider(AgentService.class));
             if(management!=null) {
                 managed=management.connect("channel-b",managedReceipt);
@@ -2435,6 +2437,45 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertThrows(IllegalStateException.class,()->pairedDeliveryNode(2,read.toString(),invalid.toString()));
         assertEquals(execute.toString(),pairedDeliveryNode(2,read.toString(),execute.toString()));
     }
+    // One short Hall request; installing both skills must not implicitly confirm scope or reserve funds.
+    @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
+    void indexedShortOrderAcrossTwoOwnerInstalls(@org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+        try(var first=new cn.jia.chat.handler.SkillManagementNodePeer(root)) {
+            skillPeer=first;
+            resident=true;indexed=true;fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
+            firstSkillSweep=nextSkillSweep();
+            String id=submitHallTask("short",QUICK_NOTICE,List.of()),path="@/agent/tasks/"+id;
+            var ids=List.of(SECOND_AGENT,SKILLED);
+            var original=Map.<String,Object>of("expectedTaskVersion","0","agentIds",ids);
+            var cold=request(path+"/quotes","short-cold",original,OWNER,PAYER,200);
+            assertQuickFallback(cold);
+            verifyHallSelection(id,"0","short-cold",cold,0);
+            var product=management.publish(pricing.spec);
+            String installation=installFirstProvider(product);
+            search.awaitScheduledIndex(true);
+            var other=Files.createTempDirectory(httpDirectory,"second-provider");
+            try(var second=new cn.jia.chat.handler.SkillManagementNodePeer(other)) {
+                installSecondProvider(product,installation,second,other,2);
+                installationEscrows=db.queryForList("SELECT * FROM economy_escrow WHERE business_type='SKILL_ORDER'");
+                assertEquals(2,installationEscrows.size());
+                pricing.publishBaseline(new org.springframework.transaction.support.TransactionTemplate(transactions),
+                        "inline",new java.math.BigDecimal("0.12"));
+                var matched=request(path+"/quotes","short-matched",original,OWNER,PAYER,200);
+                assertQuickFallback(matched);
+                verifyHallSelection(id,"0","short-matched",matched,2);
+                confirmInline(path,"short",QUICK_NOTICE);
+                request(path+"/quotes","short-stale",original,OWNER,PAYER,409);
+                assertEquals(cold,request(path+"/quotes","short-cold",original,OWNER,PAYER,200));
+                var priced=request(path+"/quotes","short-priced",Map.of("expectedTaskVersion","1","agentIds",ids),OWNER,PAYER,200);
+                verifyHallSelection(id,"1","short-priced",priced,2);
+                var offers=(List<Map<String,Object>>)priced.get("quotes");assertEquals(2,offers.size());
+                for(int i=0;i<ids.size();i++) assertPublishedPrice(offers.get(i),ids.get(i),id,4);
+                assertNotEquals(offers.getFirst().get("quoteId"),offers.getLast().get("quoteId"));
+                assertUnsigned();
+                assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge",Integer.class));
+            }
+        }
+    }
     // Separate owned ES fixture: both installs must be live before discovery on the original open two-input order.
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
     void indexedOrdinaryDualInstallBeforeTeamPreview(@org.junit.jupiter.api.io.TempDir Path root) throws Exception {
@@ -3039,6 +3080,11 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertNotEquals(firstInstall,installed.scopePattern().getFirst().installId());
         assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM economy_skill_order",Integer.class));
         assertSkillPayment(SKILLED,"skill-wallet");assertSkillPayment(SECOND_AGENT,"second-wallet");
+        // Each install must lock its own owner root without granting a position.
+        assertEquals(Set.of(provider(SKILLED),provider(SECOND_AGENT)),Set.copyOf(db.queryForList(
+                "SELECT owner_jiacn FROM agent_position_state WHERE tenant_id=? AND client_id=?",
+                String.class,TENANT,CLIENT)));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_position_authority",Integer.class));
         search.awaitIndexedSkill(TENANT,CLIENT,SECOND_AGENT,publicSkills,expectedEncodes);
         assertEquals(firstSkillSweep,nextSkillSweep());assertTrue(firstSkillSweep>System.currentTimeMillis());
     }

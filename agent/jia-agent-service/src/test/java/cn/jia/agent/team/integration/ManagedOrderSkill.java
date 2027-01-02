@@ -10,7 +10,7 @@ import cn.jia.agent.hosting.HostingRentWorkAdmission;
 import cn.jia.agent.mapper.*;
 import cn.jia.agent.mapper.skill.*;
 import cn.jia.agent.position.PositionSkillService;
-import cn.jia.agent.position.PositionSkillState;
+import cn.jia.agent.position.PositionSkillStore;
 import cn.jia.agent.security.AgentRuntimeAuthenticationService;
 import cn.jia.agent.service.*;
 import cn.jia.agent.skill.*;
@@ -56,7 +56,8 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
     private record Channel(SkillManagementNodePeer peer,SkillManagementNodePeer.Wire handler,
             org.springframework.web.socket.WebSocketSession session,List<String> frames,OrdinaryScopePricing pricing,
             AgentExternalServicePolicyService.QuoteTarget target,MeasuredCostProfile installed) {}
-    ManagedOrderSkill(Path root,SqlSessionTemplate sql,PlatformTransactionManager manager,FixedTenantAdmissionPolicy partition,
+    ManagedOrderSkill(Path root,SqlSessionTemplate sql,PositionSkillStore positionsStore,PlatformTransactionManager manager,
+            FixedTenantAdmissionPolicy partition,
             AgentRuntimeDao rows,AgentRuntimeV1InstallationDao installs,AgentIdentityService identities,HostingRentWorkAdmission hosting,
             SkillTradeService trade,PublishedCapabilityQuoteSpecs specs,SkillAgentVersions versions,AgentRuntimeAuthenticationService auth,
             SkillExecutionSessionRegistry catalog,AgentRuntimeAuthenticationService.Receipt publisherReceipt,
@@ -74,9 +75,7 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
         beans.registerSingleton("auth",auth);beans.registerSingleton("socket",this);beans.registerSingleton("catalog",catalog);
         var packages=beans.getBeanProvider(SkillPackages.class);var channel=beans.getBeanProvider(AgentManagedSessionLookup.class);
         var writer=beans.getBeanProvider(SkillInstallCommandWriter.class);
-        var positions=mock(PositionSkillService.class);
-        when(positions.currentState(any())).thenReturn(PositionSkillState.empty());
-        when(positions.read(any())).thenReturn(new PositionSkillService.View(null,null,0,PositionSkillState.empty()));
+        var positions=new PositionSkillService(positionsStore,identities,market,manager);
         var marketplace=new SkillMarketplaceService(market,app,trade,versions,rows,writer,packages,
                 beans.getBeanProvider(AgentRuntimeAuthenticationService.class),channel,manager,positions);
         skills=new SkillManagementService(sql.getMapper(SkillManagementMapper.class),market,app,marketplace,trade,versions,rows,
