@@ -60,15 +60,20 @@ public class TeamDispatch implements TeamPorts.Dispatch, Replacement {
         var changed=DispatchGraph.closure(plan,targets);
         if (!g.drained(changed,revision)) throw stale();
         if (g.size+changed.size()>500 || revision && rows.revisions(s)>=2) throw new TeamFailure("TEAM_LIMIT");
-        for (var t:next.targets().stream().sorted(Comparator.comparing(v->v.executor().agentId(),TeamJson.UTF8)).toList()) {
-            candidates.inFlight(s,plan.template(),t);
+        boolean samePlan=next.planId().equals(c.run().planId());
+        if (samePlan) authority.requireRoster(c);
+        else {
+            // SWAP installs its new members only after preparing the successor graph.
+            for (var t:next.targets().stream().sorted(Comparator.comparing(v->v.executor().agentId(),TeamJson.UTF8)).toList()) {
+                candidates.inFlight(s,plan.template(),t);
+            }
         }
         for (var n:plan.nodes()) {
             materials.requireInputs(s,plan,n.nodeId());
             if (!changed.contains(n.nodeId()) && !c.frozen().target(n.slot()).equals(next.target(n.slot()))) throw stale();
         }
         // Replacement preflight is by SWAP against the new actor, never the failed old one.
-        if (next.planId().equals(c.run().planId())) {
+        if (samePlan) {
             var gateway=policy.provider(Native.class);
             for (String node:changed) if (!gateway.eligible(c,node)) throw new TeamFailure("BUDGET_EXCEEDED");
         }

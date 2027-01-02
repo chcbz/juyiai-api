@@ -94,7 +94,7 @@ public class TeamAuthority implements TeamAccess {
     }
     /** Adoption proves completion, not continuing authority. Lock only this branch, in signing order. */
     private void requireParticipants(Current c,TeamPlan.Node node) {
-        var s=c.scope(); var plan=c.frozen().plan();
+        var plan=c.frozen().plan();
         var slots=new HashSet<String>(); var seen=new HashSet<String>();
         var pending=new ArrayDeque<TeamPlan.Node>(); pending.add(node);
         while (!pending.isEmpty()) {
@@ -103,8 +103,15 @@ public class TeamAuthority implements TeamAccess {
             slots.add(source.slot());
             for (var edge:source.upstream()) pending.add(plan.node(edge.nodeId()));
         }
-        var targets=slots.stream().map(c.frozen()::target).sorted(Comparator.comparing(t->t.executor().agentId(),UTF8)).toList();
-        for (var target:targets) {
+        requireParticipants(c,slots.stream().map(c.frozen()::target).toList());
+    }
+    /** Under the task lock, a new generation of the same plan retains every signed slot. */
+    public void requireRoster(Current c) {
+        requireParticipants(c,c.frozen().targets());
+    }
+    private void requireParticipants(Current c,List<Target> targets) {
+        var s=c.scope(); var plan=c.frozen().plan();
+        for (var target:targets.stream().sorted(Comparator.comparing(t->t.executor().agentId(),UTF8)).toList()) {
             if (!canonical(target).equals(store.target(s,c.run().planId(),target))) throw stale();
             candidates.inFlight(s,plan.template(),target);
             var id=target.executor().agentId();

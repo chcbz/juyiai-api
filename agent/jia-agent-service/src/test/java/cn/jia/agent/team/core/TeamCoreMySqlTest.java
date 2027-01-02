@@ -9,6 +9,7 @@ import cn.jia.agent.service.funding.FundedBountyLegacyGuard;
 import cn.jia.agent.service.impl.AgentLegacyTaskCompatibilityService;
 import cn.jia.agent.service.impl.AgentTaskMutationTransactionImpl;
 import cn.jia.agent.service.impl.team.core.*;
+import cn.jia.agent.service.impl.team.dispatch.*;
 import cn.jia.agent.skill.SkillManagementMySqlFixture;
 import cn.jia.agent.team.*;
 import cn.jia.economy.task.TeamBilling;
@@ -41,6 +42,9 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
     private TeamPolicy policy;
     private AgentExternalServicePolicyService external;
     private TeamAuthority access;
+    private TeamDispatch dispatch;
+    private final DispatchPorts.Native gateway=mock(DispatchPorts.Native.class);
+    private final DispatchPorts.Close close=mock(DispatchPorts.Close.class);
     private final AgentTaskMemberDao members=mock(AgentTaskMemberDao.class);
     private final PersonalWorkspaceTaskLinkDao links=mock(PersonalWorkspaceTaskLinkDao.class);
     private final PersonalWorkspaceDao workspace=mock(PersonalWorkspaceDao.class);
@@ -93,6 +97,9 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
             },invocation.getArguments());
             return rows.isEmpty()?null:rows.getFirst();
         });
+        when(meta.updateStatusByVersionInOwnerScope(eq("0"),eq("client"),eq("buyer"),eq("task"),anyLong(),eq("running"),isNull(),isNull(),isNull()))
+                .thenAnswer(call->db.update("UPDATE agent_task_meta SET reward_status='running',task_version=task_version+1 WHERE task_id=? AND task_version=?",
+                        S.taskId(),call.<Long>getArgument(4)));
         var tx=new AgentTaskMutationTransactionImpl(meta,new DataSourceTransactionManager(source));
         var guards=mock(TaskAssigneeAuthorityService.class);
         when(guards.lockForAssignment(eq("0"),eq("client"),eq("buyer"),anyString())).thenAnswer(call->{
@@ -180,18 +187,22 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
             db.update("INSERT INTO agent_task_execution_grant VALUES ('0','client','buyer','task',?)",grant.getPolicyRevision()); return null;
         }).when(grants).insert(any());
         var work=mock(AgentTaskWorkItemDao.class);
+        when(work.listByTaskForUpdate("0","client","buyer","task",501)).thenAnswer(call->List.copyOf(items.values()));
         when(work.findByTaskAndWorkItemId(eq("0"),eq("client"),eq("buyer"),eq("task"),anyString())).thenAnswer(call->items.get((String)call.getArgument(4)));
         when(work.insert(eq("0"),eq("client"),eq("buyer"),any())).thenAnswer(call->{
             AgentTaskWorkItemDTO item=call.getArgument(3);
             assertEquals(TeamState.WORK_TYPE,item.getWorkType()); assertEquals("pending",item.getStatus());
             var row=new AgentTaskWorkItemEntity().setOwnerJiacn("buyer").setTaskId("task").setStatus(item.getStatus())
                     .setWorkItemId(item.getWorkItemId()).setAssigneeAgentId(item.getAssigneeAgentId()).setWorkType(item.getWorkType())
-                    .setDependencyJson(item.getDependencyJson());
+                    .setDependencyJson(item.getDependencyJson()).setRequiredItem(item.getRequiredItem()).setVersion(1L)
+                    .setAttemptCount(item.getAttemptCount()).setMaxAttempts(item.getMaxAttempts());
             row.setTenantId("0"); row.setClientId("client"); items.put(item.getWorkItemId(),row);
             return db.update("INSERT INTO probe VALUES ('work',?)",item.getWorkItemId());
         });
         var plans=new TeamPlans(policy,store);
         access=new TeamAuthority(tx,store,plans,candidates,policy,materials,grants,work,members);
+        dispatch=new TeamDispatch(access,policy,store,new DispatchStore(db),new DispatchWork(work,meta),candidates,materials,
+                new DefaultListableBeanFactory().getBeanProvider(TeamDispatchJob.class));
         var signing=new TeamSigning(store,policy,materials,candidates,grants,members,work,mock(AgentLegacyTaskCompatibilityService.class),mock(FundedBountyLegacyGuard.class));
         operations=new TeamOperations(access,store,materials,candidates);
         mandates=new TeamMandates(store,policy,materials,candidates,access,operations,plans,signing);
@@ -669,6 +680,85 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
             }
             return current;
         });
+    }
+    private AgentTaskMemberEntity signedDrafts() {
+        startWork(); working("b","coordinator"); var story=working("a","worker"); adoptDrafts();
+        when(policy.provider(TeamPorts.Dispatch.class)).thenReturn(dispatch);
+        when(policy.provider(DispatchPorts.Native.class)).thenReturn(gateway);
+        when(policy.provider(DispatchPorts.Close.class)).thenReturn(close);
+        when(gateway.eligible(any(),anyString())).thenReturn(true);
+        return story;
+    }
+    private TeamState.Current failedMerge() {
+        access.locked(S,(root,c)->{
+            items.get(c.ref("merge").workItemId()).setStatus("failed");
+            db.update("UPDATE agent_task_meta SET reward_status='blocked' WHERE task_id=?",S.taskId());
+            var r=c.run();
+            access.advance(S,r,r.controls(false,true,false,"FAILED",0),"BLOCKED","FAILED");
+            return null;
+        });
+        return access.locked(S,(root,c)->c);
+    }
+    private Map<String,Object> recoverMerge(TeamState.Current c) {
+        return tasks.post(S,PAYER,"CONTROL","recover-failed-001","",Map.of("planId",c.run().planId(),"generation","1",
+                "controlVersion",Long.toString(c.run().controlVersion()),"action","RECOVER_FAILED","targetNodeIds",List.of("merge")));
+    }
+    private void assertOriginalGeneration(TeamState.Current before,String action,String key) {
+        assertEquals(before,access.locked(S,(root,c)->c));
+        assertTrue(store.refs(S,2).isEmpty()); assertNull(store.operation(S,PAYER,action,key));
+        assertEquals(3,count("work")); assertEquals(1,count("HELD"));
+        assertEquals(before.run().planId(),operations.lookup(S,PAYER,"CONFIRM",CONFIRM).get("planId"));
+    }
+    @Test void removedContributorCannotSupersedePendingDeliveryOnRevision() {
+        var story=signedDrafts();
+        var delivery=new TeamAccess.Delivery("delivery-1","1",HASH);
+        access.locked(S,(root,c)->{
+            items.get(c.ref("merge").workItemId()).setStatus("submitted");
+            db.update("UPDATE agent_task_meta SET reward_status='reviewing' WHERE task_id=?",S.taskId());
+            access.submitted(S,c.run().planId(),1,delivery);
+            return null;
+        });
+        var before=access.locked(S,(root,c)->c);
+        var action=new TeamAccess.Revision(before.run().planId(),1,before.run().controlVersion(),delivery,List.of("merge"),"调整统一措辞");
+        story.setMemberStatus("removed"); clearInvocations(workspace,links,gateway,close,money,members);
+        assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->access.revise(S,PAYER,"owner-thread","revision-001",action)).code());
+        verify(members).findByTaskAndAgentForUpdate("0","client","buyer","task","a");
+        verifyNoInteractions(workspace,links,gateway,close,money);
+        assertOriginalGeneration(before,"TEAM_REVISION_V1","revision-001");
+        var snapshot=tasks.snapshot(S,PAYER);
+        assertEquals(delivery,snapshot.get("deliveryRef")); assertEquals("reviewing",snapshot.get("status"));
+        assertEquals("submitted",items.get(before.ref("merge").workItemId()).getStatus());
+        assertTrue(((List<?>)snapshot.get("allowedActions")).containsAll(List.of("CANCEL","ACCEPT")));
+    }
+    @Test void changedContributorRoleBlocksFailedRecoveryBeforeCarryOrInputRead() {
+        var story=signedDrafts(); var before=failedMerge();
+        assertTrue(dispatch.recoverable(before));
+        story.setMemberRole("coordinator"); clearInvocations(workspace,links,gateway,close,money);
+        var snapshot=tasks.snapshot(S,PAYER); var actions=(List<?>)snapshot.get("allowedActions");
+        assertFalse(actions.contains("RECOVER_FAILED")); assertTrue(actions.contains("CANCEL"));
+        assertEquals("blocked",snapshot.get("status")); assertEquals("HELD",snapshot.get("holdState"));
+        assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->dispatch.recover(before,List.of("merge"))).code());
+        assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->recoverMerge(before)).code());
+        verifyNoInteractions(workspace,links,gateway,close,money);
+        assertOriginalGeneration(before,"CONTROL","recover-failed-001");
+    }
+    @Test void sameRosterRecoveryReusesAdoptedDraftsAndOriginalHoldOnReplay() {
+        var story=signedDrafts(); var before=failedMerge();
+        policyRevision.incrementAndGet(); clearInvocations(money);
+        assertTrue(((List<?>)tasks.snapshot(S,PAYER).get("allowedActions")).contains("RECOVER_FAILED"));
+        var result=recoverMerge(before); assertEquals("2",result.get("generation"));
+        story.setMemberStatus("removed");
+        assertEquals(result,recoverMerge(before));
+        verify(close).carry(before,2,List.of("merge")); verifyNoInteractions(money);
+        var after=access.locked(S,(root,c)->c);
+        assertEquals(before.run().reserveTransactionId(),after.run().reserveTransactionId());
+        assertEquals("running",tasks.snapshot(S,PAYER).get("status"));
+        assertEquals(4,count("work")); assertEquals(1,count("HELD"));
+        assertNotEquals(before.ref("merge").workItemId(),after.ref("merge").workItemId());
+        for (String id:List.of("social","shots")) {
+            assertEquals(before.ref(id).workItemId(),after.ref(id).workItemId());
+            assertEquals("v1",after.ref(id).adoptedVersion()); assertEquals(1,after.ref(id).reusedFromGeneration());
+        }
     }
     @Test void removedMemberCannotContinueButIndependentBranchRemainsAuthorized() {
         var c=startWork(); var plan=c.run().planId();
