@@ -100,6 +100,19 @@ class TeamDispatchTest {
         setup("completed","completed","pending",3);
         assertEquals(List.of("merge"),pump.prepare(wake).nodes());
     }
+    @Test void pendingFinalNeverUnlocksBeforeTheDecisionCheckSucceeds() {
+        setup("completed","completed","pending",3);
+        when(close.askIfNeeded(current)).thenThrow(TeamFailure.stale()).thenReturn(true,false);
+        assertThrows(TeamFailure.class,()->pump.prepare(wake));
+        assertTrue(pump.prepare(wake).nodes().isEmpty());
+        when(authority.pending(s,1)).thenReturn(Optional.of(new TeamAccess.Question("q","digest",List.of(),List.of("merge"))));
+        assertTrue(pump.prepare(wake).nodes().isEmpty());
+        verify(close,times(2)).askIfNeeded(current);
+        verify(work,never()).unlock(any(),any(),anyLong()); verifyNoInteractions(gateway);
+        when(authority.pending(s,1)).thenReturn(Optional.empty());
+        assertEquals(List.of("merge"),pump.prepare(wake).nodes());
+        verify(work).unlock(eq(s),same(graph.items.get("merge")),anyLong());
+    }
     @Test void wrongActorOfflineAndMissingAttemptCannotClaim() {
         setup("ready","pending","pending",3);
         var target=frozen.target("story");

@@ -37,12 +37,16 @@ final class CloseInputs {
                 Math.incrementExact(r.eventVersion()),r.paused(),r.initialized(),r.replacementEnabled(),r.changes(),r.replacementVersion(),
                 r.reserveTransactionId(),r.allocationRevision(),r.allocationDigest(),r.holdState(),r.blockedReason(),now);
         authority.advance(s,r,next,"ADOPTED",fact.node());
-        if (!"notice:1".equals(c.frozen().plan().template())) return;
-        var after=new Current(s,next,c.frozen(),rows.store.refs(s,r.generation()));
-        var last=sink(c.frozen().plan());
-        if (last.upstream().stream().anyMatch(e->after.ref(e.nodeId()).adoptedVersion().isEmpty())) return;
-        var basis=notice(c.frozen().plan(),upstream(after,last));
-        if (!basis.fields().isEmpty()) authority.ask(s,r.planId(),r.generation(),question(basis,r.generation(),last));
+    }
+    Optional<Question> question(Current c,TeamPlan.Node last) {
+        var basis=notice(c.frozen().plan(),upstream(c,last));
+        if (basis.fields().isEmpty()) return Optional.empty();
+        long generation=c.run().generation();
+        var q=question(basis,generation,last);
+        // A prior or carried answer is verified against these sources before FINAL can consume it.
+        if (rows.store.basis(c.scope(),generation,"DECISION",q.questionId())!=null
+                || rows.store.basis(c.scope(),generation,"DECISION_SCOPE",last.nodeId())!=null) return Optional.empty();
+        return Optional.of(q);
     }
     private static Question question(Notice basis,long generation,TeamPlan.Node last) {
         return new Question("q_"+generation+"_"+basis.digest(),basis.digest(),basis.fields(),List.of(last.nodeId()));

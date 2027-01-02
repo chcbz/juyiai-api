@@ -29,6 +29,8 @@ public final class DispatchPorts {
     }
     public interface Close extends TeamPorts.Provider {
         @Override default TeamPorts.Part part() { return TeamPorts.Part.CLOSE; }
+        /** Check for a new decision before unlocking FINAL, never in a producer's adoption transaction. */
+        boolean askIfNeeded(Current c);
         /** Revalidate sealed proof; commit T3/T4 and retire attempt together, or prove rejection. */
         void consume(Current c,String executionId);
         /** Freeze authorized instructions/retained outputs, supersede the delivery and return FINAL to ready. */

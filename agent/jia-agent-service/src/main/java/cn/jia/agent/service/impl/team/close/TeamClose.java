@@ -56,6 +56,10 @@ public class TeamClose implements DispatchPorts.Close, TeamExchange.Projection, 
         rows.transaction(); target(c,nodeId);
         return inputs.project(c,c.frozen().plan().node(nodeId)).files();
     }
+    @Override public boolean askIfNeeded(Current c) {
+        rows.transaction();
+        return "notice:1".equals(c.frozen().plan().template()) && authority.askIfNeeded(c,inputs::question);
+    }
     @Override public void consume(Current before,String execution) {
         rows.transaction();
         authority.locked(before.scope(),(root,c)->{

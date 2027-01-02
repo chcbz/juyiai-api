@@ -168,6 +168,20 @@ public class TeamAuthority implements TeamAccess {
         return Optional.ofNullable(store.delivery(s,generation)).map(json->read(json,Delivery.class));
     }
     @Override public void ask(TeamScope s,String planId,long generation,Question q) {
+        locked(s,(root,c)->{
+            if (!planId.equals(c.run().planId()) || generation!=c.run().generation()) throw stale();
+            return askIfNeeded(c,(current,sink)->Optional.of(q));
+        });
+    }
+    /** Under the root lock. Authorize the actual readers and sources before projecting any field. */
+    public boolean askIfNeeded(Current c,BiFunction<Current,TeamPlan.Node,Optional<Question>> project) {
+        var s=c.scope(); var r=c.run(); long generation=r.generation();
+        active(c);
+        if (delivery(s,generation).isPresent() || pending(s,generation).isPresent()) throw stale();
+        var sink=requireDecision(c);
+        var projected=project.apply(c,sink);
+        if (projected.isEmpty()) return false;
+        var q=projected.get();
         require(TeamPlan.id(q.questionId()) && q.basisDigest().matches("[a-f0-9]{64}") && !q.fields().isEmpty() && q.fields().size()<=64);
         var ids=new HashSet<String>();
         for (var f:q.fields()) {
@@ -175,20 +189,24 @@ public class TeamAuthority implements TeamAccess {
             var options=new HashSet<String>();
             for (var o:f.options()) require(TeamPlan.id(o.optionId()) && options.add(o.optionId()) && !o.label().isBlank());
         }
-        locked(s,(root,c)->{
-            var r=c.run(); active(c);
-            var sink=c.frozen().plan().nodes().stream().filter(n->"FINAL".equals(n.kind())).findFirst().orElseThrow();
-            if (!r.initialized() || !planId.equals(r.planId()) || generation!=r.generation() || !q.affectedNodeIds().equals(List.of(sink.nodeId()))
-                    || store.asked(s,generation,q.basisDigest()) || delivery(s,generation).isPresent()
-                    || pending(s,generation).isPresent() || store.basis(s,generation,"QUESTION",q.questionId())!=null) throw stale();
-            requireUpstream(c,sink);
-            var item=work.findByTaskAndWorkItemId(s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),c.ref(sink.nodeId()).workItemId());
-            if (item==null || !Set.of("pending","ready").contains(item.getStatus())) throw stale();
-            long now=System.currentTimeMillis();
-            store.basis(s,generation,"QUESTION",q.questionId(),q.basisDigest(),canonical(q),now);
-            advance(s,r,r.controls(r.paused(),r.initialized(),r.replacementEnabled(),"QUESTION",now),"QUESTION",q.questionId());
-            return null;
-        });
+        if (!q.affectedNodeIds().equals(List.of(sink.nodeId())) || store.asked(s,generation,q.basisDigest())
+                || store.basis(s,generation,"QUESTION",q.questionId())!=null) throw stale();
+        long now=System.currentTimeMillis();
+        store.basis(s,generation,"QUESTION",q.questionId(),q.basisDigest(),canonical(q),now);
+        advance(s,r,r.controls(r.paused(),true,r.replacementEnabled(),"QUESTION",now),"QUESTION",q.questionId());
+        return true;
+    }
+    /** Called with the parent grant locked and active, including while new claims are paused. */
+    TeamPlan.Node requireDecision(Current c) {
+        var s=c.scope();
+        if (!c.run().initialized()) throw stale();
+        var sink=c.frozen().plan().nodes().stream().filter(n->"FINAL".equals(n.kind())).findFirst().orElseThrow();
+        requireParticipants(c,sink);
+        requireUpstream(c,sink);
+        var item=work.findByTaskAndWorkItemId(s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),c.ref(sink.nodeId()).workItemId());
+        if (item==null || !TeamState.WORK_TYPE.equals(item.getWorkType()) || !Set.of("pending","ready").contains(item.getStatus())
+                || !c.frozen().plan().lead().agentId().equals(item.getAssigneeAgentId())) throw stale();
+        return sink;
     }
     /** Neither recovery nor revision may silently change the roster, allocation or original hold. */
     public Run rebased(Current before,List<String> targets) {

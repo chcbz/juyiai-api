@@ -82,6 +82,8 @@ public class TeamDispatchPump {
                 String node=entry.getKey(); var w=entry.getValue();
                 if (blocked.contains(node) || !g.dependenciesMet(node)) continue;
                 if ("pending".equals(w.getStatus())) {
+                    // A question advances the run. Leave FINAL pending until the owner answers.
+                    if ("FINAL".equals(plan.node(node).kind()) && policy.provider(Close.class).askIfNeeded(c)) return Batch.EMPTY;
                     work.unlock(c.scope(),w,now); ready.put(node,now); unlocked=node;
                 } else if ("ready".equals(w.getStatus())) ready.put(node,w.getUpdateTime());
             }

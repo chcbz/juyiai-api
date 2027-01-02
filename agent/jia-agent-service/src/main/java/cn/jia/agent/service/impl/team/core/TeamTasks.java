@@ -143,6 +143,8 @@ public class TeamTasks {
                 var choices=new TreeMap<String,String>();
                 for (var choice:items(m,"choices")) choices.put(text(choice,"fieldId"),text(choice,"optionId"));
                 require(choices.size()==q.fields().size() && q.fields().stream().allMatch(f->f.options().stream().anyMatch(o->o.optionId().equals(choices.get(f.fieldId())))));
+                var sink=authority.requireDecision(c);
+                if (!q.affectedNodeIds().equals(List.of(sink.nodeId()))) throw new TeamFailure("DECISION_STALE");
                 decision=policy.provider(TeamPorts.Chat.class).answer(c,q.questionId(),q.basisDigest(),Map.copyOf(choices));
                 if (!TeamPlan.id(decision)) throw unavailable();
                 var basis=Map.of("decisionId",decision,"basisDigest",q.basisDigest(),"choices",choices);

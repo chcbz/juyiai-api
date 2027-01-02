@@ -903,12 +903,55 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         assertThrows(TeamFailure.class,()->access.requireTarget(S,plan,1,"merge",merge,executor("b"),false));
         assertEquals(1,count("HELD"));
     }
+    @Test void decisionChecksTheSignedBranchBeforeReadingEitherDraftOrWritingChat() {
+        var c=startWork(); var plan=c.run().planId();
+        var lead=working("b","coordinator"); var story=working("a","worker"); adoptDrafts();
+        var merge=items.get(c.ref("merge").workItemId()); merge.setStatus("pending");
+        var field=new TeamAccess.Field("day","Date",List.of(new TeamAccess.Option("a","A"),new TeamAccess.Option("b","B")));
+        var q=new TeamAccess.Question("q1",HASH,List.of(field),List.of("merge"));
+        var reads=new AtomicInteger();
+        java.util.function.Supplier<Boolean> ask=()->access.locked(S,(root,current)->access.askIfNeeded(current,(checked,sink)->{
+            assertEquals("merge",sink.nodeId()); reads.incrementAndGet(); return Optional.of(q);
+        }));
+        story.setMemberStatus("removed");
+        assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,ask::get).code());
+        story.setMemberStatus("working");
+        rebindings.put("a",new TeamState.Executor("0","client","owner-a","a",99));
+        assertThrows(TeamFailure.class,ask::get);
+        assertEquals(0,reads.get()); assertTrue(access.pending(S,1).isEmpty());
+        rebindings.clear(); policyRevision.incrementAndGet(); offlineAgents.add("a");
+        assertTrue(ask.get()); assertEquals(1,reads.get());
+        var body=Map.<String,Object>of("planId",plan,"generation","1","controlVersion","3","questionId","q1",
+                "basisDigest",HASH,"choices",List.of(Map.of("fieldId","day","optionId","a")));
+        String key="answer-revalidate-01";
+        Runnable answer=()->tasks.post(S,PAYER,"ANSWER",key,"",body);
+        var chat=policy.provider(TeamPorts.Chat.class);
+        lead.setMemberRole("worker");
+        assertThrows(TeamFailure.class,answer::run); lead.setMemberRole("coordinator");
+        story.setMemberStatus("removed");
+        assertThrows(TeamFailure.class,answer::run); story.setMemberStatus("working");
+        rebindings.put("a",new TeamState.Executor("0","client","owner-a","a",99));
+        assertThrows(TeamFailure.class,answer::run); rebindings.clear();
+        merge.setStatus("running"); assertThrows(TeamFailure.class,answer::run); merge.setStatus("pending");
+        parent.get().setState("REVOKED"); assertThrows(TeamFailure.class,answer::run);
+        verify(chat,never()).answer(any(),anyString(),anyString(),anyMap());
+        assertNull(store.operation(S,PAYER,"ANSWER",key)); assertEquals(0,count("decision"));
+        assertEquals(q,access.pending(S,1).orElseThrow()); assertEquals(1,count("HELD"));
+        assertTrue(((List<?>)tasks.snapshot(S,PAYER).get("allowedActions")).contains("CANCEL"));
+        parent.get().setState("ACTIVE");
+        var receipt=tasks.post(S,PAYER,"ANSWER",key,"",body);
+        story.setMemberStatus("removed");
+        assertEquals(receipt,operations.lookup(S,PAYER,"ANSWER",key));
+        assertEquals(receipt,tasks.post(S,PAYER,"ANSWER",key,"",body));
+        verify(chat).answer(any(),eq("q1"),eq(HASH),anyMap()); assertEquals(1,count("decision"));
+    }
     @Test void questionRequiresAdoptedBasisAndExactlyOneMatchingDecision() {
         var signed=tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",confirmBody());
         var plan=(String)signed.get("planId");
         recovery.process(recovery.due("0","client",TeamWakeups.Kind.INIT,1).getFirst());
         var field=new TeamAccess.Field("day","Date",List.of(new TeamAccess.Option("a","A"),new TeamAccess.Option("b","B")));
         var q=new TeamAccess.Question("q1",HASH,List.of(field),List.of("merge"));
+        working("b","coordinator"); working("a","worker");
         assertThrows(TeamFailure.class,()->access.ask(S,plan,1,q));
         access.locked(S,(root,c)->{
             for (var ref:c.refs()) if (!ref.nodeId().equals("merge")) {
