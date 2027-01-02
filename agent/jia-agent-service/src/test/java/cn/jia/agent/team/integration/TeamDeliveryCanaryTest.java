@@ -118,6 +118,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private static final String PREVIEW="preview-request-001", CONFIRM="confirm-request-001";
     private JdbcTemplate db;
     private final AtomicInteger leaseReads=new AtomicInteger();
+    private volatile Runnable afterCandidatePage=()->{};
     private final AtomicInteger ownershipReads=new AtomicInteger(), fullRootReads=new AtomicInteger(), sharedRootReads=new AtomicInteger();
     private final AtomicInteger capabilityReads=new AtomicInteger(), runtimeReads=new AtomicInteger(), installationReads=new AtomicInteger();
     private TeamTasks tasks;
@@ -444,6 +445,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             String query=sql.strip().replaceAll("\\s+"," ").toLowerCase(Locale.ROOT);
             if (query.contains(" from agent_personal_workspace_execution ") && query.contains("execution_protocol_version=6"))
                 ordinaryQueueReads.incrementAndGet();
+            if (query.contains("order by binary i.canonical_agent_id limit")) afterCandidatePage.run();
             if (query.startsWith("select exists (select 1 from agent_task_meta ")) ownershipReads.incrementAndGet();
             if (query.startsWith("select * from agent_task_meta ")) {
                 fullRootReads.incrementAndGet();
@@ -4162,6 +4164,27 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals("GROUP_MEAN",((Map<?,?>)rows.getFirst().get("estimateSummary")).get("method"));
         return rows.getFirst();
     }
+    @Test void ordinaryOrderFinalPageWithdrawalInvalidatesFirstPageRecommendation() throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
+        // The two live external agents straddle the cursor at positions 100 and 101.
+        var expected=new HashMap<String,String>();
+        for(int i=1;i<=99;i++) {
+            String id="agt_%032x".formatted(i);
+            addOfflineIdentity(id,OWNER,100+i,"offline-"+i);
+            expected.put(id,"unavailable");
+        }
+        expected.put(SECOND_AGENT,"unavailable");
+        expected.put(SKILLED,"online");
+        var pages=new AtomicInteger();
+        afterCandidatePage=()->{
+            if(pages.incrementAndGet()==4) ready.remove("channel-a"); // page two of the final observation
+        };
+        assertRankedAvailability(expected,Set.of(SECOND_AGENT,SKILLED));
+        assertEquals(4,pages.get());
+        single.verifyReads().run();
+        assertUnsigned();
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_task_quote",Integer.class));
+    }
     @Test void ordinaryOrderRankingUsesFinalReadinessWithoutLosingEitherExternalCandidate() throws Exception {
         fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
         String channel="channel-b";
@@ -4182,14 +4205,18 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_task_quote",Integer.class));
     }
     private void assertRankedAvailability(Map<String,String> expected) throws Exception {
+        assertRankedAvailability(expected,expected.keySet());
+    }
+    private void assertRankedAvailability(Map<String,String> expected,Set<String> externalIds) throws Exception {
         var view=request("@"+taskPath()+"/recommend","",Map.of("expectedTaskVersion","0"),OWNER,PAYER,200);
         assertEquals("NO_MATCH",view.get("state"));
         assertEquals(true,view.get("candidateSetComplete"));
         var actual=new HashMap<String,String>();
         for (var row:(List<Map<String,Object>>)view.get("recommendations")) {
             var agent=(Map<?,?>)row.get("agent");
-            assertNull(actual.put((String)agent.get("agentId"),(String)agent.get("status")));
-            assertEquals(false,agent.get("boundToMe"));
+            String id=(String)agent.get("agentId");
+            assertNull(actual.put(id,(String)agent.get("status")));
+            assertEquals(!externalIds.contains(id),agent.get("boundToMe"));
             assertEquals(List.of(),row.get("evidence"));
         }
         assertEquals(expected,actual);

@@ -111,6 +111,34 @@ class AgentExternalServicePolicyServiceImplTest {
                 Arrays.stream(AgentTaskTargetSummaryDTO.class.getRecordComponents()).map(java.lang.reflect.RecordComponent::getName).collect(java.util.stream.Collectors.toSet()));
     }
 
+    @Test void recommendationChecksAllPagesTogetherAfterLastCursorRead() {
+        when(tasks.existsInOwnerScope("0","client","B","task")).thenReturn(true);
+        var live=mock(TaskDeliberationRuntimeLookup.class);
+        service.setDeliberationRuntime(live);
+        var rows=java.util.stream.IntStream.rangeClosed(0,200).mapToObj(n->new AgentExternalServicePolicyDao.CandidateRow(
+                "agent-%03d".formatted(n),n==100?"B":"external","Agent",n==99?null:n==100?"busy":"online")).toList();
+        when(policies.candidates("0","client","B","",101)).thenReturn(rows.subList(0,101));
+        when(policies.candidates("0","client","B","agent-099",101)).thenReturn(rows.subList(100,201));
+        when(policies.candidates("0","client","B","agent-199",101)).thenReturn(List.of(rows.getLast()));
+        var targets=new HashSet<TaskDeliberationRuntimeLookup.Scope>();
+        for(var row:rows) if(row.status()!=null) targets.add(new TaskDeliberationRuntimeLookup.Scope(
+                "0","client",row.ownerJiacn(),row.agentId()));
+        when(live.readyScopes(targets)).thenReturn(Set.of(new TaskDeliberationRuntimeLookup.Scope("0","client","B","agent-100"),
+                new TaskDeliberationRuntimeLookup.Scope("0","client","external","agent-200")));
+        var result=service.recommendationCandidates(owner,"task");
+        var order=inOrder(policies,live);
+        for(String cursor:List.of("","agent-099","agent-199")) order.verify(policies).candidates("0","client","B",cursor,101);
+        order.verify(live).readyScopes(targets);
+        verifyNoMoreInteractions(live,policies);
+        assertEquals(rows.stream().map(r->r.agentId()).toList(),result.stream().map(r->r.target().agentId()).toList());
+        assertEquals("unavailable",result.getFirst().target().availability());
+        assertEquals("unavailable",result.get(99).target().availability());
+        assertTrue(result.get(100).target().isMine());
+        assertEquals("busy",result.get(100).target().availability());
+        assertFalse(result.getLast().target().isMine());
+        assertEquals("online",result.getLast().target().availability());
+    }
+
     @Test void recommendationDiscoveryUsesTaskAuthorityAndAllAuthorizedPages() throws Exception {
         assertThrows(AgentTaskExecutionGrantException.class,()->service.recommendationCandidates(owner,"foreign"));
         verify(policies,never()).candidates(any(),any(),any(),any(),anyInt());

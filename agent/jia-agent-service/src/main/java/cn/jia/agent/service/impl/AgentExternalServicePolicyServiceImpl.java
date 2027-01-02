@@ -70,7 +70,7 @@ public class AgentExternalServicePolicyServiceImpl implements AgentExternalServi
     }
     public Candidates candidates(AgentTaskExecutionGrantService.Scope scope,String task,String after,int size) {
         var page=page(scope,task,after,size);
-        var ready=pageReadiness(scope,page.rows());
+        var ready=candidateReadiness(scope,page.rows());
         return new Candidates(page.rows().stream().map(i->candidateSummary(scope,i,ready)).toList(),page.next());
     }
     public CandidateIds candidateIds(AgentTaskExecutionGrantService.Scope scope,String task,String after,int size) {
@@ -79,24 +79,27 @@ public class AgentExternalServicePolicyServiceImpl implements AgentExternalServi
     }
     public List<AgentTaskAssigneeCandidateDTO> recommendationCandidates(AgentTaskExecutionGrantService.Scope scope,String task) {
         requireTask(scope,task);
-        var result=new ArrayList<AgentTaskAssigneeCandidateDTO>();
+        var authorized=new ArrayList<AgentExternalServicePolicyDao.CandidateRow>();
         String after="";
         for (;;) {
             // Same SQL authority as the public picker: active binding, same scope, owned or external opt-in.
             var rows=policies.candidates(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),after,101);
             var page=rows.subList(0,Math.min(100,rows.size()));
-            var ready=pageReadiness(scope,page);
-            for(var identity:page)result.add(new AgentTaskAssigneeCandidateDTO(candidateSummary(scope,identity,ready),List.of(),identity.ownerJiacn()));
-            if(rows.size()<=100)return List.copyOf(result);
+            authorized.addAll(page);
+            if(rows.size()<=100)break;
             String next=page.getLast().agentId();
             if(next.equals(after))throw new IllegalStateException("Candidate pagination did not advance");
             after=next;
         }
+        // A registration from an early page may disappear while later pages are being read.
+        var ready=candidateReadiness(scope,authorized);
+        return authorized.stream().map(row->new AgentTaskAssigneeCandidateDTO(
+                candidateSummary(scope,row,ready),List.of(),row.ownerJiacn())).toList();
     }
-    private Set<TaskDeliberationRuntimeLookup.Scope> pageReadiness(AgentTaskExecutionGrantService.Scope scope,
-            List<AgentExternalServicePolicyDao.CandidateRow> page) {
+    private Set<TaskDeliberationRuntimeLookup.Scope> candidateReadiness(AgentTaskExecutionGrantService.Scope scope,
+            List<AgentExternalServicePolicyDao.CandidateRow> rows) {
         var targets=new HashSet<TaskDeliberationRuntimeLookup.Scope>();
-        for(var row:page) if(row.status()!=null) targets.add(executorScope(scope,row));
+        for(var row:rows) if(row.status()!=null) targets.add(executorScope(scope,row));
         return targets.isEmpty()?Set.of():deliberationRuntime.readyScopes(targets);
     }
     private static TaskDeliberationRuntimeLookup.Scope executorScope(AgentTaskExecutionGrantService.Scope scope,
