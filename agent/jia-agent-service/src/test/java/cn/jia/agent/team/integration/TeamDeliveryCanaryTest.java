@@ -119,6 +119,19 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private JdbcTemplate db;
     private final AtomicInteger leaseReads=new AtomicInteger();
     private volatile Runnable afterCandidatePage=()->{};
+    private Runnable afterSingleHold;
+
+    @org.apache.ibatis.plugin.Intercepts(@org.apache.ibatis.plugin.Signature(type=org.apache.ibatis.executor.Executor.class,
+            method="update",args={org.apache.ibatis.mapping.MappedStatement.class,Object.class}))
+    private record HoldObserver(Runnable afterHold) implements org.apache.ibatis.plugin.Interceptor {
+        @Override public Object intercept(org.apache.ibatis.plugin.Invocation invocation) throws Throwable {
+            var statement=(org.apache.ibatis.mapping.MappedStatement)invocation.getArgs()[0];
+            Object result=invocation.proceed();
+            if (statement.getId().equals(EconomyTaskBillingMapper.class.getName()+".markHeld") && Integer.valueOf(1).equals(result))
+                afterHold.run();
+            return result;
+        }
+    }
     private final AtomicInteger ownershipReads=new AtomicInteger(), fullRootReads=new AtomicInteger(), sharedRootReads=new AtomicInteger();
     private final AtomicInteger capabilityReads=new AtomicInteger(), runtimeReads=new AtomicInteger(), installationReads=new AtomicInteger();
     private TeamTasks tasks;
@@ -332,10 +345,15 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     "engine","CODEX_APP_SERVER_NATIVE_OUTPUT_SCHEMA","strictNoToolsVerified",false,"toolPolicy","read-only-constrained");
     }
     private void registerDiscussion(String channel,String id,String own,AgentRuntimeAuthenticationService.Receipt receipt) {
+        var proof=auth.currentRegisteredProof(TENANT,CLIENT,id);
+        var runtimeScope=proof.scope();
+        var identity=auth.currentChannelIdentity(proof);
+        java.util.function.Predicate<RecommendationCatalogLookup.Observation> binding=
+                o->o instanceof AgentRuntimeAuthenticationService.RecommendationChannel observed && observed.issued(receipt)
+                        && observed.matches(channel,TENANT,CLIENT,own,id,receipt.runtimeInstanceId());
         ready.registerObserved(channel,TENANT,own,CLIENT,id,discussionDeclaration(),
-                    ()->auth.isCurrentBinding(channel,TENANT,CLIENT,own,id,receipt.runtimeInstanceId()),
-                    o->o instanceof AgentRuntimeAuthenticationService.RecommendationChannel observed && observed.issued(receipt)
-                            && observed.matches(channel,TENANT,CLIENT,own,id,receipt.runtimeInstanceId()));
+                    ()->auth.isCurrentBinding(channel,TENANT,CLIENT,own,id,receipt.runtimeInstanceId()),binding,
+                    ()->auth.matchesObservedChannel(runtimeScope,identity,binding::test));
         assertTrue(ready.ready(new TaskDeliberationRuntimeLookup.Scope(TENANT,CLIENT,own,id)));
     }
     private void tick() {
@@ -441,6 +459,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             OrdinaryScopePricing.schema(source);
         } else db.update("insert into agent_task_meta(task_id,owner_jiacn,tenant_id,client_id,task_version) values('task','buyer',?,?,7)",TENANT,CLIENT);
         var config = new MybatisConfiguration(); config.setMapUnderscoreToCamelCase(true);
+        if (afterSingleHold!=null) config.addInterceptor(new HoldObserver(afterSingleHold));
         if (skillPeer!=null) config.addMapper(HallRequestDraftMapper.class);
         if (fresh || competingTeams) config.addInterceptor(new InstalledPurposeHttpFixture.CompletedReads(sql->{
             String query=sql.strip().replaceAll("\\s+"," ").toLowerCase(Locale.ROOT);
@@ -4191,7 +4210,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                             || !observed.issued(next) || !observed.matches("channel-a",TENANT,CLIENT,worker,SECOND_AGENT,next.runtimeInstanceId())) return false;
                     if(reads.incrementAndGet()==2) registerDiscussion("channel-a",SECOND_AGENT,worker,next);
                     return true;
-                });
+                },()->{throw new AssertionError("unexpected assignment check");});
         assertRankedAvailability(lost);
         assertEquals(2,reads.get());
         assertRankedAvailability(online);
@@ -4255,6 +4274,39 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals(List.of(),row.get("evidence"));
         }
         assertEquals(expected,actual);
+    }
+    @Test void ordinarySingleDisconnectAfterHoldRollsBackAndReconnectRequiresFreshDeclaration() throws Exception {
+        String channel="channel-b";
+        var holds=new AtomicInteger();
+        afterSingleHold=()->{if(holds.incrementAndGet()==1) auth.disconnect(channel);};
+        fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
+        var price=confirmAndPrice().single();
+        var payment=new AgentTaskExecutionGrantService.Payment(PAYER,(String)price.get("quoteId"),(String)price.get("recommendationId"));
+        var proof=auth.currentRegisteredProof(TENANT,CLIENT,SKILLED);
+        java.util.function.Function<String,String> sign=key->assignments.assignForDeliberation(
+                scope.owner(),scope.taskId(),key,SKILLED,1,2,payment).getGrantId();
+        java.util.function.Consumer<String> rejected=key->{
+            var denied=assertThrows(AgentTaskExecutionGrantException.class,()->sign.apply(key));
+            assertEquals(AgentTaskExecutionGrantException.Reason.TASK_DELIBERATION_NOT_READY,denied.reason());
+            assertEquals(1,holds.get());
+            assertUnsigned();
+            for(String table:List.of("economy_task_charge","economy_transaction","agent_task_bounty_bootstrap_outbox",
+                    "agent_task_work_item","agent_task_member"))
+                assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+        };
+        rejected.accept("lost-after-hold");
+        var next=auth.bind(channel,proof,()->true);
+        rejected.accept("reused-channel");
+        registerDiscussion(channel,SKILLED,lead,next);
+        String grant=sign.apply("explicit-retry");
+        assertNotNull(grant);
+        auth.disconnect(channel);
+        assertEquals(grant,sign.apply("explicit-retry"));
+        assertEquals(2,holds.get());
+        assertEquals(1993,balance("test-wallet"));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_transaction",Integer.class));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge WHERE quote_id=? AND amount_wen=7 AND state='HELD'",
+                Integer.class,payment.quoteId()));
     }
     @Test void ordinaryOrderWithdrawalDuringReadBlocksStaleSingleUntilReregistered() throws Exception {
         fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);

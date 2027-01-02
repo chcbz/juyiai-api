@@ -34,8 +34,8 @@ class TypedDeliberationSessionRegistryTest {
         var requested=new java.util.HashSet<cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope>();
         for(String id:java.util.List.of("a","b","outside")) {
             registry.registerObserved(id,"tenant","provider","client",id,raw,
-                    ()->{throw new AssertionError("missing receipt must not use the direct check");},o->true);
-            registry.registerObserved("other-"+id,"other","provider","client",id,raw,()->true,o->true);
+                    ()->{throw new AssertionError("missing receipt must not use the direct check");},o->true,()->true);
+            registry.registerObserved("other-"+id,"other","provider","client",id,raw,()->true,o->true,()->true);
             requested.add(new cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope(
                     "tenant","client",id.equals("outside")?"other-owner":"provider",id));
         }
@@ -44,6 +44,30 @@ class TypedDeliberationSessionRegistryTest {
                 new cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope("tenant","client","provider","b"));
         org.mockito.Mockito.verify(auth).observeDiscussionChannels(org.mockito.Mockito.eq(expected),org.mockito.Mockito.any());
         org.mockito.Mockito.verifyNoMoreInteractions(auth);
+    }
+
+    @Test void assignmentPinsOneLiveDeclarationWithoutRepeatingDurableReads() {
+        var target=new cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope("0","client","owner","agent");
+        var raw=TypedDeliberationDeclarationTest.declaration("READY");
+        var reads=new java.util.concurrent.atomic.AtomicInteger();
+        var connected=new AtomicBoolean(true);
+        Runnable register=()->registry.registerObserved("s","0","owner","client","agent",raw,
+                ()->reads.incrementAndGet()>0,o->true,connected::get);
+        register.run();
+        var original=registry.assignmentReadiness(target);
+        assertTrue(original.getAsBoolean());
+        assertTrue(original.getAsBoolean());
+        assertEquals(1,reads.get());
+        register.run();
+        assertFalse(original.getAsBoolean());
+        var next=registry.assignmentReadiness(target);
+        assertTrue(next.getAsBoolean());
+        registry.register("other","0","owner","client","agent",raw);
+        assertFalse(next.getAsBoolean());
+        registry.remove("other");
+        connected.set(false);
+        assertFalse(next.getAsBoolean());
+        assertEquals(2,reads.get());
     }
 
     @Test void candidateAndAssignmentDoNotReuseAReplacedDeclaration() {
@@ -86,14 +110,14 @@ class TypedDeliberationSessionRegistryTest {
         var raw=TypedDeliberationDeclarationTest.declaration("READY");
         registry.register("s","0","owner","client","agent",raw);
         assertFalse(registry.readyForRecommendation(target,"s",observation));
-        registry.registerObserved("s","0","owner","client","agent",raw,()->{throw new AssertionError("second read");},o->o==observation);
+        registry.registerObserved("s","0","owner","client","agent",raw,()->{throw new AssertionError("second read");},o->o==observation,()->true);
         assertTrue(registry.readyForRecommendation(target,"s",observation));
         assertFalse(registry.readyForRecommendation(other,"s",observation));
         assertFalse(registry.readyForRecommendation(target,"other",observation));
         assertFalse(registry.readyForRecommendation(target,"s",new cn.jia.agent.service.RecommendationCatalogLookup.Observation() {}));
-        registry.registerObserved("s","0","owner","client","agent",raw,()->true,o->{registry.remove("s");return true;});
+        registry.registerObserved("s","0","owner","client","agent",raw,()->true,o->{registry.remove("s");return true;},()->true);
         assertFalse(registry.readyForRecommendation(target,"s",observation));
-        registry.registerObserved("s","0","owner","client","agent",TypedDeliberationDeclarationTest.declaration("UNAVAILABLE"),()->true,o->true);
+        registry.registerObserved("s","0","owner","client","agent",TypedDeliberationDeclarationTest.declaration("UNAVAILABLE"),()->true,o->true,()->true);
         assertFalse(registry.readyForRecommendation(target,"s",observation));
     }
 

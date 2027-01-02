@@ -317,7 +317,7 @@ class CommissionMySqlTest extends SkillManagementMySqlFixture {
                 new AgentTaskBountyBootstrapOutboxDaoImpl(template.getMapper(AgentTaskBountyBootstrapOutboxMapper.class)),
                 mock(PersonalWorkspaceTaskLinkDao.class),mock(PersonalWorkspaceDao.class),legacy,identities,roots,json,requirements,
                 billing,tasks,mock(AgentHostingWorkAdmission.class),mock(ScopedBenchmarkEnrollment.class));
-        var runtime=mock(TaskDeliberationRuntimeLookup.class);when(runtime.ready(any())).thenReturn(true);realGrants.setDeliberationRuntime(runtime);
+        realGrants.setDeliberationRuntime(new TaskDeliberationRuntimeLookup.Scope("0","client","owner","agent")::equals);
         var authority=mock(TaskAssigneeAuthorityService.class);
         when(authority.lockForAssignment("0","client","owner","agent")).thenReturn(new TaskAssigneeAuthorityService.Target("0","client","owner","agent",1,null));
         realGrants.setAssigneeAuthority(authority);

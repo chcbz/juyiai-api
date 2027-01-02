@@ -22,7 +22,7 @@ public final class TypedDeliberationSessionRegistry implements cn.jia.agent.serv
     public record Scope(String tenantId, String ownerJiacn, String clientId) { }
     public record Session(String sessionId, Scope scope, String agentId,
             TypedDeliberationDeclaration declaration, long registeredAt,
-            BooleanSupplier currentBinding, Predicate<Observation> observedBinding) { }
+            BooleanSupplier currentBinding, Predicate<Observation> observedBinding, BooleanSupplier liveBinding) { }
     public record Ready(String sessionId, String agentId, List<String> supportedOperations,
             Map<String, Object> frozenDeclaration) { }
 
@@ -50,16 +50,16 @@ public final class TypedDeliberationSessionRegistry implements cn.jia.agent.serv
 
     public void register(String sessionId, String tenantId, String ownerJiacn, String clientId,
             String agentId, Object rawDeclaration, BooleanSupplier currentBinding) {
-        registerObserved(sessionId,tenantId,ownerJiacn,clientId,agentId,rawDeclaration,currentBinding,DIRECT_ONLY);
+        registerObserved(sessionId,tenantId,ownerJiacn,clientId,agentId,rawDeclaration,currentBinding,DIRECT_ONLY,currentBinding);
     }
 
     public void registerObserved(String sessionId, String tenantId, String ownerJiacn, String clientId,
-            String agentId, Object rawDeclaration, BooleanSupplier currentBinding, Predicate<Observation> observedBinding) {
+            String agentId, Object rawDeclaration, BooleanSupplier currentBinding, Predicate<Observation> observedBinding, BooleanSupplier liveBinding) {
         Session value = new Session(exact(sessionId, 100),
                 new Scope(exact(tenantId, 50), exact(ownerJiacn, 50), exact(clientId, 50)),
                 exact(agentId, 100), TypedDeliberationDeclaration.parse(rawDeclaration),
                 System.currentTimeMillis(), Objects.requireNonNull(currentBinding, "currentBinding"),
-                Objects.requireNonNull(observedBinding, "observedBinding"));
+                Objects.requireNonNull(observedBinding, "observedBinding"), Objects.requireNonNull(liveBinding, "liveBinding"));
         sessions.put(key(value.sessionId(), value.agentId()), value);
     }
 
@@ -72,6 +72,12 @@ public final class TypedDeliberationSessionRegistry implements cn.jia.agent.serv
     }
 
     private Ready selectReady(Scope scope, String agentId, boolean validateBinding) {
+        var selected = selectSession(scope, agentId, validateBinding);
+        return new Ready(selected.sessionId(), selected.agentId(),
+                selected.declaration().supportedOperations(), selected.declaration().frozenReceipt());
+    }
+
+    private Session selectSession(Scope scope, String agentId, boolean validateBinding) {
         Objects.requireNonNull(scope, "scope");
         String target = exact(agentId, 100);
         List<Session> matching = new ArrayList<>();
@@ -92,8 +98,25 @@ public final class TypedDeliberationSessionRegistry implements cn.jia.agent.serv
         if (selected.declaration().state() != TypedDeliberationDeclaration.State.READY) {
             throw new IllegalStateException("Typed deliberation runtime is unavailable");
         }
-        return new Ready(selected.sessionId(), selected.agentId(),
-                selected.declaration().supportedOperations(), selected.declaration().frozenReceipt());
+        return selected;
+    }
+
+    @Override public BooleanSupplier assignmentReadiness(TaskDeliberationRuntimeLookup.Scope scope) {
+        try {
+            var selected = selectSession(new Scope(scope.tenantId(), scope.ownerJiacn(), scope.clientId()), scope.agentId(), true);
+            return () -> stillSingleAndLive(selected);
+        } catch (IllegalStateException unavailable) { return () -> false; }
+    }
+
+    // The durable check ran before the wallet lock. Do not repeat SQL under that lock.
+    private boolean stillSingleAndLive(Session selected) {
+        try {
+            for (var other : sessions.values()) {
+                if (other != selected && selected.scope().equals(other.scope()) && selected.agentId().equals(other.agentId())
+                        && other.liveBinding().getAsBoolean()) return false;
+            }
+            return selected.liveBinding().getAsBoolean() && stillRegistered(selected);
+        } catch (RuntimeException unavailable) { return false; }
     }
 
     /** Reuse the exact admission predicate; no independent readiness cache or presence inference. */

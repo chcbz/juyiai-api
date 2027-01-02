@@ -38,7 +38,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 import static cn.jia.agent.service.AgentTaskExecutionGrantException.Reason;
 
@@ -306,72 +306,75 @@ public final class AgentTaskExecutionGrantServiceImpl implements AgentTaskExecut
         }
 
 
-        AtomicReference<List<InputSnapshot>> snapshot = new AtomicReference<>();
-        AtomicReference<cn.jia.agent.service.TaskAssigneeAuthorityService.Target> target = new AtomicReference<>();
-        AgentLegacyTaskCompatibilityService.AssignOutcome assignment =
-                legacyAssignments.assignResolvedVersionedWithLockedTask(scope.tenantId(),
-                        scope.clientId(),scope.ownerJiacn(),valid.taskId(),List.of(canonicalAgent),
-                        false,valid.expectedTaskVersion(),new AgentLegacyTaskCompatibilityService.AssignmentPrecommitValidator() {
-                            public void beforeIdentityLock(AgentTaskMetaEntity task,List<String> agentIds) {
-                                target.set(assigneeAuthority.lockForAssignment(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),canonicalAgent));
-                            }
-                            public String identityOwner(String taskOwner) { return target.get().ownerJiacn(); }
-                            public void validate(AgentTaskMetaEntity task,List<String> agentIds) {
-                                // New assignment only: replay above keeps its original authorization.
-                                // Identity/root -> lease -> wallet; no rent checks on later execution.
-                                hostingWorkAdmission.requireNewWork(scope.tenantId(), scope.clientId(), canonicalAgent);
-                                if ("DELIBERATE".equals(valid.initialOperation())) {
-                                    var executor = target.get();
-                                    if (!deliberationRuntime.ready(new cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope(
-                                            executor.tenantId(), executor.clientId(), executor.ownerJiacn(), executor.agentId())))
-                                        throw new AgentTaskExecutionGrantException(Reason.TASK_DELIBERATION_NOT_READY,
-                                                "Agent formal deliberation is not ready; no assignment or funds reserved");
-                                }
-                                snapshot.set(validateAndSnapshotInputs(scope,valid.taskId(),valid.inputs()));
-                                // Point-and-deliberate already read the complete catalogue under this root.
-                                // Reuse the same snapshots instead of locking/reading every file twice.
-                                var allInputs = path == AdmissionPath.DELIBERATION || path == AdmissionPath.SPONSORED ? valid.inputs()
-                                        : canonicalInputs(allTaskMaterials(scope, valid.taskId()));
-                                var catalogue = inputCatalogue(allInputs.equals(valid.inputs()) ? snapshot.get()
-                                        : validateAndSnapshotInputs(scope, valid.taskId(), allInputs));
-                                var taskBilling = billingTask(scope, valid.taskId());
-                                try {
-                                    if(path==AdmissionPath.SPONSORED){
-                                        benchmarks.sponsor(taskBilling,target.get(),requirement,catalogue,actionId,requestHash);
-                                    }else{
-                                        var executor=target.get();
-                                        var enrollment=benchmarks.prepare(taskBilling,executor,requirement,catalogue);
-                                        var binding=new cn.jia.economy.task.TaskBillingService.Binding(requirement.revision(),
-                                                requirement.sha256(),catalogue.digest(),canonicalAgent,valid.recommendationId(),
-                                                cn.jia.economy.task.TaskBillingService.Binding.executorDigest(executor.ownerJiacn(),
-                                                        executor.bindingId(),executor.externalPolicyRevision()));
-                                        if(enrollment==null) {
-                                            // Benchmark admission already checks its exact measured plan. Ordinary
-                                            // signed prices still require current coverage, without repricing.
-                                            if(requirement.confirmedScope()!=null && !pricingProfiles.coversAtAssignment(executor,requirement.confirmedScope()))
-                                                throw new AgentTaskExecutionGrantException(Reason.TASK_QUOTE_UNAVAILABLE,
-                                                        "The assigned agent no longer covers the confirmed scope");
-                                            billing.reserve(taskBilling,valid.quoteId(),binding,payerUserId);
-                                        } else billing.reserve(taskBilling,valid.quoteId(),binding,payerUserId,enrollment);
-                                    }
-                                } catch (cn.jia.agent.security.PreparedRuntimeEpochFence.Busy busy) {
-                                    throw conflict("Runtime registration changed during assignment");
-                                } catch (cn.jia.economy.task.TaskBenchmarkAdmission.NotAdmitted failure) {
-                                    throw invalidState("Approved benchmark no longer matches this assignment");
-                                } catch (cn.jia.economy.task.TaskBillingException failure) {
-                                    throw billingFailure(failure);
-                                } catch (cn.jia.economy.exception.EconomyPostingException failure) {
-                                    if (failure.reason() == cn.jia.economy.exception.EconomyPostingException.Reason.INSUFFICIENT_FUNDS)
-                                        throw new AgentTaskExecutionGrantException(Reason.TASK_FUNDS_INSUFFICIENT,
-                                                "Available balance is insufficient for the selected task quotation");
-                                    throw failure;
-                                }
+        var admission = new AgentLegacyTaskCompatibilityService.AssignmentPrecommitValidator() {
+            private List<InputSnapshot> snapshot;
+            private cn.jia.agent.service.TaskAssigneeAuthorityService.Target target;
+            private BooleanSupplier discussion = () -> true;
 
-                            }
-                        },root);
+            private void requireDiscussion() {
+                if (!discussion.getAsBoolean())
+                    throw new AgentTaskExecutionGrantException(Reason.TASK_DELIBERATION_NOT_READY,
+                            "Agent formal deliberation is not ready; no assignment or funds reserved");
+            }
+            public void beforeIdentityLock(AgentTaskMetaEntity task,List<String> agentIds) {
+                target = assigneeAuthority.lockForAssignment(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),canonicalAgent);
+            }
+            public String identityOwner(String taskOwner) { return target.ownerJiacn(); }
+            public void validate(AgentTaskMetaEntity task,List<String> agentIds) {
+                // New assignment only: replay above keeps its original authorization.
+                // Identity/root -> lease -> wallet; no rent checks on later execution.
+                hostingWorkAdmission.requireNewWork(scope.tenantId(), scope.clientId(), canonicalAgent);
+                if ("DELIBERATE".equals(valid.initialOperation())) {
+                    discussion = deliberationRuntime.assignmentReadiness(new cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope(
+                            target.tenantId(), target.clientId(), target.ownerJiacn(), target.agentId()));
+                    requireDiscussion();
+                }
+                snapshot = validateAndSnapshotInputs(scope,valid.taskId(),valid.inputs());
+                // Point-and-deliberate already read the complete catalogue under this root.
+                // Reuse the same snapshots instead of locking/reading every file twice.
+                var allInputs = path == AdmissionPath.DELIBERATION || path == AdmissionPath.SPONSORED ? valid.inputs()
+                        : canonicalInputs(allTaskMaterials(scope, valid.taskId()));
+                var catalogue = inputCatalogue(allInputs.equals(valid.inputs()) ? snapshot
+                        : validateAndSnapshotInputs(scope, valid.taskId(), allInputs));
+                var taskBilling = billingTask(scope, valid.taskId());
+                try {
+                    if(path==AdmissionPath.SPONSORED){
+                        benchmarks.sponsor(taskBilling,target,requirement,catalogue,actionId,requestHash);
+                    }else{
+                        var executor=target;
+                        var enrollment=benchmarks.prepare(taskBilling,executor,requirement,catalogue);
+                        var binding=new cn.jia.economy.task.TaskBillingService.Binding(requirement.revision(),
+                                requirement.sha256(),catalogue.digest(),canonicalAgent,valid.recommendationId(),
+                                cn.jia.economy.task.TaskBillingService.Binding.executorDigest(executor.ownerJiacn(),
+                                        executor.bindingId(),executor.externalPolicyRevision()));
+                        if(enrollment==null) {
+                            // Benchmark admission already checks its exact measured plan. Ordinary
+                            // signed prices still require current coverage, without repricing.
+                            if(requirement.confirmedScope()!=null && !pricingProfiles.coversAtAssignment(executor,requirement.confirmedScope()))
+                                throw new AgentTaskExecutionGrantException(Reason.TASK_QUOTE_UNAVAILABLE,
+                                        "The assigned agent no longer covers the confirmed scope");
+                            billing.reserve(taskBilling,valid.quoteId(),binding,payerUserId);
+                        } else billing.reserve(taskBilling,valid.quoteId(),binding,payerUserId,enrollment);
+                    }
+                } catch (cn.jia.agent.security.PreparedRuntimeEpochFence.Busy busy) {
+                    throw conflict("Runtime registration changed during assignment");
+                } catch (cn.jia.economy.task.TaskBenchmarkAdmission.NotAdmitted failure) {
+                    throw invalidState("Approved benchmark no longer matches this assignment");
+                } catch (cn.jia.economy.task.TaskBillingException failure) {
+                    throw billingFailure(failure);
+                } catch (cn.jia.economy.exception.EconomyPostingException failure) {
+                    if (failure.reason() == cn.jia.economy.exception.EconomyPostingException.Reason.INSUFFICIENT_FUNDS)
+                        throw new AgentTaskExecutionGrantException(Reason.TASK_FUNDS_INSUFFICIENT,
+                                "Available balance is insufficient for the selected task quotation");
+                    throw failure;
+                }
+            }
+        };
+        var assignment = legacyAssignments.assignResolvedVersionedWithLockedTask(scope.tenantId(), scope.clientId(),
+                scope.ownerJiacn(),valid.taskId(),List.of(canonicalAgent),false,valid.expectedTaskVersion(),admission,root);
         long assignmentRevision = assignment.changed()
                 ? Math.addExact(valid.expectedTaskVersion(),1L) : valid.expectedTaskVersion();
-        if (snapshot.get() == null) throw invalidState("Grant input snapshot was not produced");
+        if (admission.snapshot == null) throw invalidState("Grant input snapshot was not produced");
         // Event is emitted by the controlled assignment inside this root transaction. An
         // idempotent assignment may have an older event, but never a future one.
         requireAssignmentEpoch(scope,valid.taskId(),assignmentRevision,root);
@@ -389,10 +392,10 @@ public final class AgentTaskExecutionGrantServiceImpl implements AgentTaskExecut
         entity.setOwnerJiacn(scope.ownerJiacn()).setTaskId(valid.taskId())
                 .setRequirementRevision(valid.requirementRevision())
                 .setAssignmentRevision(assignmentRevision).setTargetAgentId(canonicalAgent)
-                .setExecutorOwnerJiacn(target.get().ownerJiacn()).setExecutorBindingId(target.get().bindingId())
-                .setExternalPolicyRevision(target.get().externalPolicyRevision())
+                .setExecutorOwnerJiacn(admission.target.ownerJiacn()).setExecutorBindingId(admission.target.bindingId())
+                .setExternalPolicyRevision(admission.target.externalPolicyRevision())
                 .setPermittedOperationsJson(write(valid.operations()))
-                .setPermittedToolPolicyRef(valid.operations().contains("EXECUTE_SKILL")?"SKILLS_V1":TOOL_POLICY).setInputScopeJson(write(snapshot.get()))
+                .setPermittedToolPolicyRef(valid.operations().contains("EXECUTE_SKILL")?"SKILLS_V1":TOOL_POLICY).setInputScopeJson(write(admission.snapshot))
                 .setAllowOwnTaskDerivedAssets(false).setCostAuthorizationRef(null)
                 .setSourceBusinessActionId(actionId).setIdempotencyKey(valid.idempotencyKey())
                 .setRequestHash(requestHash).setPolicyRevision(POLICY_REVISION)
@@ -409,6 +412,7 @@ public final class AgentTaskExecutionGrantServiceImpl implements AgentTaskExecut
         // Keep this outside the grant collision handler: schema/payload failures must remain
         // attributable while the surrounding task-root transaction rolls back both mutations.
         ensureBootstrapIntent(scope,entity,null,valid.initialOperation(),true);
+        admission.requireDiscussion();
         return view(entity);
     }
 

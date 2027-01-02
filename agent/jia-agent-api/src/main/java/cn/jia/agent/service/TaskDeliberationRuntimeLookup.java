@@ -1,6 +1,7 @@
 package cn.jia.agent.service;
 
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 
 /** Live acknowledged discussion protocol, not file-generation capability or business authority.
@@ -16,6 +17,12 @@ public interface TaskDeliberationRuntimeLookup {
     }
 
     boolean ready(Scope scope);
+
+    /** Check before reserving and again within the same assignment transaction.
+     * Registries pin one declaration; the check is never a reusable authorization. */
+    default BooleanSupplier assignmentReadiness(Scope scope) {
+        return () -> ready(scope);
+    }
 
     /** Only for the currently observed authenticated socket. No session evidence implies no match. */
     default boolean readyForRecommendation(Scope scope,String sessionId,RecommendationCatalogLookup.Observation observation) {

@@ -1040,10 +1040,13 @@ public class AgentWebSocketHandler extends TextWebSocketHandler
                     observation -> observation instanceof cn.jia.agent.security.AgentRuntimeAuthenticationService.RecommendationChannel channel
                             && channel.issued(runtimeReceipt) && typedDeliberationSessionCurrent(session,result.getAgentId(),channel);
             if (typedDeliberationSessions != null) {
+                var runtimeScope = proof.scope();
+                var channelIdentity = runtimeAuthentication.currentChannelIdentity(proof);
                 typedDeliberationSessions.registerObserved(session.getId(), sessionTenantId(session),
                         sessionJiacn(session), sessionClientId(session), result.getAgentId(),
                         payload.get("typedDeliberation"),
-                        () -> typedDeliberationSessionCurrent(session, result.getAgentId()), observedBinding);
+                        () -> typedDeliberationSessionCurrent(session, result.getAgentId()), observedBinding,
+                        () -> runtimeAuthentication.matchesObservedChannel(runtimeScope, channelIdentity, observedBinding::test));
             }
             if (typedInspectionSessions != null) {
                 typedInspectionSessions.register(session.getId(), sessionTenantId(session),

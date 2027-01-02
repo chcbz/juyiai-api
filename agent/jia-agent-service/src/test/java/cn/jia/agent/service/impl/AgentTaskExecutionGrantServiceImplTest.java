@@ -107,8 +107,8 @@ class AgentTaskExecutionGrantServiceImplTest {
         service.setDeliberationRuntime(executor -> { seen.add(executor); return true; });
         var original = service.assignForDeliberation(scope(), "task-1", "external-ready", "agent-1", 0, 1,
                 new AgentTaskExecutionGrantService.Payment("payer-1", "quote-1", "rec-1"));
-        assertEquals(java.util.List.of(new cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope(
-                "0", "client", "external-owner", "agent-1")), seen);
+        var executorScope = new cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope("0", "client", "external-owner", "agent-1");
+        assertEquals(java.util.List.of(executorScope, executorScope), seen);
         service.setDeliberationRuntime(executor -> { fail("Original intent must not reauthorize or reserve again"); return false; });
         var replay = service.assignForDeliberation(scope(), "task-1", "external-ready", "agent-1", 0, 1,
                 new AgentTaskExecutionGrantService.Payment("payer-1", "quote-1", "rec-1"));
