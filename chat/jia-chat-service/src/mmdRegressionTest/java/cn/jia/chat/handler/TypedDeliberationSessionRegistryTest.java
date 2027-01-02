@@ -27,6 +27,39 @@ class TypedDeliberationSessionRegistryTest {
         assertFalse(registry.readyScopes(requested).contains(new cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope("0","client","owner-0","agent-0")));
     }
 
+    @Test void candidateAndAssignmentDoNotReuseAReplacedDeclaration() {
+        var target = new cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope("tenant","client","owner","agent");
+        var raw = TypedDeliberationDeclarationTest.declaration("READY");
+        Runnable replaceDuringRead = () -> registry.register("s","tenant","owner","client","agent",raw,()->{
+            registry.register("s","tenant","owner","client","agent",TypedDeliberationDeclarationTest.declaration("UNAVAILABLE"));
+            return true;
+        });
+        replaceDuringRead.run();
+        assertFalse(registry.ready(target));
+        replaceDuringRead.run();
+        assertTrue(registry.readyScopes(java.util.Set.of(target)).isEmpty());
+        registry.register("s","tenant","owner","client","agent",raw);
+        assertTrue(registry.ready(target));
+        assertEquals(java.util.Set.of(target),registry.readyScopes(java.util.Set.of(target)));
+    }
+
+    @Test void pageDropsEarlierWithdrawalWhileCheckingAnotherCandidateWithoutSecondBindingRead() {
+        var targets = new java.util.HashSet<cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope>();
+        var reads = new java.util.ArrayList<String>();
+        for (String id : java.util.List.of("a","b")) {
+            targets.add(new cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope("tenant","client","owner",id));
+            registry.register(id,"tenant","owner","client",id,TypedDeliberationDeclarationTest.declaration("READY"),()->{
+                if (!reads.isEmpty()) registry.remove(reads.getFirst());
+                reads.add(id);
+                return true;
+            });
+        }
+        var result = registry.readyScopes(targets);
+        assertEquals(2,reads.size());
+        assertEquals(java.util.Set.of(new cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope(
+                "tenant","client","owner",reads.getLast())),result);
+    }
+
     @Test void recommendationRequiresExactRegistrationAndRejectsReplacementDuringObservation() {
         var target=new cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope("0","client","owner","agent");
         var other=new cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope("0","client","other","agent");

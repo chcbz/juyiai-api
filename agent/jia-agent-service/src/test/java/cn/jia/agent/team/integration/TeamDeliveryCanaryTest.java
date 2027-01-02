@@ -323,11 +323,14 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         return new HostingRentOwnerResolver(beans.getBeanProvider(AccountSecurityService.class),
                 beans.getBeanProvider(cn.jia.user.service.UserService.class));
     }
-    private void registerDiscussion(String channel,String id,String own,AgentRuntimeAuthenticationService.Receipt receipt) {
-        ready.registerObserved(channel,TENANT,own,CLIENT,id,Map.of("schemaVersion",5,"state","READY",
+    private static Map<String,Object> discussionDeclaration() {
+        return Map.of("schemaVersion",5,"state","READY",
                     "carrier","CHAT_MESSAGE_FINAL_SIDECAR_V5","referenceModes",List.of("NONE","AVAILABLE"),
                     "outcomeKinds",List.of("ANSWER","CLARIFY","ACTION_REQUEST","REVISION_REQUEST","SUBMISSION_REQUEST"),
-                    "engine","CODEX_APP_SERVER_NATIVE_OUTPUT_SCHEMA","strictNoToolsVerified",false,"toolPolicy","read-only-constrained"),
+                    "engine","CODEX_APP_SERVER_NATIVE_OUTPUT_SCHEMA","strictNoToolsVerified",false,"toolPolicy","read-only-constrained");
+    }
+    private void registerDiscussion(String channel,String id,String own,AgentRuntimeAuthenticationService.Receipt receipt) {
+        ready.registerObserved(channel,TENANT,own,CLIENT,id,discussionDeclaration(),
                     ()->auth.isCurrentBinding(channel,TENANT,CLIENT,own,id,receipt.runtimeInstanceId()),
                     o->o instanceof AgentRuntimeAuthenticationService.RecommendationChannel observed && observed.issued(receipt)
                             && observed.matches(channel,TENANT,CLIENT,own,id,receipt.runtimeInstanceId()));
@@ -4154,6 +4157,39 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         for(var row:rows.subList(1,3)) assertEquals("CAPABILITY_MISMATCH",row.get("unavailableReason"));
         assertEquals("GROUP_MEAN",((Map<?,?>)rows.getFirst().get("estimateSummary")).get("method"));
         return rows.getFirst();
+    }
+    @Test void ordinaryOrderWithdrawalDuringReadBlocksStaleSingleUntilReregistered() throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
+        var price=confirmAndPrice().single();
+        var payment=new AgentTaskExecutionGrantService.Payment(PAYER,(String)price.get("quoteId"),(String)price.get("recommendationId"));
+        var proof=auth.currentRegisteredProof(TENANT,CLIENT,SKILLED);
+        String channel="channel-b";
+        Runnable withdrawDuringRead=()->ready.register(channel,TENANT,lead,CLIENT,SKILLED,discussionDeclaration(),()->{
+            boolean current=auth.isCurrentBinding(channel,TENANT,CLIENT,lead,SKILLED,proof.scope().runtimeInstanceId());
+            assertTrue(current);
+            ready.remove(channel);
+            return current;
+        });
+        withdrawDuringRead.run();
+        var page=request("@"+taskPath()+"/assignee-candidates?pageSize=50","",null,OWNER,PAYER,200);
+        var rows=(List<Map<String,Object>>)page.get("items");
+        assertEquals(2,rows.size());
+        assertEquals(Set.of(SKILLED,SECOND_AGENT),rows.stream().map(row->row.get("agentId")).collect(java.util.stream.Collectors.toSet()));
+        for (var row:rows) assertEquals(SKILLED.equals(row.get("agentId"))?"unavailable":"online",row.get("availability"));
+        withdrawDuringRead.run();
+        var denied=assertThrows(AgentTaskExecutionGrantException.class,()->assignments.assignForDeliberation(
+                scope.owner(),scope.taskId(),"withdrawn-single",SKILLED,1,2,payment));
+        assertEquals(AgentTaskExecutionGrantException.Reason.TASK_DELIBERATION_NOT_READY,denied.reason());
+        assertUnsigned();
+        for (String table:List.of("economy_task_charge","economy_transaction","agent_task_bounty_bootstrap_outbox"))
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+        registerDiscussion(channel,SKILLED,lead,auth.bind(channel,proof,()->true));
+        java.util.function.Supplier<String> sign=()->assignments.assignForDeliberation(scope.owner(),scope.taskId(),
+                "confirmed-single",SKILLED,1,2,payment).getGrantId();
+        String grant=sign.get();assertNotNull(grant);assertEquals(grant,sign.get());
+        assertEquals(1993,balance("test-wallet"));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge WHERE quote_id=? AND amount_wen=7 AND state='HELD'",
+                Integer.class,payment.quoteId()));
     }
     @Test void ordinaryOrderNoTeamRouteStillAllowsExplicitSingleAfterPeerOptOut() throws Exception {
         fresh=true;notice=true;competingTeams=true;setup("owner-b","owner-a");startHttp(false);

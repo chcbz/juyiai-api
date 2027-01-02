@@ -3,7 +3,7 @@ package cn.jia.chat.handler;
 import cn.jia.agent.service.TaskDeliberationRuntimeLookup;
 import cn.jia.agent.service.RecommendationCatalogLookup.Observation;
 import java.util.function.Predicate;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.Set;
 import org.springframework.stereotype.Component;
 
@@ -78,7 +78,7 @@ public final class TypedDeliberationSessionRegistry implements cn.jia.agent.serv
             throw new IllegalStateException("Typed deliberation runtime is unavailable");
         }
         Session selected = matching.getFirst();
-        if (selected.declaration().state() == TypedDeliberationDeclaration.State.UNAVAILABLE) {
+        if (!stillRegistered(selected) || selected.declaration().state() == TypedDeliberationDeclaration.State.UNAVAILABLE) {
             throw new RuntimeNotReadyException();
         }
         if (selected.declaration().state() != TypedDeliberationDeclaration.State.READY) {
@@ -98,17 +98,18 @@ public final class TypedDeliberationSessionRegistry implements cn.jia.agent.serv
 
     @Override public Set<TaskDeliberationRuntimeLookup.Scope> readyScopes(Set<TaskDeliberationRuntimeLookup.Scope> requested) {
         if (requested.isEmpty()) return Set.of();
-        var seen = new HashSet<TaskDeliberationRuntimeLookup.Scope>();
-        var ready = new HashSet<TaskDeliberationRuntimeLookup.Scope>();
+        var ready = new HashMap<TaskDeliberationRuntimeLookup.Scope,Session>();
         for (Session session : sessions.values()) {
             var scope = session.scope();
             var target = new TaskDeliberationRuntimeLookup.Scope(scope.tenantId(), scope.clientId(), scope.ownerJiacn(), session.agentId());
             if (!requested.contains(target) || !current(session)) continue;
             // Count current sessions regardless of declaration: READY + UNAVAILABLE is ambiguous.
-            if (!seen.add(target)) ready.remove(target);
-            else if (session.declaration().state() == TypedDeliberationDeclaration.State.READY) ready.add(target);
+            boolean uniqueReady = !ready.containsKey(target) && session.declaration().state() == TypedDeliberationDeclaration.State.READY;
+            ready.put(target, uniqueReady ? session : null);
         }
-        return Set.copyOf(ready);
+        // A later binding check may block on storage while an earlier declaration is replaced.
+        ready.values().removeIf(session -> session == null || !stillRegistered(session));
+        return Set.copyOf(ready.keySet());
     }
 
     /** Authentication has already excluded ambiguous channels. Still require this exact registration and live socket. */
@@ -156,6 +157,10 @@ public final class TypedDeliberationSessionRegistry implements cn.jia.agent.serv
 
     private static String key(String sessionId, String agentId) {
         return sessionId + "\0" + agentId;
+    }
+
+    private boolean stillRegistered(Session session) {
+        return sessions.get(key(session.sessionId(), session.agentId())) == session;
     }
 
     private static boolean current(Session session) {
