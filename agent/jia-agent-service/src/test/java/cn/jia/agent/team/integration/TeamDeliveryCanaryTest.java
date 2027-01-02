@@ -1951,6 +1951,33 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_team_offer",Integer.class));
         assertUnsigned();
     }
+    @Test void ordinaryOrderNamedRouteNeedsCurrentDiscussionReceiptEvenWhenIdsAreReused() throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
+        String id=SECOND_AGENT,session="channel-a";
+        var proof=auth.currentRegisteredProof(TENANT,CLIENT,id);
+        var subject=new TaskDeliberationRuntimeLookup.Scope(TENANT,CLIENT,worker,id);
+        java.util.function.Predicate<AgentRuntimeAuthenticationService.RecommendationChannel> discussion=
+                channel->ready.readyForRecommendation(subject,channel.sessionId(),channel);
+        assertTrue(auth.matchesCurrentChannel(proof,discussion));
+        var observed=new java.util.concurrent.atomic.AtomicReference<AgentRuntimeAuthenticationService.RecommendationChannel>();
+        assertFalse(auth.matchesCurrentChannel(proof,channel->{
+            observed.set(channel);
+            assertTrue(discussion.test(channel));
+            auth.disconnect(session);
+            auth.bind(session,proof,()->true);
+            return true;
+        }));
+        assertNull(observed.get().sessionId());
+        assertTrue(ready.ready(subject),"generic readiness alone still sees the same session id");
+        assertFalse(auth.matchesCurrentChannel(proof,discussion));
+        registerDiscussion(session,id,worker,auth.bind(session,proof,()->true));
+        assertTrue(auth.matchesCurrentChannel(proof,discussion));
+        var manual=request("/previews","manual-no-native-declaration",preview(),OWNER,PAYER,200);
+        assertEquals(false,manual.get("available"));
+        assertEquals(List.of("NOT_ELIGIBLE"),manual.get("reasons"));
+        assertNoRecommendedTeam("no-native-declaration");
+        assertUnsigned();
+    }
     @Test void liveDiscussionIsNotEnoughToClaimATeamRoute() throws Exception {
         setup("owner-b","owner-a");startHttp(false);
         String id="agt_"+"a".repeat(32);
@@ -1986,6 +2013,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var replacement=auth.bind("channel-a-reconnected",proof,()->true);
         poll(true);
         assertNoRecommendedTeam("stale-discussion");
+        var manual=request("/previews","manual-stale-discussion",preview(),OWNER,PAYER,200);
+        assertEquals(false,manual.get("available"));
+        assertEquals(List.of("NOT_ELIGIBLE"),manual.get("reasons"));
         registerDiscussion("channel-a-reconnected",id,worker,replacement);
         assertEquals(true,request("/previews","auto-preview-renewed",recommendedPreview(),OWNER,PAYER,200).get("available"));
         old=manualConfirmation("preview-renewed-channel-001");

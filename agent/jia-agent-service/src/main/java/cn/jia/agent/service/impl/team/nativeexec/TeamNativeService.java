@@ -108,12 +108,26 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
         }
     }
     // New business only. Existing nodes use accepting() and their signed grant.
-    private boolean acceptsNewWork(TeamScope scope,TeamState.Executor e) {
-        return !env.matchesProfiles("grey") || enabled("supply.enabled") && (scope.ownerJiacn().equals(e.ownerJiacn())
-                || Arrays.asList(env.getProperty("cyf.team.grey-policy-agent-ids", "").split(",",-1)).contains(e.agentId()));
+    private Predicate<TeamState.Executor> newWorkPolicy(TeamScope scope) {
+        if (!env.matchesProfiles("grey")) return e->true;
+        if (!enabled("supply.enabled")) return e->false;
+        var allowed=new HashSet<>(Arrays.asList(env.getProperty("cyf.team.grey-policy-agent-ids", "").split(",",-1)));
+        return e->scope.ownerJiacn().equals(e.ownerJiacn()) || allowed.contains(e.agentId());
     }
     @Override public boolean available(TeamScope scope,String template,Target target) {
-        return acceptsNewWork(scope,target.executor()) && accepting(scope,template,target);
+        return newWorkPolicy(scope).test(target.executor()) && accepting(scope,template,target);
+    }
+    @Override public boolean ready(TeamScope scope,String template,Target target,TaskDeliberationRuntimeLookup runtime) {
+        if (!newWorkPolicy(scope).test(target.executor())) return false;
+        var proof=online(scope,template,target);
+        return proof!=null && auth.matchesCurrentChannel(proof,channel->readyOnChannel(proof,channel,template,runtime));
+    }
+    private boolean readyOnChannel(Proof proof,AgentRuntimeAuthenticationService.RecommendationChannel channel,
+                                   String template,TaskDeliberationRuntimeLookup runtime) {
+        var p=proof.scope();
+        var subject=new TaskDeliberationRuntimeLookup.Scope(p.tenantId(),p.clientId(),p.ownerJiacn(),p.agentId());
+        // Check the declaration first: the discussion receipt must still match this exact channel afterwards.
+        return declared(proof,template) && runtime.readyForRecommendation(subject,channel.sessionId(),channel);
     }
     private boolean supports(TeamScope scope,String template) {
         return ready(scope) && (template.equals("notice:1")
@@ -128,13 +142,13 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
             Map<String,TeamState.Executor> executors,TaskDeliberationRuntimeLookup runtime) {
         if (!supports(scope,template)) return Map.of();
         var bindings=new HashMap<String,Long>();
-        for (var e:executors.values()) if (inScope(scope,e) && acceptsNewWork(scope,e)) bindings.put(e.agentId(),e.bindingId());
+        var accepts=newWorkPolicy(scope);
+        for (var e:executors.values()) if (inScope(scope,e) && accepts.test(e)) bindings.put(e.agentId(),e.bindingId());
         if (bindings.isEmpty()) return Map.of();
         var result=new LinkedHashMap<TeamState.Executor,Predicate<Target>>();
         auth.observeBoundChannels(scope.tenantId(),scope.clientId(),bindings,(proof,channel)->{
             var e=executors.get(proof.scope().agentId());
-            var subject=new TaskDeliberationRuntimeLookup.Scope(e.tenantId(),e.clientId(),e.ownerJiacn(),e.agentId());
-            if (!matches(e,proof) || !runtime.readyForRecommendation(subject,channel.sessionId(),channel) || !declared(proof,template)) return;
+            if (!matches(e,proof) || !readyOnChannel(proof,channel,template,runtime)) return;
             String digest=routeDigest(proof.installationId(),proof.hostId());
             result.put(e,t->PROTOCOL.equals(t.capabilityRevision()) && digest.equals(t.routeDigest()));
         });

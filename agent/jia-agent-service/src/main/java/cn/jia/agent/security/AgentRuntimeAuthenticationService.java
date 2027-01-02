@@ -226,7 +226,7 @@ public class AgentRuntimeAuthenticationService implements cn.jia.agent.service.A
         return Map.copyOf(result);
     }
 
-    /** Synchronous evidence for a recommendation directory read only. It is neither a grant
+    /** Synchronous evidence for a read-only channel check. It is neither a grant
      * nor a proof that a durable write may proceed. Never carries across observations or threads. */
     public final class RecommendationChannel implements cn.jia.agent.service.RecommendationCatalogLookup.Observation {
         private final Thread reader = Thread.currentThread();
@@ -252,6 +252,17 @@ public class AgentRuntimeAuthenticationService implements cn.jia.agent.service.A
                     && scope.agentId().equals(agent) && scope.runtimeInstanceId().equals(instance)
                     && b.connected().getAsBoolean() && bindings.get(scope) == b;
         }
+    }
+
+    /** Live evidence only, after the caller's persistent validation. Both observations must
+     * belong to this registration, including when a reconnect reused the same session ID. */
+    public boolean matchesCurrentChannel(Proof proof, java.util.function.Predicate<RecommendationChannel> matches) {
+        var binding=bindings.get(proof.scope());
+        if (binding==null || !binding.proof().equals(proof) || !binding.connected().getAsBoolean()) return false;
+        var channel=new RecommendationChannel(binding);
+        try {
+            return matches.test(channel) && binding.connected().getAsBoolean() && bindings.get(proof.scope())==binding;
+        } finally { channel.observed=null; }
     }
 
     public void observeRecommendationChannels(String tenant, String client, Set<String> requested,

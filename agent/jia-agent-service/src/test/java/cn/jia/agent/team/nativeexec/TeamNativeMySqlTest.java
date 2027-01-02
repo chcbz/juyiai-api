@@ -35,6 +35,59 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
     private static void stale(Runnable operation) {
         assertEquals("STALE_EXECUTION",assertThrows(TeamFailure.class,operation::run).code());
     }
+    @Test void namedAndAutomaticAdmissionShareTheObservedDiscussionAndGreyPolicy() {
+        var env=spy(new MockEnvironment());
+        env.setActiveProfiles("grey");
+        env.withProperty("cyf.security.fixed-tenant.enabled","true").withProperty("cyf.security.fixed-tenant.tenant-id","tenant")
+                .withProperty("cyf.security.fixed-tenant.client-id","client").withProperty("economy.team.isolated-enabled","true")
+                .withProperty("cyf.team.grey-task-ids","task").withProperty("cyf.team.native-isolated-enabled","true")
+                .withProperty("cyf.team.native-max-cost-micros","1000").withProperty("cyf.team.supply.enabled","true");
+        String list="cyf.team.grey-policy-agent-ids";
+        env.setProperty(list,"other,actor");
+        var auth=mock(AgentRuntimeAuthenticationService.class);var runtimes=mock(AgentRuntimeDao.class);
+        var teams=mock(TeamStore.class);var runtime=mock(TaskDeliberationRuntimeLookup.class);
+        var beans=new DefaultListableBeanFactory();beans.registerSingleton("usage",mock(TeamBilling.Usage.class));
+        beans.registerSingleton("projection",(TeamExchange.Projection)(c,n)->List.of());
+        var service=new TeamNativeService(mock(JdbcTemplate.class),null,teams,null,null,null,runtimes,auth,null,null,null,
+                beans.getBeanProvider(TeamBilling.Usage.class),beans.getBeanProvider(TeamExchange.Projection.class),
+                beans.getBeanProvider(NativeConversationWorkDiscovery.class),env);
+        var s=new TeamScope("tenant","client","buyer","task");var actor=new Executor("tenant","client","vendor","actor",9L);
+        var subject=new TaskDeliberationRuntimeLookup.Scope("tenant","client","vendor","actor");
+        var proof=new AgentRuntimeAuthenticationService.Proof(new AgentRuntimeAuthentication.Scope("tenant","client","vendor","actor","boot"),
+                "installation","host",2,"not-a-secret",5,1);
+        String template="notice:1",route=TeamNativeService.routeDigest("installation","host");
+        var target=new Target("base",actor,1,PROTOCOL,route,"name",false);
+        when(teams.capability(eq(actor),eq(template),eq("base"),anyLong(),eq(false))).thenReturn(new TeamStore.Capability(PROTOCOL,route,false,1,1));
+        when(runtimes.findInScope("tenant","client","actor")).thenReturn(new AgentRuntimeEntity().setAgentId("actor").setOwnerJiacn("vendor").setBindingId(9L));
+        when(auth.currentRegisteredProof("tenant","client","actor")).thenReturn(proof);
+        when(auth.currentChannelIdentity(proof)).thenReturn(new Object());
+        var channel=mock(AgentRuntimeAuthenticationService.RecommendationChannel.class);
+        when(channel.sessionId()).thenReturn("session");
+        when(auth.matchesCurrentChannel(eq(proof),any())).thenAnswer(i->i.<Predicate<AgentRuntimeAuthenticationService.RecommendationChannel>>getArgument(1).test(channel));
+        doAnswer(i->{
+            assertEquals(Map.of("actor",9L),i.<Map<String,Long>>getArgument(2));
+            i.<BiConsumer<AgentRuntimeAuthenticationService.Proof,AgentRuntimeAuthenticationService.RecommendationChannel>>getArgument(3).accept(proof,channel);
+            return null;
+        }).when(auth).observeBoundChannels(eq("tenant"),eq("client"),anyMap(),any());
+        var all=new HashMap<String,Executor>();all.put("actor",actor);
+        for (int i=0;i<130;i++) all.put("extra"+i,new Executor("tenant","client","other","extra"+i,100L+i));
+        when(runtime.ready(subject)).thenReturn(true);
+        service.commands(proof,template);
+        assertFalse(service.ready(s,template,target,runtime));
+        assertTrue(service.discover(s,template,all,runtime).isEmpty());
+        when(runtime.readyForRecommendation(subject,"session",channel)).thenReturn(true);
+        assertTrue(service.ready(s,template,target,runtime));
+        clearInvocations(env);
+        assertTrue(service.discover(s,template,all,runtime).get(actor).test(target));
+        verify(env,times(1)).getProperty(list,"");
+        env.setProperty(list,"other, actor");
+        assertFalse(service.ready(s,template,target,runtime));
+        assertTrue(service.discover(s,template,all,runtime).isEmpty());
+        env.setProperty(list,"actor");
+        service.commands(proof,null);
+        assertFalse(service.ready(s,template,target,runtime));
+        assertTrue(service.discover(s,template,all,runtime).isEmpty());
+    }
     @Test void realInboxSingleConsumptionAndSeal() throws Exception {
         admin.execute("CREATE DATABASE native_test"); var ds=source("native_test"); var db=new JdbcTemplate(ds);
         new TeamPlanSchemaInitializer(db).afterPropertiesSet();

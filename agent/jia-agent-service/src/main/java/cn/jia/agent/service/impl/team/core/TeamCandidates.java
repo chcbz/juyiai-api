@@ -19,6 +19,9 @@ import static cn.jia.agent.service.impl.team.core.TeamRequests.*;
 public class TeamCandidates {
     public interface Route {
         boolean available(TeamScope scope,String template,TeamState.Target target);
+        default boolean ready(TeamScope s,String template,Target target,TaskDeliberationRuntimeLookup runtime) {
+            return runtime.ready(scope(target.executor())) && available(s,template,target);
+        }
         /** Request-local preview only. The returned predicates match slots on already online executors. */
         default Map<Executor,Predicate<Target>> discover(TeamScope s,String template,Map<String,Executor> executors,
                                                        TaskDeliberationRuntimeLookup runtime) {
@@ -116,7 +119,7 @@ public class TeamCandidates {
         var route=teamPolicy.provider(Route.class);
         try {
             for (var group:List.of(targets,alternates)) for (var target:group) {
-                if (!runtime.ready(scope(target.executor())) || !route.available(s,template,target)) throw TeamReadinessPending.runtime();
+                if (!route.ready(s,template,target,runtime)) throw TeamReadinessPending.runtime();
             }
         } catch (AgentTaskExecutionGrantException | AgentBizException | HostingRentApplicationException rejected) {
             throw stale();
@@ -173,9 +176,7 @@ public class TeamCandidates {
                             || (revision==null ? 0L : revision)!=q.externalPolicyRevision()) throw stale();
                 }
                 var offered=capabilities.get(e);
-                if (batch) {
-                    if (offered==null) continue;
-                } else if (checkRuntime && !runtime.ready(scope(e))) continue;
+                if (batch && offered==null) continue;
                 String profile=batch?null:displayName(e);
                 for (String slot:slots) {
                     var observed=batch?offered.get(slot):null;
@@ -186,7 +187,7 @@ public class TeamCandidates {
                     String name=batch?observed.name():profile;
                     var target=new Target(slot,e,q.externalPolicyRevision(),cap.revision(),cap.routeDigest(),
                             TeamPlan.id(name)?name:e.agentId(),cap.recruiter());
-                    if (checkRuntime && !(batch?routes.get(e).test(target):route.available(s,template.id(),target))) continue;
+                    if (checkRuntime && !(batch?routes.get(e).test(target):route.ready(s,template.id(),target,runtime))) continue;
                     result.put(new Pick(slot,e.agentId()),new Ranked(target,cap.quality(),cap.queue()));
                 }
             }
