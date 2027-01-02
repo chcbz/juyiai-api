@@ -908,6 +908,25 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
         assertEquals(1000,number("SELECT SUM(balance_wen) FROM economy_account"));
     }
 
+    @Test void headroomDistinguishesUnavailableHoldAndDispatchFromActualLimits() {
+        assertEquals(Usage.Headroom.UNAVAILABLE,locked(A,()->usage.headroom(A,false,6)));
+        start(A); start(B);
+        db.update("UPDATE economy_team_control SET dispatching=0");
+        assertEquals(Usage.Headroom.UNAVAILABLE,locked(A,()->usage.headroom(A,false,6)));
+        db.update("UPDATE economy_team_control SET dispatching=1,call_micros=5");
+        assertEquals(Usage.Headroom.EXCEEDED,locked(A,()->usage.headroom(A,false,6)));
+        db.update("UPDATE economy_team_control SET call_micros=10");
+        assertEquals(Usage.Headroom.AVAILABLE,locked(A,()->usage.headroom(A,false,6)));
+        assertEquals(0,number("SELECT COUNT(*) FROM economy_team_usage"));
+        mutate(A,()->usage.reserve(A,"draft",false,6));
+        assertEquals(Usage.Headroom.EXCEEDED,locked(B,()->usage.headroom(B,false,1)));
+        assertEquals(Usage.Headroom.AVAILABLE,locked(A,()->usage.headroom(A,true,4)));
+        db.update("UPDATE economy_team_control SET daily_micros=100");
+        assertEquals(Usage.Headroom.EXCEEDED,locked(A,()->usage.headroom(A,false,1)));
+        assertEquals(Usage.Headroom.AVAILABLE,locked(B,()->usage.headroom(B,false,1)));
+        assertEquals(1,number("SELECT COUNT(*) FROM economy_team_usage"));
+    }
+
     @Test void oneWinnerAcrossTasksAndOneConsumerEvenWithConcurrentPrechecks() throws Exception {
         start(A);
         start(B);
@@ -1009,6 +1028,7 @@ class TeamBillingMySqlTest extends TeamMySqlFixture {
         assertEquals(6,number("SELECT pending_micros FROM economy_team_day WHERE utc_day='2026-12-28'"));
         assertFalse(locked(B,()->usage.consume(B,"tomorrow")));
         assertFalse(locked(B,()->usage.available(B,true,4)));
+        assertEquals(Usage.Headroom.UNAVAILABLE,locked(B,()->usage.headroom(B,true,4)));
         assertThrows(TaskBillingException.class,()->mutate(B,()->usage.reserve(B,"new",true,4)));
         assertEquals(840,balance("wallet"));
     }

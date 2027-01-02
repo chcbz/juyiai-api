@@ -124,7 +124,7 @@ public class TeamDispatchPump {
             if (!target.equals(authority.requireTarget(s,r.planId(),r.generation(),node,ref.workItemId(),target.executor(),true))) throw stale();
             var gateway=policy.provider(Native.class);
             if (gateway.busy(target.executor())) return ClaimResult.BUSY;
-            if (!gateway.eligible(c,node)) return ClaimResult.SKIPPED;
+            if (gateway.eligibility(c,node)!=Eligibility.READY) return ClaimResult.SKIPPED;
             long now=System.currentTimeMillis();
             var claim=work.claim(s,node,w,Math.addExact(now,leaseMs));
             gateway.enqueue(c,claim);

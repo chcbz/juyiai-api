@@ -8,6 +8,7 @@ import cn.jia.agent.security.*;
 import cn.jia.agent.service.*;
 import cn.jia.agent.service.impl.team.core.*;
 import cn.jia.agent.service.impl.team.dispatch.*;
+import cn.jia.agent.service.impl.team.dispatch.DispatchPorts.Eligibility;
 import cn.jia.agent.skill.SkillManagementMySqlFixture;
 import cn.jia.agent.team.*;
 import cn.jia.agent.team.TeamState.*;
@@ -77,7 +78,7 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         assertTrue(service.available(s,plan.template(),target));
         when(auth.currentRegisteredProof("tenant","client","actor")).thenReturn(proof);
         assertFalse(service.available(s,plan.template(),target));
-        assertFalse(service.eligible(current,"base"));
+        assertEquals(Eligibility.NOT_ELIGIBLE,service.eligibility(current,"base"));
         service.commands(proof,"notice:1 campaign:1 campaign-trio:1");
         assertTrue(service.available(s,plan.template(),target));
         when(auth.currentChannelIdentity(proof)).thenReturn(null);
@@ -85,7 +86,7 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         assertTrue(service.commands(proof,"notice:1").isEmpty());
         when(auth.currentChannelIdentity(proof)).thenReturn(new Object());
         assertFalse(service.available(s,plan.template(),target));
-        assertFalse(service.eligible(current,"base"));
+        assertEquals(Eligibility.NOT_ELIGIBLE,service.eligibility(current,"base"));
         service.commands(proof,"notice:1 campaign:1 campaign-trio:1");
         assertTrue(service.available(s,plan.template(),target));
         env.setProperty("cyf.team.native-promotion","true");
@@ -96,20 +97,24 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         assertTrue(service.available(s,plan.template(),target));
         assertFalse(service.available(new TeamScope("other","client","buyer","task"),plan.template(),target));
         verifyNoInteractions(usage);
-        when(usage.available(s.billing(),false,1000L)).thenReturn(true); when(usage.consume(s.billing(),"execution")).thenReturn(true);
+        when(usage.headroom(s.billing(),false,1000L)).thenReturn(TeamBilling.Usage.Headroom.UNAVAILABLE,
+                TeamBilling.Usage.Headroom.EXCEEDED,TeamBilling.Usage.Headroom.AVAILABLE);
+        assertEquals(Eligibility.NOT_ELIGIBLE,service.eligibility(current,"base"));
+        assertEquals(Eligibility.BUDGET_EXCEEDED,service.eligibility(current,"base"));
+        when(usage.consume(s.billing(),"execution")).thenReturn(true);
         env.setActiveProfiles("grey");
         env.withProperty("cyf.security.fixed-tenant.enabled","true").withProperty("cyf.security.fixed-tenant.tenant-id","tenant")
                 .withProperty("cyf.security.fixed-tenant.client-id","client").withProperty("economy.team.isolated-enabled","true")
                 .withProperty("cyf.team.grey-task-ids","task").withProperty("cyf.team.grey-policy-agent-ids","other,actor");
         assertFalse(service.available(s,plan.template(),target),"grey supply is closed by default");
         assertFalse(service.available(new TeamScope("tenant","client","vendor","task"),plan.template(),target));
-        assertTrue(service.eligible(current,"base"),"signed execution does not need new supply");
+        assertEquals(Eligibility.READY,service.eligibility(current,"base"),"signed execution does not need new supply");
         env.setProperty("cyf.team.supply.enabled","true");
         assertTrue(service.available(s,plan.template(),target));
         env.setProperty("cyf.team.grey-policy-agent-ids","actor2, actor");
         assertFalse(service.available(s,plan.template(),target));
         assertTrue(service.available(new TeamScope("tenant","client","vendor","task"),plan.template(),target));
-        assertTrue(service.eligible(current,"base"));
+        assertEquals(Eligibility.READY,service.eligibility(current,"base"));
         when(workspace.findVersion("tenant","client","buyer","file",1)).thenReturn(new PersonalWorkspaceVersionEntity().setStorageUri("private")
                 .setContentMimeType("text/plain").setContentHash(hash(bytes)).setByteLength((long)bytes.length));
         var stored=new PersonalWorkspaceStorage.StoredContent(bytes,hash(bytes),bytes.length,"text/plain");
@@ -176,11 +181,11 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         assertTrue(full.stream().allMatch(h->promo.equals(h.scope())));
         assertEquals(List.of(new NativeAttempts.Hint(s,"execution","run")),inbox.inbox("tenant","client","actor","vendor",notice));
         assertTrue(service.commands(proof,"notice:1  campaign:1 campaign-trio:1").isEmpty());
-        assertFalse(service.eligible(current,"base"));
+        assertEquals(Eligibility.NOT_ELIGIBLE,service.eligibility(current,"base"));
         assertEquals(1,service.commands(proof,"notice:1").size());
-        assertTrue(service.eligible(current,"base"));
+        assertEquals(Eligibility.READY,service.eligibility(current,"base"));
         when(auth.currentChannelIdentity(proof)).thenReturn(new Object());
-        assertFalse(service.eligible(current,"base"));
+        assertEquals(Eligibility.NOT_ELIGIBLE,service.eligibility(current,"base"));
         var cmd=service.commands(proof,"notice:1").getFirst();
         BiFunction<String,Map<String,Object>,Map<String,Object>> call=(a,m)->map(service.post(proof,"execution","run",a,"",m));
         var claim=Map.<String,Object>of("commandId",cmd.get("commandId"),"messageId",cmd.get("messageId"));
@@ -244,7 +249,7 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         assertEquals("STARTED",call.apply("consume",consume).get("disposition"));
         tx.executeWithoutResult(st->assertTrue(service.busy(actor)));
         assertTrue(service.commands(proof,null).isEmpty());
-        assertFalse(service.eligible(current,"base"));
+        assertEquals(Eligibility.NOT_ELIGIBLE,service.eligibility(current,"base"));
         tx.executeWithoutResult(status->service.reconcile(current,"execution"));
         verify(usage,times(1)).reconcile(s.billing(),"execution",0,true);
         assertThrows(TeamFailure.class,()->call.apply("consume",consume)); verify(usage).consume(s.billing(),"execution");

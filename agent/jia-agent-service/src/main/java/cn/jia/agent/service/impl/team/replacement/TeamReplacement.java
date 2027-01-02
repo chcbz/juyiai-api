@@ -132,7 +132,7 @@ public class TeamReplacement implements DispatchPorts.Swap {
         verifyQuote(q,next.planDigest(),proposal.team().stream().map(Target::member).toList(),cp.rules().feeRevision(),Long.MAX_VALUE,System.currentTimeMillis());
         var projected=new Current(cp.c().scope(),cp.c().run(),next,cp.c().refs());
         var gateway=policy.provider(DispatchPorts.Native.class);
-        for (String node:cp.failure().changed()) if (!gateway.eligible(projected,node)) throw new TeamFailure("BUDGET_EXCEEDED");
+        for (String node:cp.failure().changed()) gateway.eligibility(projected,node).requireReady();
     }
     private record Preview(String planId,String changeDigest,String disposition,List<Pick> targets) {}
     public Map<String,Object> post(TeamScope s,String payer,String op,String key,Map<String,Object> raw) {

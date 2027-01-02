@@ -55,7 +55,7 @@ class TeamDispatchTest {
         when(policy.dispatchEnabled()).thenAnswer(call->"true".equals(env.getProperty("cyf.team.dispatch-enabled")));
         when(policy.provider(Native.class)).thenReturn(gateway);
         when(policy.provider(Close.class)).thenReturn(close);
-        when(gateway.eligible(any(),anyString())).thenReturn(true);
+        when(gateway.eligibility(any(),anyString())).thenReturn(Eligibility.READY);
         when(store.ownerThread(s)).thenReturn("thread");
         doAnswer(call->{
             BiFunction<AgentTaskMetaEntity,Current,Object> locked=call.getArgument(1);
@@ -106,7 +106,8 @@ class TeamDispatchTest {
         when(authority.requireTarget(s,"plan",1,"shots","w-shots",target.executor(),true))
                 .thenReturn(frozen.target("copy"),target);
         assertThrows(TeamFailure.class,()->pump.claim(wake,"shots"));
-        when(gateway.eligible(current,"shots")).thenReturn(false,true);
+        when(gateway.eligibility(current,"shots")).thenReturn(Eligibility.NOT_ELIGIBLE,Eligibility.BUDGET_EXCEEDED,Eligibility.READY);
+        assertEquals(TeamDispatchPump.ClaimResult.SKIPPED,pump.claim(wake,"shots"));
         assertEquals(TeamDispatchPump.ClaimResult.SKIPPED,pump.claim(wake,"shots"));
         verify(gateway,never()).enqueue(any(),any());
         when(work.claim(eq(s),eq("shots"),any(),anyLong())).thenReturn(new Claim("shots","w-shots",2,"e","r",100));
@@ -185,7 +186,7 @@ class TeamDispatchTest {
         assertFalse(ready.swap());assertEquals(List.of("shots"),ready.nodes());
         var target=frozen.target("story");
         when(authority.requireTarget(s,"plan",1,"shots","w-shots",target.executor(),true)).thenReturn(target);
-        when(gateway.eligible(current,"shots")).thenReturn(false);
+        when(gateway.eligibility(current,"shots")).thenReturn(Eligibility.NOT_ELIGIBLE);
         assertEquals(TeamDispatchPump.ClaimResult.SKIPPED,pump.claim(wake,"shots"));
         pump.waiting(wake);
         verify(authority).advance(eq(s),eq(run),any(),eq("BLOCKED"),eq("NOT_ELIGIBLE"));

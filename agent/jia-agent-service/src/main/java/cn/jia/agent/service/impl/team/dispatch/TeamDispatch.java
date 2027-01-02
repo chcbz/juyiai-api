@@ -75,7 +75,7 @@ public class TeamDispatch implements TeamPorts.Dispatch, Replacement {
         // Replacement preflight is by SWAP against the new actor, never the failed old one.
         if (samePlan) {
             var gateway=policy.provider(Native.class);
-            for (String node:changed) if (!gateway.eligible(c,node)) throw new TeamFailure("BUDGET_EXCEEDED");
+            for (String node:changed) gateway.eligibility(c,node).requireReady();
         }
         return changed;
     }

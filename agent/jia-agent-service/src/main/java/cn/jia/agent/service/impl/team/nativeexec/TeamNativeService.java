@@ -10,6 +10,7 @@ import cn.jia.agent.service.*;
 import cn.jia.agent.service.impl.team.core.*;
 import cn.jia.agent.service.impl.team.dispatch.*;
 import cn.jia.agent.service.impl.team.dispatch.DispatchPorts.Claim;
+import cn.jia.agent.service.impl.team.dispatch.DispatchPorts.Eligibility;
 import cn.jia.agent.team.*;
 import cn.jia.agent.team.TeamState.*;
 import cn.jia.economy.task.TeamBilling;
@@ -175,9 +176,13 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
         return p;
     }
     @Override public boolean busy(TeamState.Executor actor) { return rows.busy(actor); }
-    @Override public boolean eligible(Current c,String node) {
-        return accepting(c.scope(),c.frozen().plan().template(),target(c,node))
-                && usage.getIfUnique().available(c.scope().billing(),last(c,node),reserve());
+    @Override public Eligibility eligibility(Current c,String node) {
+        if (!accepting(c.scope(),c.frozen().plan().template(),target(c,node))) return Eligibility.NOT_ELIGIBLE;
+        return switch (usage.getIfUnique().headroom(c.scope().billing(),last(c,node),reserve())) {
+            case AVAILABLE -> Eligibility.READY;
+            case UNAVAILABLE -> Eligibility.NOT_ELIGIBLE;
+            case EXCEEDED -> Eligibility.BUDGET_EXCEEDED;
+        };
     }
     private View view(Current c,String nodeId) {
         var s=c.scope(); var plan=c.frozen().plan(); var node=plan.node(nodeId);
@@ -195,7 +200,7 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
     }
     @Override public void enqueue(Current c,Claim a) {
         var s=c.scope(); var r=c.run(); var t=target(c,a.nodeId()); var e=t.executor();
-        check(t.equals(authority.requireTarget(s,r.planId(),r.generation(),a.nodeId(),a.workItemId(),e,true)) && eligible(c,a.nodeId()));
+        check(t.equals(authority.requireTarget(s,r.planId(),r.generation(),a.nodeId(),a.workItemId(),e,true)) && eligibility(c,a.nodeId())==Eligibility.READY);
         var w=item(s,a.workItemId());
         check("claimed".equals(w.getStatus()) && w.getAttemptCount()==a.attemptNo() && w.getLeaseToken()!=null
                 && w.getLeaseUntil()==a.leaseUntil() && now()<a.leaseUntil() && safe(a.executionId()) && safe(a.runId()));

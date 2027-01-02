@@ -6,6 +6,7 @@ import cn.jia.agent.dao.impl.team.TeamStore;
 import cn.jia.agent.entity.*;
 import cn.jia.agent.service.impl.team.core.*;
 import cn.jia.agent.service.impl.team.dispatch.DispatchPorts;
+import cn.jia.agent.service.impl.team.dispatch.DispatchPorts.Eligibility;
 import cn.jia.agent.skill.SkillManagementMySqlFixture;
 import cn.jia.agent.team.*;
 import cn.jia.agent.team.TeamState.*;
@@ -22,6 +23,7 @@ import static org.mockito.Mockito.*;
 /** Private SQL only. Real run, history, quote/receipt codecs and mutation transaction. No external provider. */
 class TeamReplacementMySqlTest extends SkillManagementMySqlFixture {
     private final TeamScope s=new TeamScope("0","client","buyer","task");
+    private final DispatchPorts.Native nativePort=mock(DispatchPorts.Native.class);
     private final TeamBilling billing=mock(TeamBilling.class);
     private final DispatchPorts.Replacement graph=mock(DispatchPorts.Replacement.class);
     private final AgentTaskExecutionGrantDao grants=mock(AgentTaskExecutionGrantDao.class);
@@ -59,8 +61,9 @@ class TeamReplacementMySqlTest extends SkillManagementMySqlFixture {
         var plans=new TeamPlans(policy,store); ops=new TeamOperations(authority,store,materials,candidates);
         var rules=new TeamPolicy.Rules("r","fee",3,2,50,2,600,List.of(2),List.of("campaign:1"),true);
         when(policy.newOrder(s)).thenReturn(rules); when(policy.billing()).thenReturn(billing);
-        var nativePort=mock(DispatchPorts.Native.class); when(policy.provider(DispatchPorts.Native.class)).thenReturn(nativePort);
-        when(nativePort.eligible(any(),anyString())).thenAnswer(call->"c".equals(((Current)call.getArgument(0)).frozen().target("story").executor().agentId()));
+        when(policy.provider(DispatchPorts.Native.class)).thenReturn(nativePort);
+        when(nativePort.eligibility(any(),anyString())).thenAnswer(call->
+                "c".equals(((Current)call.getArgument(0)).frozen().target("story").executor().agentId()) ? Eligibility.READY : Eligibility.NOT_ELIGIBLE);
         var input=new cn.jia.agent.service.AgentTaskExecutionGrantService.AuthorizedInput("file",1,"INPUT","text/plain",10,"a".repeat(64));
         var facts=new TeamMaterials.Facts(8,1,"req","cat",List.of(input)); when(materials.facts(s,root)).thenReturn(facts);
         var alt=actor("story","c",3); var pick=new TeamCandidates.Pick("story","c");
@@ -108,6 +111,21 @@ class TeamReplacementMySqlTest extends SkillManagementMySqlFixture {
         when(billing.reassign(eq(s.billing()),eq("payer"),eq(1L),eq(r.allocationDigest()),eq("quote"),anyString()))
                 .thenReturn(new TeamBilling.Receipt("reserve",2,"c".repeat(64),160,TeamBilling.State.HELD,null));
         service=new TeamReplacement(authority,policy,store,plans,candidates,materials,signing,ops,graph,work,members,grants,db);
+    }
+    @Test void projectedTeamDenialDoesNotSupersedeOrReassign() {
+        var preview=service.post(s,"payer","SWAP_PREVIEW","preview-ready-001",request("c"));
+        var confirm=new HashMap<>(request("c")); confirm.remove("targets");
+        confirm.put("changeId",preview.get("changeId")); confirm.put("changeDigest",preview.get("changeDigest"));
+        for (var denial:List.of(Eligibility.NOT_ELIGIBLE,Eligibility.BUDGET_EXCEEDED)) {
+            doReturn(denial).when(nativePort).eligibility(any(),eq("merge"));
+            assertEquals(denial.name(),assertThrows(TeamFailure.class,()->service.post(s,"payer","SWAP_CONFIRM","confirm-ready-001",confirm)).code());
+            assertEquals(denial.name(),assertThrows(TeamFailure.class,()->service.automatic(c,List.of("shots"))).code());
+            assertNull(store.operation(s,"payer","SWAP_CONFIRM","confirm-ready-001"));
+            assertEquals(c.run(),store.run(s));
+            assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM probe",Integer.class));
+        }
+        verifyNoInteractions(graph,grants);
+        verify(billing,never()).reassign(any(),anyString(),anyLong(),anyString(),anyString(),anyString());
     }
     @Test void priceRefusalRollsBackPublishedProbeThenAuthorizedSwapRebindsSameLead() {
         price=58;

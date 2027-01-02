@@ -54,8 +54,14 @@ public interface TeamBilling {
 
     /** Separate metering budget, not a second user charge. Execution id is unique; no retry on UNKNOWN. */
     interface Usage {
-        /** Advisory read only; reserve must repeat the checks under the budget lock. */
-        default boolean available(TaskBillingService.Task task, boolean finalNode, long maxCostMicros) { return false; }
+        enum Headroom { AVAILABLE, UNAVAILABLE, EXCEEDED }
+        /** Advisory only. A closed gate or absent hold is not proof of excess usage. */
+        default Headroom headroom(TaskBillingService.Task task, boolean finalNode, long maxCostMicros) {
+            return Headroom.UNAVAILABLE;
+        }
+        default boolean available(TaskBillingService.Task task, boolean finalNode, long maxCostMicros) {
+            return headroom(task,finalNode,maxCostMicros)==Headroom.AVAILABLE;
+        }
         /** First reservation freezes the server's metering policy for this execution. */
         void reserve(TaskBillingService.Task task, String executionId, boolean finalNode, long maxCostMicros);
         /** Only the first successful consumer can cross the gateway. */

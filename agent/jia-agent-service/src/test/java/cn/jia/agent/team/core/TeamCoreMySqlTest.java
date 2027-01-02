@@ -10,6 +10,7 @@ import cn.jia.agent.service.impl.AgentLegacyTaskCompatibilityService;
 import cn.jia.agent.service.impl.AgentTaskMutationTransactionImpl;
 import cn.jia.agent.service.impl.team.core.*;
 import cn.jia.agent.service.impl.team.dispatch.*;
+import cn.jia.agent.service.impl.team.dispatch.DispatchPorts.Eligibility;
 import cn.jia.agent.skill.SkillManagementMySqlFixture;
 import cn.jia.agent.team.*;
 import cn.jia.economy.task.TeamBilling;
@@ -686,7 +687,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         when(policy.provider(TeamPorts.Dispatch.class)).thenReturn(dispatch);
         when(policy.provider(DispatchPorts.Native.class)).thenReturn(gateway);
         when(policy.provider(DispatchPorts.Close.class)).thenReturn(close);
-        when(gateway.eligible(any(),anyString())).thenReturn(true);
+        when(gateway.eligibility(any(),anyString())).thenReturn(Eligibility.READY);
         return story;
     }
     private TeamState.Current failedMerge() {
@@ -709,8 +710,7 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         assertEquals(3,count("work")); assertEquals(1,count("HELD"));
         assertEquals(before.run().planId(),operations.lookup(S,PAYER,"CONFIRM",CONFIRM).get("planId"));
     }
-    @Test void removedContributorCannotSupersedePendingDeliveryOnRevision() {
-        var story=signedDrafts();
+    private TeamAccess.Revision submitMerge() {
         var delivery=new TeamAccess.Delivery("delivery-1","1",HASH);
         access.locked(S,(root,c)->{
             items.get(c.ref("merge").workItemId()).setStatus("submitted");
@@ -719,7 +719,41 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
             return null;
         });
         var before=access.locked(S,(root,c)->c);
-        var action=new TeamAccess.Revision(before.run().planId(),1,before.run().controlVersion(),delivery,List.of("merge"),"调整统一措辞");
+        return new TeamAccess.Revision(before.run().planId(),1,before.run().controlVersion(),delivery,List.of("merge"),"调整统一措辞");
+    }
+    @Test void revisionKeepsDeliveryWhenExecutionIsOfflineOrOverLimit() {
+        signedDrafts(); var action=submitMerge(); var before=access.locked(S,(root,c)->c);
+        clearInvocations(money);
+        for (var denial:List.of(Eligibility.NOT_ELIGIBLE,Eligibility.BUDGET_EXCEEDED)) {
+            when(gateway.eligibility(before,"merge")).thenReturn(denial);
+            assertEquals(denial.name(),assertThrows(TeamFailure.class,()->access.revise(S,PAYER,"owner-thread","revision-001",action)).code());
+            assertOriginalGeneration(before,"TEAM_REVISION_V1","revision-001");
+            assertEquals(action.deliveryRef(),tasks.snapshot(S,PAYER).get("deliveryRef"));
+        }
+        verifyNoInteractions(close,money);
+    }
+    @Test void recoveryRechecksExecutionAfterRefusalWithoutReplacingTheHold() {
+        signedDrafts(); var before=failedMerge(); clearInvocations(money,gateway);
+        var wrong=Map.<String,Object>of("planId",before.run().planId(),"generation","1",
+                "controlVersion",Long.toString(before.run().controlVersion()),"action","RECOVER_FAILED","targetNodeIds",List.of("shots"));
+        assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->tasks.post(S,PAYER,"CONTROL","recover-failed-001","",wrong)).code());
+        verifyNoInteractions(gateway); assertOriginalGeneration(before,"CONTROL","recover-failed-001");
+        for (var denial:List.of(Eligibility.NOT_ELIGIBLE,Eligibility.BUDGET_EXCEEDED)) {
+            when(gateway.eligibility(before,"merge")).thenReturn(denial);
+            assertFalse(dispatch.recoverable(before));
+            assertEquals(denial.name(),assertThrows(TeamFailure.class,()->recoverMerge(before)).code());
+            assertOriginalGeneration(before,"CONTROL","recover-failed-001");
+        }
+        verifyNoInteractions(close,money);
+        when(gateway.eligibility(before,"merge")).thenReturn(Eligibility.READY);
+        clearInvocations(gateway);
+        assertEquals("2",recoverMerge(before).get("generation"));
+        verify(gateway).eligibility(before,"merge");
+        verify(close).carry(before,2,List.of("merge")); verifyNoInteractions(money);
+    }
+    @Test void removedContributorCannotSupersedePendingDeliveryOnRevision() {
+        var story=signedDrafts(); var action=submitMerge(); var delivery=action.deliveryRef();
+        var before=access.locked(S,(root,c)->c);
         story.setMemberStatus("removed"); clearInvocations(workspace,links,gateway,close,money,members);
         assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->access.revise(S,PAYER,"owner-thread","revision-001",action)).code());
         verify(members).findByTaskAndAgentForUpdate("0","client","buyer","task","a");

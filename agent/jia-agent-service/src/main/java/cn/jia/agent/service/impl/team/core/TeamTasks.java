@@ -131,10 +131,9 @@ public class TeamTasks {
         switch (action) {
             case "RECOVER_FAILED" -> {
                 var dispatch=policy.provider(TeamPorts.Dispatch.class);
-                if (!"blocked".equals(root.getRewardStatus()) || r.paused() || !dispatch.recoverable(c) || authority.pending(s,r.generation()).isPresent()) throw stale();
-                var failed=c.refs().stream().filter(ref->"failed".equals(work.findByTaskAndWorkItemId(s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),ref.workItemId()).getStatus()))
-                        .map(NodeRef::nodeId).sorted().toList();
-                if (!failed.equals(names(m,"targetNodeIds"))) throw stale();
+                // The locked dispatch graph checks the exact failed set and current eligibility.
+                // recoverable() is a snapshot hint; calling it here loses the refusal reason.
+                var failed=names(m,"targetNodeIds");
                 dispatch.recover(c,failed);
                 next=authority.rebased(c,failed);
             }

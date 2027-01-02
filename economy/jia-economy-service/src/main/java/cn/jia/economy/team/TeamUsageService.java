@@ -67,33 +67,35 @@ public class TeamUsageService implements TeamBilling.Usage {
         return u;
     }
 
-    private boolean fits(TeamStore s,Control policy,LocalDate day,boolean last,long amount,boolean locked) {
+    private Headroom headroom(TeamStore s,Control policy,LocalDate day,boolean last,long amount,boolean locked) {
         policy.requireLimits();
-        if (!policy.dispatch() || policy.tripped() || amount<=0 || amount>policy.callLimit()) return false;
+        if (!policy.dispatch() || policy.tripped() || amount<=0) return Headroom.UNAVAILABLE;
+        if (amount>policy.callLimit()) return Headroom.EXCEEDED;
         String lock = locked ? " FOR UPDATE" : "";
         var rows = db.query("SELECT reserved_micros,actual_micros FROM economy_team_usage WHERE " + ROOT + lock,
                 (r,i)->valueOf(r.getObject(2,Long.class)==null ? r.getLong(1) : r.getLong(2)),
                 s.tenant,s.client,s.task.ownerJiacn(),s.task.taskId());
         // A FINAL reservation spends the protected slice, not a second copy of it.
         BigDecimal required = valueOf(amount).add(valueOf(last ? 0 : policy.finalFloor()));
-        if (rows.stream().reduce(required,BigDecimal::add).compareTo(valueOf(policy.taskLimit()))>0) return false;
+        if (rows.stream().reduce(required,BigDecimal::add).compareTo(valueOf(policy.taskLimit()))>0) return Headroom.EXCEEDED;
         var days = db.query("SELECT pending_micros,spent_micros FROM economy_team_day WHERE " + SCOPE + " AND utc_day=?" + lock,
                 (r,i)->new Day(r.getBigDecimal(1),r.getBigDecimal(2)),s.tenant,s.client,day);
         var totals = days.isEmpty() ? new Day(BigDecimal.ZERO,BigDecimal.ZERO) : days.getFirst();
-        return totals.pending().signum()>=0 && totals.spent().signum()>=0
-                && totals.spent().add(totals.pending()).add(required).compareTo(valueOf(policy.dailyLimit()))<=0;
+        if (totals.pending().signum()<0 || totals.spent().signum()<0) return Headroom.UNAVAILABLE;
+        return totals.spent().add(totals.pending()).add(required).compareTo(valueOf(policy.dailyLimit()))<=0
+                ? Headroom.AVAILABLE : Headroom.EXCEEDED;
     }
 
     @Override @Transactional(propagation=Propagation.MANDATORY,readOnly=true)
-    public boolean available(Task task,boolean finalNode,long amount) {
+    public Headroom headroom(Task task,boolean finalNode,long amount) {
         try {
             var s = new TeamStore(db,gate,task,true);
             var policy = s.control("");
             var quotes = db.query("SELECT quote_id FROM economy_task_charge WHERE " + ROOT + " AND state='HELD'",
                     (r,i)->r.getString(1),s.tenant,s.client,task.ownerJiacn(),task.taskId());
-            return quotes.size()==1 && quotes.getFirst()!=null && quotes.getFirst().startsWith("tq_team_")
-                    && fits(s,policy,LocalDate.now(clock),finalNode,amount,false);
-        } catch (TaskBillingException | EconomyPostingException denied) { return false; }
+            if (quotes.size()!=1 || quotes.getFirst()==null || !quotes.getFirst().startsWith("tq_team_")) return Headroom.UNAVAILABLE;
+            return headroom(s,policy,LocalDate.now(clock),finalNode,amount,false);
+        } catch (TaskBillingException | EconomyPostingException denied) { return Headroom.UNAVAILABLE; }
     }
 
     @Override public void reserve(Task task,String executionId,boolean finalNode,long amount) {
@@ -108,7 +110,7 @@ public class TeamUsageService implements TeamBilling.Usage {
             return;
         }
         LocalDate day = LocalDate.now(clock);
-        conflict(fits(s,policy,day,finalNode,amount,true));
+        conflict(headroom(s,policy,day,finalNode,amount,true)==Headroom.AVAILABLE);
         db.update("INSERT INTO economy_team_day(tenant_id,client_id,utc_day,pending_micros,spent_micros) VALUES(?,?,?,?,0)"
                 + " ON DUPLICATE KEY UPDATE pending_micros=pending_micros+?",s.tenant,s.client,day,amount,amount);
         s.write("INSERT INTO economy_team_usage(tenant_id,client_id,owner_jiacn,task_id,execution_id,allocation_revision,"
