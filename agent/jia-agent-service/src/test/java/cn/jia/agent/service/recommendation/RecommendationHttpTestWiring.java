@@ -16,6 +16,9 @@ import static org.junit.jupiter.api.Assertions.*;
 public final class RecommendationHttpTestWiring implements AutoCloseable {
     private final ElasticsearchClient client;
     private final CapabilityIndexWriter writer;
+    private final String cluster;
+    // Serial cases share a private cluster, not documents. Keep the real mapping and both aliases.
+    private final String index = CapabilityIndexWriter.GENERATION + "-fixture-" + java.util.UUID.randomUUID();
     private final TaskFeatureEncoder.Identity id = new TaskFeatureEncoder.Identity("rec-http-fixture","text-embedding-3-small",1024);
     public final AtomicInteger encodes=new AtomicInteger();
     public volatile boolean slowQuery,failQuery;
@@ -47,14 +50,17 @@ public final class RecommendationHttpTestWiring implements AutoCloseable {
     }
     public RecommendationHttpTestWiring(AgentService agents,SkillManagementService skills,RecommendationMaterials materials,
             AgentTaskRootObservation roots,java.util.function.Consumer<String> checkQuery)throws Exception {
-        int port=Integer.parseInt(System.getProperty("cyf.capabilityEsPort"));String cluster=System.getProperty("cyf.capabilityEsCluster");
+        int port=Integer.parseInt(System.getProperty("cyf.capabilityEsPort"));
+        cluster=System.getProperty("cyf.capabilityEsCluster");
         assertTrue(port>=1024 && port<=65535 && port!=9200 && port!=9300);assertTrue(cluster.matches("cyf-rb-fixture-[a-f0-9]{32}"));
-        stats=java.net.URI.create("http://127.0.0.1:"+port+"/"+CapabilityIndexWriter.GENERATION+"/_stats/search");
+        stats=java.net.URI.create("http://127.0.0.1:"+port+"/"+index+"/_stats/search");
         client=ElasticsearchClient.of(b->b.host("http://127.0.0.1:"+port).useCompression(false));
         try {
             var info=client.info();assertEquals(cluster,info.clusterName());assertEquals("9.3.0",info.version().number());
-            for(String name:List.of(CapabilityIndexWriter.GENERATION,CapabilityIndexWriter.GENERATION+"_write",CapabilitySearch.INDEX))assertFalse(client.indices().exists(b->b.index(name)).value());
-            try(var mapping=Objects.requireNonNull(getClass().getResourceAsStream("/elasticsearch/agent-capability-evidence-v1.json"))){client.indices().create(b->b.index(CapabilityIndexWriter.GENERATION).withJson(mapping));}
+            assertIndexAbsent();
+            try(var mapping=Objects.requireNonNull(getClass().getResourceAsStream("/elasticsearch/agent-capability-evidence-v1.json"))) {
+                assertTrue(client.indices().create(b->b.index(index).withJson(mapping)).acknowledged());
+            }
             var factory=new DefaultListableBeanFactory();factory.registerSingleton("es",client);var clients=factory.getBeanProvider(ElasticsearchClient.class);writer=new CapabilityIndexWriter(clients);
             var encoder=new TaskFeatureEncoder(){public Identity identity(){return id;}public Vector encode(String text){checkQuery.accept(text);encodes.incrementAndGet();if(slowQuery){try{Thread.sleep(4000);}catch(InterruptedException e){Thread.currentThread().interrupt();throw new AssertionError(e);}if(failQuery)throw new TaskFeatureEncoder.Unavailable();}return vector();}};
             registry.observationConfig().observationHandler(new io.micrometer.observation.ObservationHandler<io.micrometer.observation.Observation.Context>(){
@@ -68,7 +74,10 @@ public final class RecommendationHttpTestWiring implements AutoCloseable {
             });
             var reg=java.util.Optional.of(registry);
             controller=new AssigneeRecommendationController(new AssigneeRecommendationService(agents,skills,materials,new TaskQueryVectors(encoder,256,8,Duration.ofMinutes(10),reg),new CapabilitySearch(clients,reg),roots,reg));
-        }catch(Exception|Error failure){try{client.close();}catch(Exception cleanup){failure.addSuppressed(cleanup);}throw failure;}
+        } catch(Exception|Error failure) {
+            // A failed admission or ambiguous creation must never clean up someone else's index.
+            try(client; statsClient) { throw failure; }
+        }
     }
     /** Real candidate, skill and workspace reads. No documents, embedding transport or shared search. */
     public static ReadOnlyRecommendation offline(AgentTaskRootObservation roots, AgentService agents,
@@ -130,7 +139,7 @@ public final class RecommendationHttpTestWiring implements AutoCloseable {
     public void awaitScheduledIndex(boolean vectors) throws Exception {
         enableSkillVectors=vectors;
         long deadline=System.nanoTime()+Duration.ofSeconds(45).toNanos();
-        while (client.count(b->b.index(CapabilityIndexWriter.GENERATION).query(q->q.exists(
+        while (client.count(b->b.index(index).query(q->q.exists(
                 e->e.field(vectors ? "encoded" : "evidence_key")))).count()==0) {
             assertTrue(System.nanoTime()<deadline,"No searchable scheduled skill (vectors="+vectors+")");
             Thread.sleep(250);
@@ -144,7 +153,7 @@ public final class RecommendationHttpTestWiring implements AutoCloseable {
         var docs=CapabilityDocuments.purposes(tenant,clientId,agent,skills.indexableSkillPurposes(tenant,clientId,agent),id);
         assertEquals(1,docs.size());String current=docs.getFirst().doc().id();
         long deadline=System.nanoTime()+Duration.ofSeconds(45).toNanos();
-        while(client.count(b->b.index(CapabilityIndexWriter.GENERATION).query(q->q.bool(filter->filter
+        while(client.count(b->b.index(index).query(q->q.bool(filter->filter
                 .filter(f->f.ids(ids->ids.values(current))).filter(f->f.exists(e->e.field("encoded")))))).count()==0) {
             assertTrue(System.nanoTime()<deadline,"Current skill revision was not indexed by the resident queue");
             Thread.sleep(250);
@@ -166,7 +175,18 @@ public final class RecommendationHttpTestWiring implements AutoCloseable {
         var docs=CapabilityDocuments.purposes(tenant,clientId,agent,skills.indexableSkillPurposes(tenant,clientId,agent),id);
         assertEquals(1,docs.size());writer.publishVector(docs.getFirst().doc(),vector());
     }
-    public long documentCount()throws Exception{return client.count(b->b.index(CapabilityIndexWriter.GENERATION)).count();}
-    public void refresh()throws Exception{client.indices().refresh(b->b.index(CapabilityIndexWriter.GENERATION));}
-    public void close()throws Exception{try{client.close();}finally{statsClient.close();}}
+    public long documentCount()throws Exception{return client.count(b->b.index(index)).count();}
+    public void refresh()throws Exception{client.indices().refresh(b->b.index(index));}
+    private void assertIndexAbsent() throws Exception {
+        for(String name:List.of(index, CapabilityIndexWriter.GENERATION, CapabilityIndexWriter.GENERATION+"_write", CapabilitySearch.INDEX))
+            assertFalse(client.indices().exists(b->b.index(name)).value(), name);
+    }
+    @Override public void close() throws Exception {
+        try(client; statsClient) {
+            assertEquals(cluster, client.info().clusterName());
+            assertTrue(client.indices().delete(b->b.index(index)).acknowledged());
+            assertIndexAbsent();
+            System.out.println("RECOMMEND_INDEX_RELEASED " + index);
+        }
+    }
 }
