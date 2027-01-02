@@ -5,6 +5,7 @@ import cn.jia.agent.dao.AgentRuntimeV1InstallationDao;
 import cn.jia.agent.dao.impl.AgentCommandRecoveryDaoImpl;
 import cn.jia.agent.dao.impl.AgentCommandTransportDaoImpl;
 import cn.jia.agent.entity.AgentRawCommandDispatchResult;
+import cn.jia.agent.entity.AgentRuntimeV1SessionResponse;
 import cn.jia.agent.hosting.HostingRentHttp.Actor;
 import cn.jia.agent.hosting.HostingRentWorkAdmission;
 import cn.jia.agent.mapper.*;
@@ -24,6 +25,9 @@ import cn.jia.task.mapper.ScheduledWorkMapper;
 import cn.jia.task.scheduling.*;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import java.io.ByteArrayOutputStream;
@@ -120,12 +124,46 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
         return provider;
     }
     @FunctionalInterface interface Check { void run() throws Exception; }
+    // Use the same issued native session as the registered channel, not the owner's browser identity.
+    record NativeInstall(MockMvc mvc, AgentRuntimeV1SessionResponse session) {
+        private org.springframework.mock.web.MockHttpServletResponse send(MockHttpServletRequestBuilder request, String id,
+                int status) throws Exception {
+            var reply=mvc.perform(request.header("X-Request-Id",id)
+                    .header("Authorization",session.scheme()+" "+session.sessionToken())
+                    .header("X-Agent-Id",session.canonicalAgentId()).header("X-Agent-Installation-Id",session.installationId())
+                    .header("X-Agent-Host-Id",session.hostId()).header("X-Agent-Runtime-Id",session.runtimeInstanceId())
+                    .header("X-Agent-Session-Generation",Long.toString(session.sessionGeneration()))).andReturn().getResponse();
+            assertEquals(status,reply.getStatus());assertEquals("private, no-store",reply.getHeader("Cache-Control"));
+            return reply;
+        }
+        byte[] download(String path) throws Exception {
+            var reply=send(MockMvcRequestBuilders.get(path),UUID.randomUUID().toString(),200);
+            assertEquals("application/octet-stream",reply.getContentType());assertEquals("nosniff",reply.getHeader("X-Content-Type-Options"));
+            var archive=reply.getContentAsByteArray();assertEquals(Integer.toString(archive.length),reply.getHeader("Content-Length"));
+            return archive;
+        }
+        void expectDenied(String path) throws Exception {
+            var reply=send(MockMvcRequestBuilders.get(path),UUID.randomUUID().toString(),403);
+            var error=read(reply.getContentAsByteArray(),null);
+            assertEquals("SKILL_DOWNLOAD_FORBIDDEN",error.get("code"));assertNull(error.get("data"));
+        }
+        Map<String,Object> submit(Map<String,Object> result) throws Exception {
+            String id=UUID.randomUUID().toString();
+            var request=MockMvcRequestBuilders.post("/internal/agent/skill-management/results").contentType("application/json")
+                    .content(bytes(map("protocolVersion",1,"requestId",id,"data",result)));
+            var envelope=read(send(request,id,200).getContentAsByteArray(),"HttpSuccess");
+            assertEquals(id,envelope.get("requestId"));assertEquals("E0",envelope.get("code"));
+            var receipt=object(envelope.get("data"));validate("ResultReceipt",receipt);return receipt;
+        }
+    }
+
     final class Provider {
         private final Queue<byte[]> sent=new ArrayDeque<>();
         private final AgentRuntimeAuthenticationService.Receipt receipt;
         private final String socket;
         private final Actor actor;
         private Channel channel;
+        private NativeInstall nativeHttp;
         int frameCount() { return channel.frames().size(); }
         void exchangeDiscussion(int start,Map<String,String> expected) throws Exception {
             channel.peer().exchangeDiscussion(handler,channel.session(),channel.frames(),start,expected);
@@ -171,7 +209,7 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
             var result=read(Base64.getDecoder().decode(text(rows.get(1),"wireBase64")),"Result");
             var evidence=object(object(result.get("data")).get("evidence"));
             assertEquals(outcome,evidence.get("outcome"),()->"Runtime reason: "+evidence.get("reasonCode"));
-            var accepted=skills.result(proof,result);assertEquals(accepted,skills.result(proof,result));
+            var accepted=nativeHttp.submit(result);assertEquals(accepted,nativeHttp.submit(result));
             assertEquals(result.get("messageId"),accepted.get("correlationId"));
             assertEquals("ACCEPTED",object(accepted.get("data")).get("receiptStatus"));
             var observed=declaration(rows);
@@ -189,18 +227,23 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
             InstalledPurposeHttpFixture.register(catalog,auth,socket,receipt,empty);
             return actor;
         }
-        MeasuredCostProfile activate(Published product,OrdinaryScopePricing pricing,SkillManagementNodePeer peer,String id,long binding) throws Exception {
+        MeasuredCostProfile activate(Published product,OrdinaryScopePricing pricing,SkillManagementNodePeer peer,
+                String id,long binding,NativeInstall http) throws Exception {
+            nativeHttp=http;
             var offer=product.offer();
             CapabilityQuoteSpec spec=pricing.spec;
             String agent=receipt.agentId();var proof=auth.currentRegisteredProof(actor.tenantId(),actor.clientId(),agent);
             var prepare=next("PREPARE",id);
-            var target=object(object(read(prepare,"Command").get("data")).get("target"));
-            String installation=text(target,"skillInstallationId");var downloaded=new ByteArrayOutputStream();
-            skills.writePackage(proof,installation,length->downloaded);assertArrayEquals(product.archive(),downloaded.toByteArray());
+            var command=object(read(prepare,"Command").get("data"));var target=object(command.get("target"));
+            String installation=text(target,"skillInstallationId"),path=text(command,"downloadPath");
+            assertEquals("/internal/agent/skill-installations/"+installation+"/package",path);
+            byte[] downloaded=nativeHttp.download(path);assertArrayEquals(product.archive(),downloaded);
             String digest=offer.packageSha256();assertEquals(digest,target.get("packageSha256"));assertEquals(offer.productVersionId(),target.get("productVersionId"));
-            peer.call(map("op","putPackage","skillInstallationId",installation,"base64",Base64.getEncoder().encodeToString(downloaded.toByteArray())));
+            peer.call(map("op","putPackage","skillInstallationId",installation,"base64",Base64.getEncoder().encodeToString(downloaded)));
             assertTrue(deliver(peer,prepare,"PREPARED",proof).skills().isEmpty());
             var live=deliver(peer,next("ACTIVATE",id),"APPLIED",proof);
+            nativeHttp.expectDenied(path); // The original PREPARE package grant has expired.
+            System.out.println("NATIVE_INSTALL download=1 results=2 replay=2 expiredDenied=1");
             assertTrue(skills.citableSkillPurposes(actor.tenantId(),actor.clientId(),agent).isEmpty());
             assertEquals(1,live.skills().size());var fact=live.skills().getFirst();
             assertEquals(installation,fact.skillInstallationId());assertEquals(digest,fact.packageSha256());

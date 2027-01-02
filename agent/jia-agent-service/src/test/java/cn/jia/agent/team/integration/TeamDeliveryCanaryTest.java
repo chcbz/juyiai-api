@@ -3134,6 +3134,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         System.out.println("COLD_HALL external=2 evidence=0 options=0 fallbackWen=1 encodes=0 charges=0");
         return cold;
     }
+    private AgentRuntimeV1SessionResponse nativeSession(String agent) {
+        return sessions.stream().map(row->(AgentRuntimeV1SessionResponse)row.get("session"))
+                .filter(session->session.canonicalAgentId().equals(agent)).findFirst().orElseThrow();
+    }
     private cn.jia.agent.skill.quote.MeasuredCostProfile installProvider(ManagedOrderSkill.Provider node,String agent,
             ManagedOrderSkill.Published product,cn.jia.chat.handler.SkillManagementNodePeer peer,Path root) throws Exception {
         var actor=node.registerEmpty(peer,root);
@@ -3141,7 +3145,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(provider(agent),owner);assertNotEquals(owner,other);
         var controller=new cn.jia.agent.api.SkillMarketplaceController(management.marketplace);
         controller.setManagement(management.skills);
-        var client=new PointClient(controller);
+        var client=new PointClient(controller,new cn.jia.agent.api.SkillPackageController(management.skills),
+                new cn.jia.agent.api.SkillManagementResultController(management.skills));
         var flags=client.call("/economy/capabilities",null,null,owner,user,200,"E0");
         assertTrue(flags.path("skillMarketplaceEnabled").asBoolean());assertTrue(flags.path("economyPreviewEnabled").asBoolean());
         var catalog=client.call("/agent/skill-products",null,null,owner,user,200,"E0");
@@ -3179,7 +3184,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(change,client.call(changes,"install-order",create,owner,user,202,"E0"));
 
         String id=change.path("skillChangeId").asText();
-        var installed=node.activate(product,pricing,peer,id,binding(agent));
+        String installation=change.path("target").path("skillInstallationId").asText();
+        assertFalse(installation.isBlank());
+        var otherRuntime=new ManagedOrderSkill.NativeInstall(client.mvc,nativeSession(agent.equals(SKILLED)?SECOND_AGENT:SKILLED));
+        otherRuntime.expectDenied("/internal/agent/skill-installations/"+installation+"/package");
+        var installed=node.activate(product,pricing,peer,id,binding(agent),new ManagedOrderSkill.NativeInstall(client.mvc,nativeSession(agent)));
+        assertEquals(installation,installed.scopePattern().getFirst().installId());
         var after=client.call(list,null,null,owner,user,200,"E0").path("items");assertEquals(1,after.size());
         var current=after.get(0);var latest=current.path("latestChange");
         assertEquals(installed.scopePattern().getFirst().installId(),current.path("installed").path("skillInstallationId").asText());
