@@ -27,6 +27,24 @@ class TypedDeliberationSessionRegistryTest {
         assertFalse(registry.readyScopes(requested).contains(new cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope("0","client","owner-0","agent-0")));
     }
 
+    @Test void batchOnlyRequestsScopedRegistrationsAndDoesNotRetryMissingChannelById() {
+        var auth=org.mockito.Mockito.mock(cn.jia.agent.security.AgentRuntimeAuthenticationService.class);
+        registry.setRuntimeAuthentication(auth);
+        var raw=TypedDeliberationDeclarationTest.declaration("READY");
+        var requested=new java.util.HashSet<cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope>();
+        for(String id:java.util.List.of("a","b","outside")) {
+            registry.registerObserved(id,"tenant","provider","client",id,raw,
+                    ()->{throw new AssertionError("missing receipt must not use the direct check");},o->true);
+            registry.registerObserved("other-"+id,"other","provider","client",id,raw,()->true,o->true);
+            requested.add(new cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope(
+                    "tenant","client",id.equals("outside")?"other-owner":"provider",id));
+        }
+        assertTrue(registry.readyScopes(requested).isEmpty());
+        org.mockito.Mockito.verify(auth).observeRecommendationChannels(org.mockito.Mockito.eq("tenant"),
+                org.mockito.Mockito.eq("client"),org.mockito.Mockito.eq(java.util.Set.of("a","b")),org.mockito.Mockito.any());
+        org.mockito.Mockito.verifyNoMoreInteractions(auth);
+    }
+
     @Test void candidateAndAssignmentDoNotReuseAReplacedDeclaration() {
         var target = new cn.jia.agent.service.TaskDeliberationRuntimeLookup.Scope("tenant","client","owner","agent");
         var raw = TypedDeliberationDeclarationTest.declaration("READY");

@@ -1,9 +1,11 @@
 package cn.jia.chat.handler;
 
+import cn.jia.agent.security.AgentRuntimeAuthenticationService;
 import cn.jia.agent.service.TaskDeliberationRuntimeLookup;
 import cn.jia.agent.service.RecommendationCatalogLookup.Observation;
 import java.util.function.Predicate;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Set;
 import org.springframework.stereotype.Component;
 
@@ -34,6 +36,13 @@ public final class TypedDeliberationSessionRegistry implements cn.jia.agent.serv
     }
 
     private final ConcurrentHashMap<String, Session> sessions = new ConcurrentHashMap<>();
+    private static final Predicate<Observation> DIRECT_ONLY = ignored -> false;
+    private AgentRuntimeAuthenticationService authentication;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setRuntimeAuthentication(AgentRuntimeAuthenticationService authentication) {
+        this.authentication = Objects.requireNonNull(authentication);
+    }
 
     public void register(String sessionId, String tenantId, String ownerJiacn, String clientId,
             String agentId, Object rawDeclaration) {
@@ -42,7 +51,7 @@ public final class TypedDeliberationSessionRegistry implements cn.jia.agent.serv
 
     public void register(String sessionId, String tenantId, String ownerJiacn, String clientId,
             String agentId, Object rawDeclaration, BooleanSupplier currentBinding) {
-        registerObserved(sessionId,tenantId,ownerJiacn,clientId,agentId,rawDeclaration,currentBinding,ignored -> false);
+        registerObserved(sessionId,tenantId,ownerJiacn,clientId,agentId,rawDeclaration,currentBinding,DIRECT_ONLY);
     }
 
     public void registerObserved(String sessionId, String tenantId, String ownerJiacn, String clientId,
@@ -98,18 +107,41 @@ public final class TypedDeliberationSessionRegistry implements cn.jia.agent.serv
 
     @Override public Set<TaskDeliberationRuntimeLookup.Scope> readyScopes(Set<TaskDeliberationRuntimeLookup.Scope> requested) {
         if (requested.isEmpty()) return Set.of();
+        record Partition(String tenant, String client) {}
+        var batches = new HashMap<Partition,Set<String>>();
+        var pending = new HashMap<String,Session>();
         var ready = new HashMap<TaskDeliberationRuntimeLookup.Scope,Session>();
-        for (Session session : sessions.values()) {
+        for (var entry : sessions.entrySet()) {
+            var session = entry.getValue();
             var scope = session.scope();
             var target = new TaskDeliberationRuntimeLookup.Scope(scope.tenantId(), scope.clientId(), scope.ownerJiacn(), session.agentId());
-            if (!requested.contains(target) || !current(session)) continue;
-            // Count current sessions regardless of declaration: READY + UNAVAILABLE is ambiguous.
-            boolean uniqueReady = !ready.containsKey(target) && session.declaration().state() == TypedDeliberationDeclaration.State.READY;
-            ready.put(target, uniqueReady ? session : null);
+            if (!requested.contains(target)) continue;
+            if (session.observedBinding() == DIRECT_ONLY) {
+                if (current(session)) countCurrent(ready,target,session);
+                continue;
+            }
+            // Pin the declaration before storage reads. A replacement must wait for the next observation.
+            pending.put(entry.getKey(),session);
+            batches.computeIfAbsent(new Partition(scope.tenantId(),scope.clientId()), k -> new HashSet<>()).add(session.agentId());
         }
-        // A later binding check may block on storage while an earlier declaration is replaced.
+        if (authentication != null) batches.forEach((partition,ids) ->
+                authentication.observeRecommendationChannels(partition.tenant(),partition.client(),ids,(proof,channel) -> {
+                    var scope = proof.scope();
+                    var session = pending.get(key(channel.sessionId(),scope.agentId()));
+                    if (session == null || !session.scope().equals(new Scope(scope.tenantId(),scope.ownerJiacn(),scope.clientId()))) return;
+                    // A missing or stale receipt is not permission to retry by session ID alone.
+                    if (session.observedBinding().test(channel)) countCurrent(ready,new TaskDeliberationRuntimeLookup.Scope(
+                            scope.tenantId(),scope.clientId(),scope.ownerJiacn(),scope.agentId()),session);
+                }));
         ready.values().removeIf(session -> session == null || !stillRegistered(session));
         return Set.copyOf(ready.keySet());
+    }
+
+    private static void countCurrent(Map<TaskDeliberationRuntimeLookup.Scope,Session> ready,
+                                     TaskDeliberationRuntimeLookup.Scope target, Session session) {
+        // Count current sessions regardless of declaration: READY + UNAVAILABLE is ambiguous.
+        boolean uniqueReady = !ready.containsKey(target) && session.declaration().state() == TypedDeliberationDeclaration.State.READY;
+        ready.put(target, uniqueReady ? session : null);
     }
 
     /** Authentication has already excluded ambiguous channels. Still require this exact registration and live socket. */

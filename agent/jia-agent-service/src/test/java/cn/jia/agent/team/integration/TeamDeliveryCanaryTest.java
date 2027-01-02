@@ -291,6 +291,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var directory=mock(cn.jia.user.service.UserService.class);
         auth=transactional(new AgentRuntimeAuthenticationService(rows,installs,registry,identities,accounts,events,
                 new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT,CLIENT)),AgentRuntimeAuthenticationService.class);
+        ready.setRuntimeAuthentication(auth);
         var users=new HashMap<String,Integer>();
         for(String x:agents()) {
             String id="agt_"+x.repeat(32), inst="rti_"+x.repeat(32),host="host-"+x,boot="boot-"+x,own=provider(id);
@@ -4163,6 +4164,40 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         for(var row:rows.subList(1,3)) assertEquals("CAPABILITY_MISMATCH",row.get("unavailableReason"));
         assertEquals("GROUP_MEAN",((Map<?,?>)rows.getFirst().get("estimateSummary")).get("method"));
         return rows.getFirst();
+    }
+    @Test void ordinaryOrderBatchReadsBothProvidersAndRejectsSameIdReconnectUntilRedeclaration() throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
+        var online=Map.of(SKILLED,"online",SECOND_AGENT,"online");
+        var lost=Map.of(SKILLED,"online",SECOND_AGENT,"unavailable");
+        runtimeReads.set(0);installationReads.set(0);
+        assertRankedAvailability(online);
+        assertEquals(List.of(2,2),List.of(runtimeReads.get(),installationReads.get()),"one batch per observation");
+        var proof=auth.currentRegisteredProof(TENANT,CLIENT,SECOND_AGENT);
+        auth.disconnect("channel-a");
+        assertRankedAvailability(lost);
+        var next=auth.bind("channel-a",proof,()->true);
+        assertRankedAvailability(lost);
+        runtimeReads.set(0);installationReads.set(0);
+        var page=request("@"+taskPath()+"/assignee-candidates?pageSize=50","",null,OWNER,PAYER,200);
+        assertEquals(List.of(1,1),List.of(runtimeReads.get(),installationReads.get()),"picker uses the same batch");
+        var rows=(List<Map<String,Object>>)page.get("items");
+        assertEquals(2,rows.size());
+        for(var row:rows) assertEquals(lost.get(row.get("agentId")),row.get("availability"));
+        // Even a valid new receipt cannot preserve a declaration replaced during the final check.
+        var reads=new AtomicInteger();
+        ready.registerObserved("channel-a",TENANT,worker,CLIENT,SECOND_AGENT,discussionDeclaration(),
+                ()->{throw new AssertionError("unexpected per-session read");},o->{
+                    if (!(o instanceof AgentRuntimeAuthenticationService.RecommendationChannel observed)
+                            || !observed.issued(next) || !observed.matches("channel-a",TENANT,CLIENT,worker,SECOND_AGENT,next.runtimeInstanceId())) return false;
+                    if(reads.incrementAndGet()==2) registerDiscussion("channel-a",SECOND_AGENT,worker,next);
+                    return true;
+                });
+        assertRankedAvailability(lost);
+        assertEquals(2,reads.get());
+        assertRankedAvailability(online);
+        single.verifyReads().run();
+        assertUnsigned();
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_task_quote",Integer.class));
     }
     @Test void ordinaryOrderFinalPageWithdrawalInvalidatesFirstPageRecommendation() throws Exception {
         fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
