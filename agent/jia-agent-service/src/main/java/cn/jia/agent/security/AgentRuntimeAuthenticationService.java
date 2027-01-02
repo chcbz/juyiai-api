@@ -9,6 +9,7 @@ import cn.jia.agent.entity.AgentRuntimeV1InstallationEntity;
 import cn.jia.agent.entity.AgentRuntimeV1SessionRequest;
 import cn.jia.agent.entity.AgentRuntimeV1SessionResponse;
 import cn.jia.agent.service.AgentIdentityService;
+import cn.jia.agent.service.TaskDeliberationRuntimeLookup;
 import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import cn.jia.user.security.AccountSecurityService;
 import cn.jia.user.security.AccountSecuritySnapshot;
@@ -32,7 +33,8 @@ import java.util.regex.Pattern;
  * Local bindings prove channel liveness only, never ownership. No API-key execution fallback.
  */
 @Service
-public class AgentRuntimeAuthenticationService implements cn.jia.agent.service.AuthenticatedRuntimeOperation {
+public class AgentRuntimeAuthenticationService implements cn.jia.agent.service.AuthenticatedRuntimeOperation,
+        TaskDeliberationRuntimeLookup.Channels {
     private static final Pattern AGENT_REFERENCE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,99}");
     private static final SecureRandom RANDOM = new SecureRandom();
     private final AgentRuntimeDao runtimes;
@@ -274,6 +276,21 @@ public class AgentRuntimeAuthenticationService implements cn.jia.agent.service.A
         try {
             return matches.test(channel) && binding.connected().getAsBoolean() && bindings.get(binding.proof().scope())==binding;
         } finally { channel.observed=null; }
+    }
+
+    @Override public void observeDiscussionChannels(Set<TaskDeliberationRuntimeLookup.Scope> requested,
+                                                    TaskDeliberationRuntimeLookup.ChannelReader reader) {
+        record Partition(String tenant, String client) {}
+        var batches = new java.util.HashMap<Partition,Set<String>>();
+        for (var executor : requested) {
+            var partition = new Partition(executor.tenantId(),executor.clientId());
+            batches.computeIfAbsent(partition,k -> new java.util.HashSet<>()).add(executor.agentId());
+        }
+        batches.forEach((partition,ids) -> observeRecommendationChannels(partition.tenant(),partition.client(),ids,(proof,channel) -> {
+            var scope = proof.scope();
+            var executor = new TaskDeliberationRuntimeLookup.Scope(scope.tenantId(),scope.clientId(),scope.ownerJiacn(),scope.agentId());
+            if (requested.contains(executor)) reader.accept(executor,channel.sessionId(),channel);
+        }));
     }
 
     public void observeRecommendationChannels(String tenant, String client, Set<String> requested,

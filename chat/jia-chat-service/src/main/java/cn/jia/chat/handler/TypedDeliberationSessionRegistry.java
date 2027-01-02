@@ -1,6 +1,5 @@
 package cn.jia.chat.handler;
 
-import cn.jia.agent.security.AgentRuntimeAuthenticationService;
 import cn.jia.agent.service.TaskDeliberationRuntimeLookup;
 import cn.jia.agent.service.RecommendationCatalogLookup.Observation;
 import java.util.function.Predicate;
@@ -37,11 +36,11 @@ public final class TypedDeliberationSessionRegistry implements cn.jia.agent.serv
 
     private final ConcurrentHashMap<String, Session> sessions = new ConcurrentHashMap<>();
     private static final Predicate<Observation> DIRECT_ONLY = ignored -> false;
-    private AgentRuntimeAuthenticationService authentication;
+    private TaskDeliberationRuntimeLookup.Channels channels;
 
     @org.springframework.beans.factory.annotation.Autowired
-    public void setRuntimeAuthentication(AgentRuntimeAuthenticationService authentication) {
-        this.authentication = Objects.requireNonNull(authentication);
+    public void setDiscussionChannels(TaskDeliberationRuntimeLookup.Channels channels) {
+        this.channels = Objects.requireNonNull(channels);
     }
 
     public void register(String sessionId, String tenantId, String ownerJiacn, String clientId,
@@ -107,8 +106,7 @@ public final class TypedDeliberationSessionRegistry implements cn.jia.agent.serv
 
     @Override public Set<TaskDeliberationRuntimeLookup.Scope> readyScopes(Set<TaskDeliberationRuntimeLookup.Scope> requested) {
         if (requested.isEmpty()) return Set.of();
-        record Partition(String tenant, String client) {}
-        var batches = new HashMap<Partition,Set<String>>();
+        var targets = new HashSet<TaskDeliberationRuntimeLookup.Scope>();
         var pending = new HashMap<String,Session>();
         var ready = new HashMap<TaskDeliberationRuntimeLookup.Scope,Session>();
         for (var entry : sessions.entrySet()) {
@@ -122,17 +120,14 @@ public final class TypedDeliberationSessionRegistry implements cn.jia.agent.serv
             }
             // Pin the declaration before storage reads. A replacement must wait for the next observation.
             pending.put(entry.getKey(),session);
-            batches.computeIfAbsent(new Partition(scope.tenantId(),scope.clientId()), k -> new HashSet<>()).add(session.agentId());
+            targets.add(target);
         }
-        if (authentication != null) batches.forEach((partition,ids) ->
-                authentication.observeRecommendationChannels(partition.tenant(),partition.client(),ids,(proof,channel) -> {
-                    var scope = proof.scope();
-                    var session = pending.get(key(channel.sessionId(),scope.agentId()));
-                    if (session == null || !session.scope().equals(new Scope(scope.tenantId(),scope.ownerJiacn(),scope.clientId()))) return;
-                    // A missing or stale receipt is not permission to retry by session ID alone.
-                    if (session.observedBinding().test(channel)) countCurrent(ready,new TaskDeliberationRuntimeLookup.Scope(
-                            scope.tenantId(),scope.clientId(),scope.ownerJiacn(),scope.agentId()),session);
-                }));
+        if (channels != null && !targets.isEmpty()) channels.observeDiscussionChannels(targets,(target,sessionId,observation) -> {
+            var session = pending.get(key(sessionId,target.agentId()));
+            if (session == null || !session.scope().equals(new Scope(target.tenantId(),target.ownerJiacn(),target.clientId()))) return;
+            // A missing or stale receipt is not permission to retry by session ID alone.
+            if (session.observedBinding().test(observation)) countCurrent(ready,target,session);
+        });
         ready.values().removeIf(session -> session == null || !stillRegistered(session));
         return Set.copyOf(ready.keySet());
     }

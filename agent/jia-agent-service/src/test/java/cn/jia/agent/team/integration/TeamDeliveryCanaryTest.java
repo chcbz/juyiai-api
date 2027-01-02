@@ -291,7 +291,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var directory=mock(cn.jia.user.service.UserService.class);
         auth=transactional(new AgentRuntimeAuthenticationService(rows,installs,registry,identities,accounts,events,
                 new cn.jia.core.security.FixedTenantAdmissionPolicy(TENANT,CLIENT)),AgentRuntimeAuthenticationService.class);
-        ready.setRuntimeAuthentication(auth);
+        ready.setDiscussionChannels(auth);
         var users=new HashMap<String,Integer>();
         for(String x:agents()) {
             String id="agt_"+x.repeat(32), inst="rti_"+x.repeat(32),host="host-"+x,boot="boot-"+x,own=provider(id);

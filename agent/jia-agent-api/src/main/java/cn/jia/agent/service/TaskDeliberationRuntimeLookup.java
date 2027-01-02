@@ -7,6 +7,14 @@ import java.util.stream.Collectors;
  * Scope belongs to the resolved executor, which may differ from the task owner. */
 public interface TaskDeliberationRuntimeLookup {
     record Scope(String tenantId, String clientId, String ownerJiacn, String agentId) { }
+    /** Read-only, synchronous observations. A missing channel confers no readiness. */
+    interface Channels {
+        void observeDiscussionChannels(Set<Scope> requested, ChannelReader reader);
+    }
+    interface ChannelReader {
+        void accept(Scope executor, String sessionId, RecommendationCatalogLookup.Observation observation);
+    }
+
     boolean ready(Scope scope);
 
     /** Only for the currently observed authenticated socket. No session evidence implies no match. */
