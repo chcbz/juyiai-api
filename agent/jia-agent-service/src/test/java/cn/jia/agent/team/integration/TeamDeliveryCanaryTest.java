@@ -339,6 +339,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
 
     }
     private int phase(String phase) {return db.queryForObject("select count(*) from agent_team_attempt where phase=?",Integer.class,phase);}
+    // Standalone delivery fixtures have one launcher. A discovery-first run must opt in separately.
+    private String deliveryNode=System.getenv("CYF_GSS_NODE_BIN");
     private void poll() throws Exception { poll(false); }
     private void poll(boolean announceOnly) throws Exception {
         // The notice driver runs two isolated sessions per process, each with its own runtime root.
@@ -349,7 +351,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         } else poll(announceOnly,sessions,httpDirectory);
     }
     private void poll(boolean announceOnly,List<Map<String,Object>> providers,Path root) throws Exception {
-        var p=new ProcessBuilder(System.getenv("CYF_GSS_NODE_BIN"),Path.of(System.getenv("CYF_GSS_RUNTIME_TEST_SOURCE"),"conf/codex-bridge/test/fixtures/team-delivery-http.mjs").toString()).redirectError(ProcessBuilder.Redirect.DISCARD).redirectOutput(ProcessBuilder.Redirect.INHERIT).start();
+        var p=new ProcessBuilder(deliveryNode,Path.of(System.getenv("CYF_GSS_RUNTIME_TEST_SOURCE"),
+                "conf/codex-bridge/test/fixtures/team-delivery-http.mjs").toString()).redirectError(ProcessBuilder.Redirect.DISCARD).redirectOutput(ProcessBuilder.Redirect.INHERIT).start();
         try(var out=p.getOutputStream()){out.write(new ObjectMapper().writeValueAsBytes(Map.of("origin",origin,"sessions",providers,"root",root.toString(),"template",template(),"announceOnly",announceOnly,"dropConsumeAck",!announceOnly && dropConsumeAck)));}
         try {assertTrue(p.waitFor(60,TimeUnit.SECONDS)); assertEquals(0,p.exitValue());} finally {p.destroy();}
     }
@@ -2292,6 +2295,33 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     "All committed receipts must retire the Runtime journal entries");
         }
     }
+    // With a delivery launcher, refusal is a failed acceptance run, not a successful single-agent test.
+    private static String pairedDeliveryNode(int admitted,String discovery,String delivery) throws java.io.IOException {
+        if (delivery==null) {
+            if (admitted==2) throw new IllegalStateException("CYF_TEAM_DELIVERY_NODE_BIN required before team confirmation");
+            return null;
+        }
+        if (admitted!=2) throw new IllegalStateException("Both providers must be admitted for delivery");
+        Path executable=Path.of(delivery);
+        if (!executable.isAbsolute() || !Files.isRegularFile(executable) || !Files.isExecutable(executable)
+                || Files.isSameFile(executable,Path.of(discovery)))
+            throw new IllegalStateException("Delivery requires a separate controlled launcher");
+        return delivery;
+    }
+    @Test void dualInstallCannotSubstituteDiscoveryOrSingleRefundForDelivery(@org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+        var read=Files.createFile(root.resolve("discovery"));
+        var execute=Files.createFile(root.resolve("delivery"));
+        assertTrue(read.toFile().setExecutable(true,true));assertTrue(execute.toFile().setExecutable(true,true));
+        var alias=Files.createSymbolicLink(root.resolve("alias"),read);
+        for (int accepted:List.of(0,1)) {
+            assertNull(pairedDeliveryNode(accepted,read.toString(),null));
+            assertThrows(IllegalStateException.class,()->pairedDeliveryNode(accepted,read.toString(),execute.toString()));
+        }
+        assertThrows(IllegalStateException.class,()->pairedDeliveryNode(2,read.toString(),null));
+        for (var invalid:List.of(read,alias,root,root.resolve("missing")))
+            assertThrows(IllegalStateException.class,()->pairedDeliveryNode(2,read.toString(),invalid.toString()));
+        assertEquals(execute.toString(),pairedDeliveryNode(2,read.toString(),execute.toString()));
+    }
     // Separate owned ES fixture: both installs must be live before discovery on the original open two-input order.
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
     void indexedOrdinaryDualInstallBeforeTeamPreview(@org.junit.jupiter.api.io.TempDir Path root) throws Exception {
@@ -2329,11 +2359,15 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 var client=new PointClient();client.wallet(OWNER,PAYER,2000,0);
                 System.out.println("DUAL_PAIR inputs=2 installs=2 matched=2 wen=7,7 admitted="+confirmed.size()+" previews=2 grants=0 held=0");
                 assertPairEarnings(false);
-                if(confirmed.size()<2) {
+                deliveryNode=pairedDeliveryNode(confirmed.size(),System.getenv("CYF_GSS_NODE_BIN"),System.getenv("CYF_TEAM_DELIVERY_NODE_BIN"));
+                if(deliveryNode==null) {
                     verifyExplicitSingleAfterRefusal(client,id,prices.getLast());
                     assertPairEarnings(false);
                     System.out.println("DUAL_PAIR_EARNINGS posted=0 peerDenied=2");
                 } else {
+                    // Prove this launcher can announce both sessions with empty inboxes before reserving funds.
+                    poll(true);
+                    assertUnsigned();
                     var offer=confirmationFields(request("/operations/request","observed-route-RECOMMENDED",null,OWNER,PAYER,200));
                     assertEquals(preview().get("preferences"),offer.get("assignments"));
                     for(var price:prices) assertNotEquals(price.get("quoteId"),offer.get("quoteId"));
