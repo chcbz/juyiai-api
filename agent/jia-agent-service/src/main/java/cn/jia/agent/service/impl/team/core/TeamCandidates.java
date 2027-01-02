@@ -10,6 +10,7 @@ import cn.jia.agent.team.*;
 import cn.jia.agent.team.TeamState.*;
 import org.springframework.stereotype.Service;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import static cn.jia.agent.team.TeamFailure.*;
 import static cn.jia.agent.service.impl.team.core.TeamRequests.*;
@@ -20,10 +21,14 @@ public class TeamCandidates {
     public interface Route {
         boolean available(TeamScope scope,String template,TeamState.Target target);
         default boolean ready(TeamScope s,String template,Target target,TaskDeliberationRuntimeLookup runtime) {
-            return runtime.ready(scope(target.executor())) && available(s,template,target);
+            return observe(s,template,target,runtime).getAsBoolean();
+        }
+        /** Validate persistent evidence now. Only the live signal may be read again after a hold. */
+        default BooleanSupplier observe(TeamScope s,String template,Target target,TaskDeliberationRuntimeLookup runtime) {
+            return ()->runtime.ready(scope(target.executor())) && available(s,template,target);
         }
         /** Match each slot, then recheck the live executor once after the pricing read. */
-        record PreviewRoute(Predicate<Target> matches,java.util.function.BooleanSupplier current) {}
+        record PreviewRoute(Predicate<Target> matches,BooleanSupplier current) {}
         default Map<Executor,PreviewRoute> discover(TeamScope s,String template,Map<String,Executor> executors,
                                                        TaskDeliberationRuntimeLookup runtime) {
             var scopes=new HashSet<TaskDeliberationRuntimeLookup.Scope>();
@@ -108,21 +113,26 @@ public class TeamCandidates {
     public Pool pool(TeamScope s,TeamTemplates.Template template,Collection<Pick> required,int discover,boolean lock) {
         return pool(s,template,required,discover,lock?Check.LOCK:Check.DISCOVER);
     }
-    private enum Check { DISCOVER, LOCK, MANDATE_BINDINGS }
-    // An existing mandate must validate the entire durable scope even when a runtime is down.
-    // These bindings are not admission: requireMandateRuntime follows the digest check at both gates.
-    Pool lockMandateBindings(TeamScope s,TeamTemplates.Template template,Collection<Pick> required) {
-        return pool(s,template,required,0,Check.MANDATE_BINDINGS);
+    private enum Check { DISCOVER, LOCK, BINDINGS }
+    // Not admission: signing and mandate consumption check the durable scope before live registration.
+    Pool lockBindings(TeamScope s,TeamTemplates.Template template,Collection<Pick> required) {
+        return pool(s,template,required,0,Check.BINDINGS);
     }
     private static TaskDeliberationRuntimeLookup.Scope scope(Executor e) {
         return new TaskDeliberationRuntimeLookup.Scope(e.tenantId(),e.clientId(),e.ownerJiacn(),e.agentId());
     }
-    void requireMandateRuntime(TeamScope s,String template,List<Target> targets,List<Target> alternates) {
+    /** Return a transaction-local recheck of the same registrations, not a fresh choice of executors. */
+    Runnable requireRuntime(TeamScope s,String template,List<Target> targets,List<Target> alternates) {
         var route=teamPolicy.provider(Route.class);
+        var checks=new ArrayList<BooleanSupplier>();
         try {
-            for (var group:List.of(targets,alternates)) for (var target:group) {
-                if (!route.ready(s,template,target,runtime)) throw TeamReadinessPending.runtime();
-            }
+            for (var group:List.of(targets,alternates)) for (var target:group)
+                checks.add(route.observe(s,template,target,runtime));
+            Runnable recheck=()->{
+                for (var check:checks) if (!check.getAsBoolean()) throw TeamReadinessPending.runtime();
+            };
+            recheck.run();
+            return recheck;
         } catch (AgentTaskExecutionGrantException | AgentBizException | HostingRentApplicationException rejected) {
             throw stale();
         }
@@ -150,7 +160,7 @@ public class TeamCandidates {
             truncated=after!=null;
         }
         if (ids.isEmpty()) return new Pool(Map.of(),truncated);
-        boolean checkRuntime=check!=Check.MANDATE_BINDINGS;
+        boolean checkRuntime=check!=Check.BINDINGS;
         var route=checkRuntime?teamPolicy.provider(Route.class):null;
         try {
             var locked=new HashMap<String,TaskAssigneeAuthorityService.Target>();

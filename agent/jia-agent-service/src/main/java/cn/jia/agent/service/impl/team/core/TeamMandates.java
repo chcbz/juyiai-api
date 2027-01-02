@@ -48,7 +48,7 @@ public class TeamMandates implements TeamPorts.Recruitment {
         var replacement=map(m.get("replacementPolicy"));
         replacement(t,replacement,rules,true,now);
         var alt=picks(replacement,"alternates"); var all=new ArrayList<>(allowed); all.addAll(alt);
-        var pool=phase==Phase.CONSUME ? candidates.lockMandateBindings(s,t,all)
+        var pool=phase==Phase.CONSUME ? candidates.lockBindings(s,t,all)
                 : candidates.pool(s,t,all,0,phase==Phase.AUTHORIZE);
         var targets=pool.targets(allowed); var alternates=pool.targets(alt);
         var lead=targets.stream().filter(a->a.slot().equals(t.lead())).findFirst().orElseThrow();
@@ -143,7 +143,7 @@ public class TeamMandates implements TeamPorts.Recruitment {
                     || !proposal.template().equals(scope.template().id()))) throw expired();
             var permitted=scope.matches().stream().filter(x->proposal==null || assignments(x.targets()).equals(proposal.assignments())).toList();
             if (permitted.isEmpty()) throw expired();
-            candidates.requireMandateRuntime(s,scope.template().id(),scope.allowed(),scope.alternates());
+            candidates.requireRuntime(s,scope.template().id(),scope.allowed(),scope.alternates());
             // Narrow only complete, already authorized matches. Once quote publishes, any failure must roll back.
             var members=scope.allowed().stream().map(Target::member).toList();
             var offers=policy.billing().selectableOffers(s.billing(),scope.template().id(),members);

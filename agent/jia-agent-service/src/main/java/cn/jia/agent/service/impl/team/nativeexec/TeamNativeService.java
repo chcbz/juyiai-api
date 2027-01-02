@@ -22,6 +22,7 @@ import org.springframework.core.env.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.concurrent.TimeUnit;
 import static cn.jia.agent.team.TeamFailure.*;
@@ -119,10 +120,14 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
     @Override public boolean available(TeamScope scope,String template,Target target) {
         return newWorkPolicy(scope).test(target.executor()) && accepting(scope,template,target);
     }
-    @Override public boolean ready(TeamScope scope,String template,Target target,TaskDeliberationRuntimeLookup runtime) {
-        if (!newWorkPolicy(scope).test(target.executor())) return false;
+    @Override public BooleanSupplier observe(TeamScope scope,String template,Target target,TaskDeliberationRuntimeLookup runtime) {
+        if (!newWorkPolicy(scope).test(target.executor())) return ()->false;
         var proof=online(scope,template,target);
-        return proof!=null && auth.matchesCurrentChannel(proof,channel->readyOnChannel(session(proof),channel,template,runtime));
+        return current(proof==null?null:session(proof),template,runtime);
+    }
+    private BooleanSupplier current(Session observed,String template,TaskDeliberationRuntimeLookup runtime) {
+        return ()->observed!=null && auth.matchesObservedChannel(observed.subject(),observed.channel(),
+                channel->readyOnChannel(observed,channel,template,runtime));
     }
     private boolean readyOnChannel(Session session,AgentRuntimeAuthenticationService.RecommendationChannel channel,
                                    String template,TaskDeliberationRuntimeLookup runtime) {
@@ -154,8 +159,7 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
             if (!matches(e,proof) || !readyOnChannel(observed,channel,template,runtime)) return;
             String digest=routeDigest(proof.installationId(),proof.hostId());
             result.put(e,new PreviewRoute(t->PROTOCOL.equals(t.capabilityRevision()) && digest.equals(t.routeDigest()),
-                    ()->auth.matchesObservedChannel(observed.subject(),observed.channel(),
-                            live->readyOnChannel(observed,live,template,runtime))));
+                    current(observed,template,runtime)));
         });
         return result;
     }

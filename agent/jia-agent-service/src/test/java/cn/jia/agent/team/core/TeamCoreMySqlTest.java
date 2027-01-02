@@ -454,6 +454,50 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         assertEquals(false,tasks.post(S,PAYER,"PREVIEW","recommended-0004","",request).get("available"));
         assertEquals(0,count("work")); assertEquals(0,count("HELD"));
     }
+    private void withdrawDuringHold(Runnable withdraw) {
+        doAnswer(call->{
+            db.update("INSERT INTO probe VALUES ('HELD','one')");
+            withdraw.run();
+            return new TeamBilling.Receipt("reserve",1,HASH,160,TeamBilling.State.HELD,null);
+        }).when(money).hold(eq(S.billing()),eq(PAYER),eq("quote"),anyString());
+    }
+    private void assertSigningRolledBack() {
+        assertEquals(0,count("work")); assertEquals(0,count("HELD"));
+        assertNull(store.run(S)); assertFalse(store.marked(S));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_team_intent",Integer.class));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_task_execution_grant",Integer.class));
+        assertEquals("open",db.queryForObject("SELECT reward_status FROM agent_task_meta",String.class));
+    }
+    @Test void directConfirmationLosingDiscussionDuringHoldRollsBackButCommittedReplayStaysReadable() {
+        var manual=confirmBody();
+        var request=new HashMap<>(preview());request.remove("preferences");request.put("mode","RECOMMENDED");
+        var recommended=confirmBody(tasks.post(S,PAYER,"PREVIEW","auto-before-hold-01","",request));
+        var drop=new AtomicBoolean(true);
+        withdrawDuringHold(()->{ if (drop.get()) offlineAgents.add("b"); });
+        for (var body:List.of(manual,recommended)) {
+            offlineAgents.clear();
+            assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",body)).code());
+            assertTrue(offlineAgents.contains("b")); assertSigningRolledBack();
+            assertNull(store.operation(S,PAYER,"CONFIRM",CONFIRM));
+        }
+        drop.set(false); offlineAgents.clear();
+        var result=tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",recommended);
+        offlineAgents.addAll(List.of("a","b"));
+        assertEquals(result,tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",recommended));
+        assertEquals(result,operations.lookup(S,PAYER,"CONFIRM",CONFIRM));
+        verify(money,times(3)).hold(any(),anyString(),anyString(),anyString());
+        assertEquals(1,count("HELD")); assertEquals(3,count("work"));
+    }
+    @Test void delegatedTemplateLossDuringHoldPreservesMandateAndShortRetry() {
+        var id=(String)authorize(160).get("mandateId"); var before=store.mandate(S,id);
+        withdrawDuringHold(()->unavailableSlots.add("story"));
+        var hint=nextRecruit();
+        assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->recovery.process(hint)).code());
+        assertTrue(unavailableSlots.contains("story")); assertSigningRolledBack();
+        assertEquals(before,store.mandate(S,id)); assertTrue(recruitAt()>hint.at() && recruitAt()<before.expiresAt());
+        assertEquals(TeamWakeups.Outcome.SUPERSEDED,recovery.process(hint));
+        verify(money).hold(any(),anyString(),anyString(),anyString());
+    }
     @Test void interruptedHoldRollsBackThenSameKeyCommitsOnce() {
         var command=confirmBody(); assertEquals(0,count("HELD"));
         interrupt.set(true);

@@ -63,7 +63,9 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         when(auth.currentChannelIdentity(proof)).thenReturn(new Object());
         var channel=mock(AgentRuntimeAuthenticationService.RecommendationChannel.class);
         when(channel.sessionId()).thenReturn("session");
-        when(auth.matchesCurrentChannel(eq(proof),any())).thenAnswer(i->i.<Predicate<AgentRuntimeAuthenticationService.RecommendationChannel>>getArgument(1).test(channel));
+        var identity=auth.currentChannelIdentity(proof);
+        when(auth.matchesObservedChannel(eq(proof.scope()),same(identity),any())).thenAnswer(i->
+                i.<Predicate<AgentRuntimeAuthenticationService.RecommendationChannel>>getArgument(2).test(channel));
         doAnswer(i->{
             assertEquals(Map.of("actor",9L),i.<Map<String,Long>>getArgument(2));
             i.<BiConsumer<AgentRuntimeAuthenticationService.Proof,AgentRuntimeAuthenticationService.RecommendationChannel>>getArgument(3).accept(proof,channel);
@@ -77,24 +79,41 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         assertTrue(service.discover(s,template,all,runtime).isEmpty());
         when(runtime.readyForRecommendation(subject,"session",channel)).thenReturn(true);
         assertTrue(service.ready(s,template,target,runtime));
+        var signing=service.observe(s,template,target,runtime);
+        clearInvocations(teams,runtimes,auth);
+        assertTrue(signing.getAsBoolean());
+        verifyNoInteractions(teams,runtimes);
+        verify(auth,never()).currentRegisteredProof(anyString(),anyString(),anyString());
         clearInvocations(env);
         var observed=service.discover(s,template,all,runtime).get(actor);
         assertTrue(observed.matches().test(target));
-        var identity=auth.currentChannelIdentity(proof);
-        when(auth.matchesObservedChannel(eq(proof.scope()),same(identity),any())).thenAnswer(i->
-                i.<Predicate<AgentRuntimeAuthenticationService.RecommendationChannel>>getArgument(2).test(channel));
         assertTrue(observed.current().getAsBoolean());
         when(runtime.readyForRecommendation(subject,"session",channel)).thenReturn(false);
         assertFalse(observed.current().getAsBoolean());
+        assertFalse(signing.getAsBoolean());
         when(runtime.readyForRecommendation(subject,"session",channel)).thenReturn(true);
         assertTrue(observed.current().getAsBoolean());
         verify(env,times(1)).getProperty(list,"");
+        // A new registration can become ready with identical public IDs; it cannot finish the old confirmation.
+        var replacement=new Object();
+        when(auth.currentChannelIdentity(proof)).thenReturn(replacement);
+        doReturn(false).when(auth).matchesObservedChannel(eq(proof.scope()),same(identity),any());
+        when(auth.matchesObservedChannel(eq(proof.scope()),same(replacement),any())).thenAnswer(i->
+                i.<Predicate<AgentRuntimeAuthenticationService.RecommendationChannel>>getArgument(2).test(channel));
+        service.commands(proof,template);
+        assertTrue(service.ready(s,template,target,runtime));
+        assertFalse(signing.getAsBoolean());
+        assertFalse(observed.current().getAsBoolean());
+        var renewed=service.observe(s,template,target,runtime);
+        assertTrue(renewed.getAsBoolean());
         env.setProperty(list,"other, actor");
         assertFalse(service.ready(s,template,target,runtime));
         assertTrue(service.discover(s,template,all,runtime).isEmpty());
         env.setProperty(list,"actor");
         service.commands(proof,null);
+        assertFalse(renewed.getAsBoolean());
         assertFalse(observed.current().getAsBoolean());
+        assertFalse(signing.getAsBoolean());
         assertFalse(service.ready(s,template,target,runtime));
         assertTrue(service.discover(s,template,all,runtime).isEmpty());
     }
