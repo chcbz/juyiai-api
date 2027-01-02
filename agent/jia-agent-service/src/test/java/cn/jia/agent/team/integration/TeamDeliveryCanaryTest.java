@@ -2996,7 +2996,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         }
         PointClient(Object... controllers) {
             mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(controllers)
-                .setControllerAdvice(new ApiEnvelopeAdvice(),new ApiRequestEnvelopeAdvice())
+                .setControllerAdvice(new ApiEnvelopeAdvice(),new ApiRequestEnvelopeAdvice(),new cn.jia.agent.api.SkillApiExceptionAdvice())
                 .addFilters(new RequestIdFilter(),new cn.jia.core.filter.EsContextFilter(),
                         httpContext.getBean("springSecurityFilterChain",jakarta.servlet.Filter.class),
                         new cn.jia.oauth.filter.EsSecurityContextFilter(httpContext.getBean(cn.jia.core.security.FixedTenantAdmissionPolicy.class)))
@@ -3019,7 +3019,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                             .limit(3).forEach(f->System.out.println("CANCEL_FRAME "+f.getFileName()+":"+f.getLineNumber()));
                 }
             }
-            assertEquals(status,reply.getStatus());
+            assertEquals(status,reply.getStatus(),route);
             var envelope=json.readTree(reply.getContentAsByteArray());
             assertEquals(code,envelope.path("code").asText());assertEquals(1,envelope.path("protocolVersion").asInt());
             assertEquals(id,envelope.path("requestId").asText());assertTrue(reply.getHeader("Cache-Control").contains("no-store"));
@@ -3134,8 +3134,64 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         System.out.println("COLD_HALL external=2 evidence=0 options=0 fallbackWen=1 encodes=0 charges=0");
         return cold;
     }
+    private cn.jia.agent.skill.quote.MeasuredCostProfile installProvider(ManagedOrderSkill.Provider node,String agent,
+            ManagedOrderSkill.Published product,cn.jia.chat.handler.SkillManagementNodePeer peer,Path root) throws Exception {
+        var actor=node.registerEmpty(peer,root);
+        String owner=actor.ownerJiacn(),user=actor.actorId(),other=provider(agent.equals(SKILLED)?SECOND_AGENT:SKILLED);
+        assertEquals(provider(agent),owner);assertNotEquals(owner,other);
+        var controller=new cn.jia.agent.api.SkillMarketplaceController(management.marketplace);
+        controller.setManagement(management.skills);
+        var client=new PointClient(controller);
+        var flags=client.call("/economy/capabilities",null,null,owner,user,200,"E0");
+        assertTrue(flags.path("skillMarketplaceEnabled").asBoolean());assertTrue(flags.path("economyPreviewEnabled").asBoolean());
+        var catalog=client.call("/agent/skill-products",null,null,owner,user,200,"E0");
+        assertEquals(1,catalog.size());var offer=catalog.get(0);
+        assertTrue(offer.path("canPurchase").asBoolean());assertEquals(product.offer().skillKey(),offer.path("skillKey").asText());
+        assertEquals(product.offer().productVersionId(),offer.path("productVersionId").asText());
+        assertEquals("50",offer.path("price").path("amountMinor").asText());assertEquals("WEN",offer.path("price").path("currency").asText());
+        assertTrue(offer.path("permissions").isArray() && offer.path("permissions").isEmpty());
+
+        String list="/agent/"+agent+"/skills",quotes="/agent/skill-orders/quotes",changes="/agent/"+agent+"/skill-changes";
+        assertTrue(client.call(list,null,null,other,"user-"+other,403,"AGENT_FORBIDDEN").isNull());
+        var before=client.call(list,null,null,owner,user,200,"E0");
+        assertEquals(agent,before.path("agentId").asText());assertEquals(1,before.path("items").size());
+        var item=before.path("items").get(0);var candidate=item.path("candidate");
+        assertEquals(offer.path("skillKey"),item.path("skillKey"));assertTrue(item.path("installed").isNull());
+        assertEquals("0",item.path("skillRevision").asText());
+        assertTrue(java.util.stream.StreamSupport.stream(item.path("allowedActions").spliterator(),false).anyMatch(x->"INSTALL".equals(x.asText())));
+        assertEquals(offer.path("productVersionId"),candidate.path("productVersionId"));
+        assertEquals(product.offer().packageSha256(),candidate.path("packageSha256").asText());
+        assertEquals(offer.path("permissions"),candidate.path("requiredPermissions"));
+        var data=cn.jia.agent.skill.SkillManagementCodec.map("action","INSTALL","agentId",agent,"skillKey",item.path("skillKey").asText(),
+                "sourceSkillInstallationId",null,"targetProductVersionId",candidate.path("productVersionId").asText(),
+                "expectedAgentVersion",before.path("agentVersion").asText(),"expectedSkillRevision",item.path("skillRevision").asText(),
+                "approvedPermissions",candidate.path("requiredPermissions"));
+        assertTrue(client.call(quotes,"install-quote",data,other,"user-"+other,403,"AGENT_FORBIDDEN").isNull());
+        var quote=client.call(quotes,"install-quote",data,owner,user,200,"E0");
+        assertEquals(agent,quote.path("agentId").asText());assertEquals(offer.path("price"),quote.path("price"));
+        assertEquals(candidate.path("packageSha256"),quote.path("targetPackageSha256"));
+        assertEquals(quote,client.call(quotes,"install-quote",data,owner,user,200,"E0"));
+        var create=new LinkedHashMap<>(data);create.remove("agentId");
+        create.put("quoteId",quote.path("quoteId").asText());create.put("expectedPrice",quote.path("price"));
+        assertTrue(client.call(changes,"install-order",create,other,"user-"+other,403,"AGENT_FORBIDDEN").isNull());
+        var change=client.call(changes,"install-order",create,owner,user,202,"E0");
+        assertEquals("PREPARING",change.path("status").asText());assertEquals("HELD",change.path("fundingStatus").asText());
+        assertEquals(change,client.call(changes,"install-order",create,owner,user,202,"E0"));
+
+        String id=change.path("skillChangeId").asText();
+        var installed=node.activate(product,pricing,peer,id,binding(agent));
+        var after=client.call(list,null,null,owner,user,200,"E0").path("items");assertEquals(1,after.size());
+        var current=after.get(0);var latest=current.path("latestChange");
+        assertEquals(installed.scopePattern().getFirst().installId(),current.path("installed").path("skillInstallationId").asText());
+        assertEquals(id,latest.path("skillChangeId").asText());assertEquals("SUCCEEDED",latest.path("status").asText());
+        assertEquals("CAPTURED",latest.path("fundingStatus").asText());assertTrue(current.path("desiredEnabled").asBoolean());
+        // Instruction evidence is not proof of an executable team runner.
+        assertEquals("NOT_EXECUTABLE",current.path("runtime").path("state").asText());assertFalse(current.path("admissionEnabled").asBoolean(true));
+        System.out.println("OWNER_INSTALL controller=1 denied=3 replay=2 capturedWen=50 executable=false");
+        return installed;
+    }
     private String installFirstProvider(ManagedOrderSkill.Published product) throws Exception {
-        var installed=managed.install(product,pricing,skillPeer,httpDirectory,binding(SKILLED));
+        var installed=installProvider(managed,SKILLED,product,skillPeer,httpDirectory);
         pricing.bindInstalledRoute(new org.springframework.transaction.support.TransactionTemplate(transactions),installed);
         assertInstallationSettled();
         installationEscrows=db.queryForList("SELECT * FROM economy_escrow");
@@ -3146,7 +3202,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             cn.jia.chat.handler.SkillManagementNodePeer peer,Path root,int expectedEncodes) throws Exception {
         assertNotEquals(provider(SKILLED),provider(SECOND_AGENT));
         assertEquals(100,balance("second-wallet"));
-        var installed=secondProvider.install(product,pricing,peer,root,binding(SECOND_AGENT));
+        var installed=installProvider(secondProvider,SECOND_AGENT,product,peer,root);
         assertNotEquals(firstInstall,installed.scopePattern().getFirst().installId());
         assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM economy_skill_order",Integer.class));
         assertSkillPayment(SKILLED,"skill-wallet");assertSkillPayment(SECOND_AGENT,"second-wallet");

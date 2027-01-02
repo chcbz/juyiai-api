@@ -50,6 +50,7 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
     private final SkillPackagePublicationService publisher;
     private final PositionAuthority.Scope scope;
     private final PositionAuthority.Grant grant;
+    final SkillMarketplaceService marketplace;
     final SkillManagementService skills;
     final SkillManagementNodePeer.Wire handler;
     private final Map<String,Provider> providers=new HashMap<>();
@@ -76,7 +77,7 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
         var packages=beans.getBeanProvider(SkillPackages.class);var channel=beans.getBeanProvider(AgentManagedSessionLookup.class);
         var writer=beans.getBeanProvider(SkillInstallCommandWriter.class);
         var positions=new PositionSkillService(positionsStore,identities,market,manager);
-        var marketplace=new SkillMarketplaceService(market,app,trade,versions,rows,writer,packages,
+        marketplace=new SkillMarketplaceService(market,app,trade,versions,rows,writer,packages,
                 beans.getBeanProvider(AgentRuntimeAuthenticationService.class),channel,manager,positions);
         skills=new SkillManagementService(sql.getMapper(SkillManagementMapper.class),market,app,marketplace,trade,versions,rows,
                 installs,auth,identities,packages,writer,channel,beans.getBeanProvider(SkillCapabilityLookup.class),manager,hosting,specs,partition);
@@ -177,9 +178,7 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
             assertTrue(observed.sameExecutionFacts(declaration(peer.receive(bytes(accepted)))));
             return observed;
         }
-        MeasuredCostProfile install(Published product,OrdinaryScopePricing pricing,SkillManagementNodePeer peer,Path root,long binding) throws Exception {
-            var offer=product.offer();
-            CapabilityQuoteSpec spec=pricing.spec;
+        Actor registerEmpty(SkillManagementNodePeer peer,Path root) throws Exception {
             var initial=peer.call(map("op","init","root",root.resolve("runtime").toAbsolutePath().toString(),
                     "apiOrigin","http://127.0.0.1","profileId",receipt.agentId(),
                     "scope",map("tenantId",actor.tenantId(),"clientId",actor.clientId(),"ownerJiacn",actor.ownerJiacn(),"agentId",receipt.agentId()),
@@ -188,14 +187,13 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
             assertEquals("NO_EXECUTABLE_RUNNERS",initial.getFirst().get("dependencyBoundary"));
             var empty=declaration(initial);assertTrue(empty.skills().isEmpty());
             InstalledPurposeHttpFixture.register(catalog,auth,socket,receipt,empty);
+            return actor;
+        }
+        MeasuredCostProfile activate(Published product,OrdinaryScopePricing pricing,SkillManagementNodePeer peer,String id,long binding) throws Exception {
+            var offer=product.offer();
+            CapabilityQuoteSpec spec=pricing.spec;
             String agent=receipt.agentId();var proof=auth.currentRegisteredProof(actor.tenantId(),actor.clientId(),agent);
-            var data=map("action","INSTALL","agentId",agent,"skillKey",offer.skillKey(),"sourceSkillInstallationId",null,
-                    "targetProductVersionId",offer.productVersionId(),"expectedAgentVersion",Long.toString(versions.readOwned(actor,agent)),
-                    "expectedSkillRevision","0","approvedPermissions",List.of());
-            var quote=skills.quote(actor,"install-quote",data,false);
-            var create=new LinkedHashMap<>(data);create.remove("agentId");create.put("quoteId",quote.get("quoteId"));create.put("expectedPrice",quote.get("price"));
-            var change=skills.create(actor,agent,"install-order","request-create",create,false);
-            String id=text(change,"skillChangeId");var prepare=next("PREPARE",id);
+            var prepare=next("PREPARE",id);
             var target=object(object(read(prepare,"Command").get("data")).get("target"));
             String installation=text(target,"skillInstallationId");var downloaded=new ByteArrayOutputStream();
             skills.writePackage(proof,installation,length->downloaded);assertArrayEquals(product.archive(),downloaded.toByteArray());
