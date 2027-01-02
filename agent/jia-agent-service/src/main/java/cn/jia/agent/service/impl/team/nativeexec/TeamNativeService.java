@@ -100,7 +100,9 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
         return templates;
     }
     private boolean declared(Proof proof,String template) {
-        var session=session(proof);
+        return declared(session(proof),template);
+    }
+    private boolean declared(Session session,String template) {
         if (session==null) return false;
         synchronized (declarations) {
             var d=declarations.get(session);
@@ -120,14 +122,15 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
     @Override public boolean ready(TeamScope scope,String template,Target target,TaskDeliberationRuntimeLookup runtime) {
         if (!newWorkPolicy(scope).test(target.executor())) return false;
         var proof=online(scope,template,target);
-        return proof!=null && auth.matchesCurrentChannel(proof,channel->readyOnChannel(proof,channel,template,runtime));
+        return proof!=null && auth.matchesCurrentChannel(proof,channel->readyOnChannel(session(proof),channel,template,runtime));
     }
-    private boolean readyOnChannel(Proof proof,AgentRuntimeAuthenticationService.RecommendationChannel channel,
+    private boolean readyOnChannel(Session session,AgentRuntimeAuthenticationService.RecommendationChannel channel,
                                    String template,TaskDeliberationRuntimeLookup runtime) {
-        var p=proof.scope();
+        if (session==null) return false;
+        var p=session.subject();
         var subject=new TaskDeliberationRuntimeLookup.Scope(p.tenantId(),p.clientId(),p.ownerJiacn(),p.agentId());
         // Check the declaration first: the discussion receipt must still match this exact channel afterwards.
-        return declared(proof,template) && runtime.readyForRecommendation(subject,channel.sessionId(),channel);
+        return declared(session,template) && runtime.readyForRecommendation(subject,channel.sessionId(),channel);
     }
     private boolean supports(TeamScope scope,String template) {
         return ready(scope) && (template.equals("notice:1")
@@ -136,21 +139,23 @@ public class TeamNativeService implements DispatchPorts.Native, TeamExchange.Gat
     private static boolean inScope(TeamScope scope,TeamState.Executor e) {
         return scope.tenantId().equals(e.tenantId()) && scope.clientId().equals(e.clientId()) && safe(e.agentId());
     }
-    /** Share one authenticated channel observation across discussion readiness and the native declaration.
-     * Only the route digest is retained for matching slots in this preview. */
-    @Override public Map<TeamState.Executor,Predicate<Target>> discover(TeamScope scope,String template,
+    /** Request-local route digest and opaque session identity. Never retain the proof or callback channel. */
+    @Override public Map<TeamState.Executor,PreviewRoute> discover(TeamScope scope,String template,
             Map<String,TeamState.Executor> executors,TaskDeliberationRuntimeLookup runtime) {
         if (!supports(scope,template)) return Map.of();
         var bindings=new HashMap<String,Long>();
         var accepts=newWorkPolicy(scope);
         for (var e:executors.values()) if (inScope(scope,e) && accepts.test(e)) bindings.put(e.agentId(),e.bindingId());
         if (bindings.isEmpty()) return Map.of();
-        var result=new LinkedHashMap<TeamState.Executor,Predicate<Target>>();
+        var result=new LinkedHashMap<TeamState.Executor,PreviewRoute>();
         auth.observeBoundChannels(scope.tenantId(),scope.clientId(),bindings,(proof,channel)->{
             var e=executors.get(proof.scope().agentId());
-            if (!matches(e,proof) || !readyOnChannel(proof,channel,template,runtime)) return;
+            var observed=session(proof);
+            if (!matches(e,proof) || !readyOnChannel(observed,channel,template,runtime)) return;
             String digest=routeDigest(proof.installationId(),proof.hostId());
-            result.put(e,t->PROTOCOL.equals(t.capabilityRevision()) && digest.equals(t.routeDigest()));
+            result.put(e,new PreviewRoute(t->PROTOCOL.equals(t.capabilityRevision()) && digest.equals(t.routeDigest()),
+                    ()->auth.matchesObservedChannel(observed.subject(),observed.channel(),
+                            live->readyOnChannel(observed,live,template,runtime))));
         });
         return result;
     }

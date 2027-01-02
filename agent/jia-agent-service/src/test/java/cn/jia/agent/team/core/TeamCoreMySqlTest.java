@@ -285,6 +285,37 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         verify(profiles,never()).findByAgentId(anyString());
         assertEquals(0,count("HELD")); assertEquals(0,count("work"));
     }
+    @Test void offerReadLosesOneProviderBeforeTeamRankingAndManualReplay() {
+        db.update("INSERT INTO agent_team_capability VALUES ('0','client','owner-c','c',?,'campaign:1','story','v1',?,1,1,1,5,0,?)",
+                binding("c"),HASH,Long.MAX_VALUE);
+        var original=confirmBody();
+        when(money.previewAvailable(any(),anyString(),anyString(),anyString())).thenReturn(true);
+        assertEquals(original,confirmBody(operations.lookup(S,PAYER,"PREVIEW",PREVIEW)));
+        clearInvocations(money);
+        doAnswer(call->{
+            var members=call.<List<TeamBilling.Member>>getArgument(2);
+            assertTrue(members.stream().anyMatch(m->m.agentId().equals("a")));
+            offlineAgents.add("a");
+            return Set.copyOf(members);
+        }).when(money).availableOffers(eq(S.billing()),eq("campaign:1"),anyList());
+        var manual=tasks.post(S,PAYER,"PREVIEW","lost-during-offers-01","",preview());
+        assertEquals(List.of("NOT_ELIGIBLE"),manual.get("reasons"));
+        assertFalse(manual.containsKey("quoteId"));
+        offlineAgents.clear();
+        assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->operations.lookup(S,PAYER,"PREVIEW",PREVIEW)).code());
+        offlineAgents.clear();
+        assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->tasks.post(S,PAYER,"PREVIEW",PREVIEW,"",preview())).code());
+        verify(money,never()).previewAvailable(any(),anyString(),anyString(),anyString());
+        assertEquals("PLAN_STALE",assertThrows(TeamFailure.class,()->tasks.post(S,PAYER,"CONFIRM",CONFIRM,"",original)).code());
+        verify(money,never()).quoteBest(any(),anyString(),anyString(),anyList(),anyLong(),anyLong());
+        offlineAgents.clear();
+        var auto=new HashMap<>(preview());auto.remove("preferences");auto.put("mode","RECOMMENDED");
+        var result=tasks.post(S,PAYER,"PREVIEW","lost-during-offers-02","",auto);
+        assertEquals(List.of(Map.of("slot","copy","agentId","b"),Map.of("slot","story","agentId","c")),result.get("assignments"));
+        assertEquals(2,((List<?>)result.get("candidates")).size());
+        verify(money).quoteBest(any(),anyString(),anyString(),anyList(),anyLong(),anyLong());
+        assertEquals(0,count("HELD"));assertEquals(0,count("work"));
+    }
     @Test void discoveryBatchesOnlineCandidatesButSigningLocksFreshCapabilities() {
         var page=new ArrayList<String>();
         for (int i=0;i<128;i++) page.add("0"+i);

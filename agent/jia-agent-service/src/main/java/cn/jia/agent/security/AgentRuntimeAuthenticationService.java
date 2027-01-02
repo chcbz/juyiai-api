@@ -258,10 +258,21 @@ public class AgentRuntimeAuthenticationService implements cn.jia.agent.service.A
      * belong to this registration, including when a reconnect reused the same session ID. */
     public boolean matchesCurrentChannel(Proof proof, java.util.function.Predicate<RecommendationChannel> matches) {
         var binding=bindings.get(proof.scope());
-        if (binding==null || !binding.proof().equals(proof) || !binding.connected().getAsBoolean()) return false;
+        return binding!=null && binding.proof().equals(proof) && matchesChannel(binding,matches);
+    }
+
+    /** Recheck an observation in this request without retaining a Proof or a channel reader. */
+    public boolean matchesObservedChannel(AgentRuntimeAuthentication.Scope scope,Object identity,
+                                          java.util.function.Predicate<RecommendationChannel> matches) {
+        var binding=bindings.get(scope);
+        return binding!=null && binding.channelIdentity()==identity && matchesChannel(binding,matches);
+    }
+
+    private boolean matchesChannel(Binding binding,java.util.function.Predicate<RecommendationChannel> matches) {
+        if (!binding.connected().getAsBoolean()) return false;
         var channel=new RecommendationChannel(binding);
         try {
-            return matches.test(channel) && binding.connected().getAsBoolean() && bindings.get(proof.scope())==binding;
+            return matches.test(channel) && binding.connected().getAsBoolean() && bindings.get(binding.proof().scope())==binding;
         } finally { channel.observed=null; }
     }
 

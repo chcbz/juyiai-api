@@ -22,14 +22,16 @@ public class TeamCandidates {
         default boolean ready(TeamScope s,String template,Target target,TaskDeliberationRuntimeLookup runtime) {
             return runtime.ready(scope(target.executor())) && available(s,template,target);
         }
-        /** Request-local preview only. The returned predicates match slots on already online executors. */
-        default Map<Executor,Predicate<Target>> discover(TeamScope s,String template,Map<String,Executor> executors,
+        /** Match each slot, then recheck the live executor once after the pricing read. */
+        record PreviewRoute(Predicate<Target> matches,java.util.function.BooleanSupplier current) {}
+        default Map<Executor,PreviewRoute> discover(TeamScope s,String template,Map<String,Executor> executors,
                                                        TaskDeliberationRuntimeLookup runtime) {
             var scopes=new HashSet<TaskDeliberationRuntimeLookup.Scope>();
             executors.values().forEach(e->scopes.add(scope(e)));
             var ready=runtime.readyScopes(scopes);
-            var result=new LinkedHashMap<Executor,Predicate<Target>>();
-            for (var e:executors.values()) if (ready.contains(scope(e))) result.put(e,t->available(s,template,t));
+            var result=new LinkedHashMap<Executor,PreviewRoute>();
+            for (var e:executors.values()) if (ready.contains(scope(e)))
+                result.put(e,new PreviewRoute(t->available(s,template,t),()->runtime.ready(scope(e))));
             return result;
         }
     }
@@ -163,7 +165,7 @@ public class TeamCandidates {
             }
             var slots=template.slots();
             boolean batch=discover>0 && !lock;
-            var routes=batch?route.discover(s,template.id(),executors,runtime):Map.<Executor,Predicate<Target>>of();
+            var routes=lock?Map.<Executor,Route.PreviewRoute>of():route.discover(s,template.id(),executors,runtime);
             var capabilities=batch?store.discoverCapabilities(List.copyOf(routes.keySet()),template.id(),slots,System.currentTimeMillis())
                     :Map.<Executor,Map<String,TeamStore.Discovered>>of();
             var result=new TreeMap<Pick,Ranked>();
@@ -175,6 +177,8 @@ public class TeamCandidates {
                     if (!e.equals(new Executor(target.tenantId(),target.clientId(),target.ownerJiacn(),target.agentId(),target.bindingId()))
                             || (revision==null ? 0L : revision)!=q.externalPolicyRevision()) throw stale();
                 }
+                var observedRoute=routes.get(e);
+                if (!lock && observedRoute==null) continue;
                 var offered=capabilities.get(e);
                 if (batch && offered==null) continue;
                 String profile=batch?null:displayName(e);
@@ -187,7 +191,7 @@ public class TeamCandidates {
                     String name=batch?observed.name():profile;
                     var target=new Target(slot,e,q.externalPolicyRevision(),cap.revision(),cap.routeDigest(),
                             TeamPlan.id(name)?name:e.agentId(),cap.recruiter());
-                    if (checkRuntime && !(batch?routes.get(e).test(target):route.ready(s,template.id(),target,runtime))) continue;
+                    if (checkRuntime && !(lock?route.ready(s,template.id(),target,runtime):observedRoute.matches().test(target))) continue;
                     result.put(new Pick(slot,e.agentId()),new Ranked(target,cap.quality(),cap.queue()));
                 }
             }
@@ -204,7 +208,10 @@ public class TeamCandidates {
                 var members=result.values().stream().map(r->r.target().member()).toList();
                 var available=teamPolicy.billing().availableOffers(s.billing(),template.id(),members);
                 if (available==null) throw unavailable();
-                result.values().removeIf(r->!available.contains(r.target().member()));
+                // No SQL per slot: a provider may have withdrawn while we read capabilities, rent or offers.
+                var current=new HashMap<Executor,Boolean>();
+                result.values().removeIf(r->!available.contains(r.target().member())
+                        || !current.computeIfAbsent(r.target().executor(),e->routes.get(e).current().getAsBoolean()));
             }
             if (!result.keySet().containsAll(required)) throw new TeamFailure(lock?"PLAN_STALE":"NOT_ELIGIBLE");
             if (lock) for (String id:ids) hosting.requireNewWork(s.tenantId(),s.clientId(),id);

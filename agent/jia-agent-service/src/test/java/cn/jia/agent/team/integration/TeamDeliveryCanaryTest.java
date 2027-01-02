@@ -1962,6 +1962,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         java.util.function.Predicate<AgentRuntimeAuthenticationService.RecommendationChannel> discussion=
                 channel->ready.readyForRecommendation(subject,channel.sessionId(),channel);
         assertTrue(auth.matchesCurrentChannel(proof,discussion));
+        var prior=auth.currentChannelIdentity(proof);
+        assertTrue(auth.matchesObservedChannel(proof.scope(),prior,discussion));
         var observed=new java.util.concurrent.atomic.AtomicReference<AgentRuntimeAuthenticationService.RecommendationChannel>();
         assertFalse(auth.matchesCurrentChannel(proof,channel->{
             observed.set(channel);
@@ -1975,6 +1977,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertFalse(auth.matchesCurrentChannel(proof,discussion));
         registerDiscussion(session,id,worker,auth.bind(session,proof,()->true));
         assertTrue(auth.matchesCurrentChannel(proof,discussion));
+        assertFalse(auth.matchesObservedChannel(proof.scope(),prior,discussion));
+        assertTrue(auth.matchesObservedChannel(proof.scope(),auth.currentChannelIdentity(proof),discussion));
         var manual=request("/previews","manual-no-native-declaration",preview(),OWNER,PAYER,200);
         assertEquals(false,manual.get("available"));
         assertEquals(List.of("NOT_ELIGIBLE"),manual.get("reasons"));

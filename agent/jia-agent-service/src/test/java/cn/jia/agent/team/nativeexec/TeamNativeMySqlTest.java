@@ -78,13 +78,23 @@ class TeamNativeMySqlTest extends SkillManagementMySqlFixture {
         when(runtime.readyForRecommendation(subject,"session",channel)).thenReturn(true);
         assertTrue(service.ready(s,template,target,runtime));
         clearInvocations(env);
-        assertTrue(service.discover(s,template,all,runtime).get(actor).test(target));
+        var observed=service.discover(s,template,all,runtime).get(actor);
+        assertTrue(observed.matches().test(target));
+        var identity=auth.currentChannelIdentity(proof);
+        when(auth.matchesObservedChannel(eq(proof.scope()),same(identity),any())).thenAnswer(i->
+                i.<Predicate<AgentRuntimeAuthenticationService.RecommendationChannel>>getArgument(2).test(channel));
+        assertTrue(observed.current().getAsBoolean());
+        when(runtime.readyForRecommendation(subject,"session",channel)).thenReturn(false);
+        assertFalse(observed.current().getAsBoolean());
+        when(runtime.readyForRecommendation(subject,"session",channel)).thenReturn(true);
+        assertTrue(observed.current().getAsBoolean());
         verify(env,times(1)).getProperty(list,"");
         env.setProperty(list,"other, actor");
         assertFalse(service.ready(s,template,target,runtime));
         assertTrue(service.discover(s,template,all,runtime).isEmpty());
         env.setProperty(list,"actor");
         service.commands(proof,null);
+        assertFalse(observed.current().getAsBoolean());
         assertFalse(service.ready(s,template,target,runtime));
         assertTrue(service.discover(s,template,all,runtime).isEmpty());
     }
