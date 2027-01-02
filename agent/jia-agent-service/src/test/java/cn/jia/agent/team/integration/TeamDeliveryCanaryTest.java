@@ -1157,10 +1157,15 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     }
     private record Reply(int status, Map<String,Object> body, tools.jackson.databind.JsonNode envelope) {}
     private Reply exchange(String path,String key,Map<String,Object> data,String actor,String user,Set<Integer> allowed) throws Exception {
+        return exchange(path,key,data,actor,user,allowed,List.of());
+    }
+    private Reply exchange(String path,String key,Map<String,Object> data,String actor,String user,Set<Integer> allowed,
+                           List<String> supplyViews) throws Exception {
         String rid=UUID.randomUUID().toString();
         var b=HttpRequest.newBuilder(URI.create(origin+(path.startsWith("@")?path.substring(1):taskPath()+"/team"+path)))
             .timeout(java.time.Duration.ofSeconds(35))
             .header("X-Request-Id",rid).header("Authorization","Bearer "+httpToken(actor,user));
+        for (String view:supplyViews) b.header("Team-Supply-View",view);
         boolean put=path.contains("/external-service-policy") || path.contains("/team-supply") || path.contains("/requirements/edit");
         // Hall detail is an ordinary read for every task, not just the team canary.
         if (!put && !path.matches("@/agent/tasks/[^/?]+") && !path.contains("/assignee-candidates")
@@ -1171,6 +1176,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         try(var client=HttpClient.newHttpClient()) {
             var response=client.send(b.build(),HttpResponse.BodyHandlers.ofString());
             var tree=new ObjectMapper().readTree(response.body());
+            if (!supplyViews.isEmpty()) assertEquals("private, no-store",response.headers().firstValue("Cache-Control").orElseThrow());
             assertTrue(allowed.contains(response.statusCode()),()->path+" status="+response.statusCode()+" code="+tree.path("code").asText());
             if(response.statusCode()!=200 && response.statusCode()!=201 && response.statusCode()!=202)return new Reply(response.statusCode(),Map.of(),tree);
             assertEquals("E0",tree.path("code").asText());assertEquals(rid,tree.path("requestId").asText());
@@ -2168,13 +2174,29 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         }
         return consents;
     }
-    // Storage integration only. No native admission, execution, delivery or HTTP signature is implied.
+    private Reply recentEarnings(String agent,String actor,int expected) throws Exception {
+        return exchange("@/agent/"+agent+"/team-supply","",null,actor,actor.equals(OWNER)?PAYER:"user-"+actor,
+                Set.of(expected),List.of("recent-earnings"));
+    }
+    // Stored settlement, real HTTP reads. No native admission, execution, delivery or HTTP signature is implied.
     @Test void twoProvidersReadOnlyTheirOwnPostedSplitAfterWithdrawal() throws Exception {
         fresh=true;notice=true;reversePair=true;setup("owner-b","owner-a");startHttp(false);
         var publisher=simultaneousPublication();
         var providers=publishFirstOffers(publisher,false);
         var change=providers.getFirst();var base=providers.getLast();
         var reader=services.getBean(TeamSupplyService.class);
+        String path=supplyPath("a"), list=path.substring(0,path.lastIndexOf('/')), user="user-"+worker;
+        var offers=request(list,"",null,worker,user,200);
+        assertEquals(Set.of("agentId","items"),offers.keySet());
+        var view=List.of("recent-earnings");
+        exchange(list,"",null,worker,user,Set.of(400),List.of("unknown"));
+        exchange(list,"",null,worker,user,Set.of(400),List.of("recent-earnings","recent-earnings"));
+        exchange(list,FIRST_OFFER_KEY,null,worker,user,Set.of(400),view);
+        exchange(path,"",null,worker,user,Set.of(400),view);
+        exchange(path+"/request",FIRST_OFFER_KEY,null,worker,user,Set.of(400),view);
+        exchange(path,"supply-with-view-01",Map.of("approvalDigest",change.digest(),"expectedRevision","1","accepted",false),
+                worker,user,Set.of(400),view);
+        assertEquals(offers,request(list,"",null,worker,user,200));
         var held=reservePair(scope,providers);
         var other=reservePair(otherOrder,providers);
         assertNotEquals(held.reserveTransactionId(),other.reserveTransactionId());
@@ -2185,6 +2207,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(refund,access.root(otherOrder,root->money.release(otherOrder.billing())));
         for (var c:providers) {
             assertTrue(reader.earnings(c.owner(),c.agent(),null,1).rows().isEmpty());
+            assertEquals(Map.of("agentId",c.agent(),"recentEarnings",List.of()),recentEarnings(c.agent(),provider(c.agent()),200).body());
             publisher.write(c.owner(),c.agent(),c.approval(),"stop-new-offers-01",c.digest(),1,false);
         }
         java.util.function.Supplier<TeamBilling.Receipt> settle=()->access.root(scope,root->money.captureSplit(
@@ -2194,7 +2217,27 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(1840,balance("test-wallet"));
         assertEquals(7,db.queryForObject("SELECT balance_wen FROM economy_account WHERE purpose='PLATFORM_FEE'",Long.class));
         assertPairEarnings(true);
+        for (var c:providers) {
+            var row=reader.earnings(c.owner(),c.agent(),null,1).rows().getFirst();
+            var reply=recentEarnings(c.agent(),provider(c.agent()),200);
+            var expected=Map.of("agentId",c.agent(),"recentEarnings",List.of(Map.of("postedAt",row.postedAt(),"status","POSTED",
+                    "net",Map.of("amountMinor",c==change?"57":"96","currency","WEN"))));
+            assertEquals(new ObjectMapper().valueToTree(expected),reply.envelope().path("data"));
+            if (c==change) {
+                try (var input=getClass().getResourceAsStream("/team/recent-earnings.json")) {
+                    var fixture=new ObjectMapper().readTree(Objects.requireNonNull(input));
+                    ((tools.jackson.databind.node.ObjectNode)fixture).put("requestId",reply.envelope().path("requestId").asText());
+                    ((tools.jackson.databind.node.ObjectNode)fixture.at("/data/recentEarnings/0")).put("postedAt",row.postedAt());
+                    assertEquals(fixture,reply.envelope());
+                }
+            }
+            for (var denied:List.of(c==change?lead:worker,OWNER)) {
+                var failure=recentEarnings(c.agent(),denied,404).envelope();
+                assertEquals("TEAM_NOT_FOUND",failure.path("code").asText());assertTrue(failure.path("data").isNull());
+            }
+        }
         detach(base.agent());
+        recentEarnings(base.agent(),lead,404);
         assertEquals(404,assertThrows(TeamFailure.class,()->reader.earnings(base.owner(),base.agent(),null,1)).status());
         assertEquals(57L,reader.earnings(change.owner(),change.agent(),null,1).rows().getFirst().netWen());
     }

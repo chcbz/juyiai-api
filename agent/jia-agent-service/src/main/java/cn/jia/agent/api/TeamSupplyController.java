@@ -28,6 +28,7 @@ import static cn.jia.agent.team.TeamFailure.*;
 @ConditionalOnProperty(name="cyf.team.supply.enabled",havingValue="true")
 @RequestMapping("/agent/{agentId}/team-supply")
 public final class TeamSupplyController {
+    private static final String VIEW="Team-Supply-View";
     private final TeamSupplyService service;
     private final FixedTenantAdmissionPolicy admission;
     public TeamSupplyController(TeamSupplyService service,FixedTenantAdmissionPolicy admission) {
@@ -38,6 +39,7 @@ public final class TeamSupplyController {
         if (!agent.equals(request.getAttribute("cyf.team.grey.supplyAgent"))
                 || !Objects.equals(approval,request.getAttribute("cyf.team.grey.supplyApproval"))) throw missing();
         require(request.getQueryString()==null && request.getHeader("Team-Protocol")==null);
+        if (approval!=null) require(request.getHeader(VIEW)==null);
         if ("GET".equals(request.getMethod())) require(request.getContentLengthLong()<=0 && request.getHeader("Transfer-Encoding")==null);
         try {
             var actor=HostingRentHttp.actor(auth);
@@ -54,7 +56,14 @@ public final class TeamSupplyController {
     public ResponseEntity<?> list(@PathVariable String agentId,HttpServletRequest request,Authentication auth) {
         var scope=owner(agentId,null,request,auth);
         require(request.getHeader("Idempotency-Key")==null);
-        return ok(Map.of("agentId",agentId,"items",service.list(scope,agentId)));
+        var views=Collections.list(request.getHeaders(VIEW));
+        if (views.isEmpty()) return ok(Map.of("agentId",agentId,"items",service.list(scope,agentId)));
+        require(views.equals(List.of("recent-earnings")));
+        // A bounded owner-only summary. Neither the ledger cursor nor a live offer is part of this view.
+        var credits=service.earnings(scope,agentId,null,5).rows().stream().map(row->Map.of(
+                "postedAt",row.postedAt(),"status",row.status(),
+                "net",Map.of("amountMinor",Long.toString(row.netWen()),"currency","WEN"))).toList();
+        return ok(Map.of("agentId",agentId,"recentEarnings",credits));
     }
     @GetMapping("/{approvalId}")
     public ResponseEntity<?> terms(@PathVariable String agentId,@PathVariable String approvalId,HttpServletRequest request,Authentication auth) {

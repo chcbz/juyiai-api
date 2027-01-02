@@ -1,0 +1,12 @@
+{
+  "protocolVersion": 1,
+  "requestId": "3b001871-b843-4130-8d3d-21bfadae1721",
+  "code": "E0",
+  "msg": "ok",
+  "data": {
+    "agentId": "agt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "recentEarnings": [
+      { "postedAt": 1798896000000, "status": "POSTED", "net": { "amountMinor": "57", "currency": "WEN" } }
+    ]
+  }
+}
