@@ -1580,6 +1580,28 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         assertAssignmentAbsent();
     }
 
+    @Test void pointHttpNotReadyPreservesPriceAndDisconnectAfterCommitPreservesReceipt() throws Exception {
+        var ready = new java.util.concurrent.atomic.AtomicBoolean(false);
+        assignment.setDeliberationRuntime(executor -> ready.get());
+        startHttp();
+        pointExchange("not-ready", false, 409, "TASK_DELIBERATION_NOT_READY");
+        pointExchange("not-ready", true, 404, "ASSIGNMENT_OPERATION_UNAVAILABLE");
+        assertAssignmentAbsent();
+
+        ready.set(true);
+        var receipt = pointExchange("confirmed", false, 200, "E0");
+        assertFalse(receipt.path("grantId").asText().isBlank());
+        ready.set(false);
+        assertEquals(receipt, pointExchange("confirmed", true, 200, "E0"));
+        assertEquals(receipt, pointExchange("confirmed", false, 200, "E0"));
+        pointExchange("not-ready", true, 404, "ASSIGNMENT_OPERATION_UNAVAILABLE");
+        assertEquals(50, wallet(independent));
+        assertEquals("HELD", charge());
+        assertEquals(quoteId, jdbc.queryForObject("SELECT quote_id FROM economy_task_charge", String.class));
+        for (String table : List.of("economy_task_quote", "economy_transaction", "agent_task_execution_grant",
+                "agent_task_bounty_bootstrap_outbox")) assertEquals(1, count(table), table);
+    }
+
     @Test void pointHttpOtherConflictDoesNotInvalidateQuote() throws Exception {
         var busy = mock(TaskAssigneeAuthorityService.class);
         when(busy.lockForAssignment(TENANT, CLIENT, OWNER, AGENT)).thenThrow(
@@ -1659,6 +1681,11 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
             assertEquals(code, envelope.path("code").asText());
             assertEquals(1, envelope.path("protocolVersion").asInt());
             assertEquals("point-lease", envelope.path("requestId").asText());
+            if ("TASK_DELIBERATION_NOT_READY".equals(code)) {
+                try (var fixture = getClass().getResourceAsStream("/billing/point-not-ready.json")) {
+                    assertEquals(json.readTree(fixture), envelope);
+                }
+            }
             if ("TASK_QUOTE_UNAVAILABLE".equals(code)) {
                 try (var fixture = getClass().getResourceAsStream("/billing/point-quote-rejected.json")) {
                     assertEquals(json.readTree(fixture), envelope);

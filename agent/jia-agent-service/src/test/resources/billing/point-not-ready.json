@@ -1,0 +1,7 @@
+{
+  "protocolVersion": 1,
+  "requestId": "point-lease",
+  "code": "TASK_DELIBERATION_NOT_READY",
+  "msg": "Point-and-deliberate request could not be admitted",
+  "data": null
+}

@@ -4158,6 +4158,38 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals("GROUP_MEAN",((Map<?,?>)rows.getFirst().get("estimateSummary")).get("method"));
         return rows.getFirst();
     }
+    @Test void ordinaryOrderRankingUsesFinalReadinessWithoutLosingEitherExternalCandidate() throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
+        String channel="channel-b";
+        var proof=auth.currentRegisteredProof(TENANT,CLIENT,SKILLED);
+        var reads=new AtomicInteger();
+        ready.register(channel,TENANT,lead,CLIENT,SKILLED,discussionDeclaration(),()->{
+            boolean current=auth.isCurrentBinding(channel,TENANT,CLIENT,lead,SKILLED,proof.scope().runtimeInstanceId());
+            assertTrue(current);
+            if (reads.incrementAndGet()==2) ready.remove(channel);
+            return current;
+        });
+        assertRankedAvailability(Map.of(SKILLED,"unavailable",SECOND_AGENT,"online"));
+        assertEquals(2,reads.get());
+        registerDiscussion(channel,SKILLED,lead,auth.bind(channel,proof,()->true));
+        assertRankedAvailability(Map.of(SKILLED,"online",SECOND_AGENT,"online"));
+        single.verifyReads().run();
+        assertUnsigned();
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_task_quote",Integer.class));
+    }
+    private void assertRankedAvailability(Map<String,String> expected) throws Exception {
+        var view=request("@"+taskPath()+"/recommend","",Map.of("expectedTaskVersion","0"),OWNER,PAYER,200);
+        assertEquals("NO_MATCH",view.get("state"));
+        assertEquals(true,view.get("candidateSetComplete"));
+        var actual=new HashMap<String,String>();
+        for (var row:(List<Map<String,Object>>)view.get("recommendations")) {
+            var agent=(Map<?,?>)row.get("agent");
+            assertNull(actual.put((String)agent.get("agentId"),(String)agent.get("status")));
+            assertEquals(false,agent.get("boundToMe"));
+            assertEquals(List.of(),row.get("evidence"));
+        }
+        assertEquals(expected,actual);
+    }
     @Test void ordinaryOrderWithdrawalDuringReadBlocksStaleSingleUntilReregistered() throws Exception {
         fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
         var price=confirmAndPrice().single();
