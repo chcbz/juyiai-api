@@ -38,6 +38,10 @@ public final class SkillManagementNodePeer implements AutoCloseable {
         return session;
     }
     // The external peer owns both frames. Verify what the scoped quote reader sees before forwarding each ACK.
+    public void registerEmpty(Wire handler,WebSocketSession socket,List<String> frames,
+            RegisteredPricingProfiles costs,AgentExternalServicePolicyService.QuoteTarget target) throws Exception {
+        exchangeCosts(handler,socket,frames,costs,target,()->{},"registerCosts",1,false);
+    }
     public MeasuredCostProfile registerCosts(Wire handler,WebSocketSession socket,List<String> frames,
             RegisteredPricingProfiles costs,AgentExternalServicePolicyService.QuoteTarget target,Runnable afterCatalog) throws Exception {
         return exchangeCosts(handler,socket,frames,costs,target,afterCatalog,"registerCosts",1,true).profiles().getFirst();

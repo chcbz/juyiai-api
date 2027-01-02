@@ -4,7 +4,6 @@ import cn.jia.agent.dao.AgentRuntimeDao;
 import cn.jia.agent.dao.AgentRuntimeV1InstallationDao;
 import cn.jia.agent.dao.impl.AgentCommandRecoveryDaoImpl;
 import cn.jia.agent.dao.impl.AgentCommandTransportDaoImpl;
-import cn.jia.agent.entity.AgentRawCommandDispatchResult;
 import cn.jia.agent.entity.AgentRuntimeV1SessionResponse;
 import cn.jia.agent.hosting.HostingRentHttp.Actor;
 import cn.jia.agent.hosting.HostingRentWorkAdmission;
@@ -13,12 +12,15 @@ import cn.jia.agent.mapper.skill.*;
 import cn.jia.agent.position.PositionSkillService;
 import cn.jia.agent.position.PositionSkillStore;
 import cn.jia.agent.security.AgentRuntimeAuthenticationService;
+import cn.jia.agent.service.AgentManagedSessionLookup.SessionFence;
 import cn.jia.agent.service.*;
 import cn.jia.agent.skill.*;
 import cn.jia.agent.skill.quote.CapabilityQuoteSpec;
 import cn.jia.agent.skill.quote.MeasuredCostProfile;
+import cn.jia.chat.handler.AgentWebSocketHandler;
 import cn.jia.chat.handler.SkillExecutionSessionRegistry;
 import cn.jia.chat.handler.SkillManagementNodePeer;
+import cn.jia.chat.service.SkillManagedSessionAdapter;
 import cn.jia.core.security.FixedTenantAdmissionPolicy;
 import cn.jia.economy.service.skill.SkillTradeService;
 import cn.jia.task.mapper.ScheduledWorkMapper;
@@ -30,6 +32,8 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketSession;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -44,10 +48,10 @@ import static org.mockito.Mockito.*;
 
 /** Ordinary order supply through SM-C1. Publication authority and socket are test adapters;
  * installation results and declarations come from the external Runtime. Both phases consume the actual scheduled bytes for the authenticated channel. */
-final class ManagedOrderSkill implements AgentManagedSessionLookup {
+final class ManagedOrderSkill {
     private static final String NODE="skill-test-node";
     private final AgentRuntimeAuthenticationService auth;
-    private final SkillExecutionSessionRegistry catalog;
+    private final SkillManagementMapper managementRows;
     private final ScheduledWorkStore schedules;
     private final SkillInstallRecoveryService delivery;
     private final SkillAgentVersions versions;
@@ -57,10 +61,9 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
     final SkillMarketplaceService marketplace;
     final SkillManagementService skills;
     final SkillManagementNodePeer.Wire handler;
-    private final Map<String,Provider> providers=new HashMap<>();
-    private record Channel(SkillManagementNodePeer peer,SkillManagementNodePeer.Wire handler,
-            org.springframework.web.socket.WebSocketSession session,List<String> frames,OrdinaryScopePricing pricing,
-            AgentExternalServicePolicyService.QuoteTarget target,MeasuredCostProfile installed) {}
+    private record Channel(SkillManagementNodePeer peer,WebSocketSession session,List<String> frames,
+            OrdinaryScopePricing pricing,AgentExternalServicePolicyService.QuoteTarget target) {}
+    private final List<Channel> registered=new ArrayList<>();
     ManagedOrderSkill(Path root,SqlSessionTemplate sql,PositionSkillStore positionsStore,PlatformTransactionManager manager,
             FixedTenantAdmissionPolicy partition,
             AgentRuntimeDao rows,AgentRuntimeV1InstallationDao installs,AgentIdentityService identities,HostingRentWorkAdmission hosting,
@@ -68,7 +71,8 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
             SkillExecutionSessionRegistry catalog,AgentRuntimeAuthenticationService.Receipt publisherReceipt,
             org.springframework.beans.factory.ObjectProvider<AgentService> agents) throws Exception {
         handler=new SkillManagementNodePeer.Wire(agents);
-        this.auth=auth;this.catalog=catalog;this.versions=versions;
+        this.auth=auth;this.versions=versions;
+        managementRows=sql.getMapper(SkillManagementMapper.class);
         var beans=new DefaultListableBeanFactory();
         var market=sql.getMapper(SkillCatalogMapper.class);var app=sql.getMapper(SkillInstallationMapper.class);
         schedules=new ScheduledWorkStore(sql.getMapper(ScheduledWorkMapper.class),partition,manager);
@@ -77,14 +81,17 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
         beans.registerSingleton("writer",new SkillInstallCommandWriter(commands,partition,beans.getBeanProvider(ScheduleService.class),NODE));
         beans.registerSingleton("packages",new SkillPackages(Files.createDirectory(root.resolve("packages"),
                 PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))));
-        beans.registerSingleton("auth",auth);beans.registerSingleton("socket",this);beans.registerSingleton("catalog",catalog);
+        beans.registerSingleton("auth",auth);beans.registerSingleton("catalog",catalog);
+        beans.registerSingleton("handler",handler);
+        beans.registerSingleton("socket",new SkillManagedSessionAdapter(beans.getBeanProvider(AgentWebSocketHandler.class)));
         var packages=beans.getBeanProvider(SkillPackages.class);var channel=beans.getBeanProvider(AgentManagedSessionLookup.class);
         var writer=beans.getBeanProvider(SkillInstallCommandWriter.class);
         var positions=new PositionSkillService(positionsStore,identities,market,manager);
         marketplace=new SkillMarketplaceService(market,app,trade,versions,rows,writer,packages,
                 beans.getBeanProvider(AgentRuntimeAuthenticationService.class),channel,manager,positions);
-        skills=new SkillManagementService(sql.getMapper(SkillManagementMapper.class),market,app,marketplace,trade,versions,rows,
+        skills=new SkillManagementService(managementRows,market,app,marketplace,trade,versions,rows,
                 installs,auth,identities,packages,writer,channel,beans.getBeanProvider(SkillCapabilityLookup.class),manager,hosting,specs,partition);
+        handler.setRuntimeAuthentication(auth);handler.setSkillManagement(skills);handler.setSkillExecutionSessions(catalog);
         var dispatch=new SkillInstallDispatchService(app,market,marketplace,versions,auth,commands,channel,manager);
         dispatch.setManagement(skills);
         delivery=new SkillInstallRecoveryService(sql.getMapper(AgentSkillInstallRecoveryMapper.class),
@@ -96,13 +103,6 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
         when(authority.withSkillManagementAuthority(eq(scope),eq(grant),any())).thenAnswer(i->
                 new TransactionTemplate(manager).execute(s->((Supplier<?>)i.getArgument(2)).get()));
         publisher=new SkillPackagePublicationService(market,packages,authority,new CapabilityQuotePublication(sql.getMapper(CapabilityQuoteSpecMapper.class)));
-    }
-    @Override public boolean isReady(String tenant,String client,String agent,SessionFence fence) {
-        var provider=providers.get(agent);
-        return provider!=null && provider.ready(tenant,client,agent,fence);
-    }
-    @Override public AgentRawCommandDispatchResult dispatch(String tenant,String client,String agent,SessionFence fence,byte[] wire) {
-        assertTrue(isReady(tenant,client,agent,fence));providers.get(agent).sent.add(wire);return AgentRawCommandDispatchResult.sent(1,1);
     }
     record Published(SkillPackagePublicationService.Publish offer,byte[] archive) {}
     Published publish(CapabilityQuoteSpec spec) throws Exception {
@@ -119,9 +119,7 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
         return new Published(offer,archive);
     }
     Provider connect(String socket,AgentRuntimeAuthenticationService.Receipt receipt) {
-        var provider=new Provider(socket,receipt);
-        assertNull(providers.putIfAbsent(receipt.agentId(),provider));
-        return provider;
+        return new Provider(socket,receipt);
     }
     @FunctionalInterface interface Check { void run() throws Exception; }
     // Use the same issued native session as the registered channel, not the owner's browser identity.
@@ -158,7 +156,7 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
     }
 
     final class Provider {
-        private final Queue<byte[]> sent=new ArrayDeque<>();
+        private MeasuredCostProfile installedProfile;
         private final AgentRuntimeAuthenticationService.Receipt receipt;
         private final String socket;
         private final Actor actor;
@@ -177,17 +175,15 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
             this.socket=socket;this.receipt=receipt;
             actor=new Actor("user-"+receipt.ownerJiacn(),receipt.tenantId(),receipt.clientId(),receipt.ownerJiacn());
         }
-        private boolean ready(String tenant,String client,String agent,SessionFence fence) {
-            return receipt.agentId().equals(agent)&&receipt.tenantId().equals(tenant)&&receipt.clientId().equals(client)
-                    &&new SessionFence(receipt.installationId(),receipt.hostId(),receipt.runtimeInstanceId(),receipt.sessionGeneration()).equals(fence)
-                    &&auth.isCurrentBinding(socket,tenant,client,actor.ownerJiacn(),agent,receipt.runtimeInstanceId());
-        }
         private byte[] next(String phase,String change) {
+            int before=frameCount();
             for(var work:schedules.claimDue(NODE,100,60000)) {
                 delivery.executeScheduled(new ScheduledInvocation(actor.tenantId(),work.key(),work.claim().revision()));
                 assertTrue(schedules.succeed(work));
             }
-            assertEquals(1,sent.size());byte[] wire=sent.remove();var cmd=object(read(wire,"Command").get("data"));
+            assertEquals(before+1,frameCount());
+            byte[] wire=channel.frames().get(before).getBytes(StandardCharsets.UTF_8);
+            var cmd=object(read(wire,"Command").get("data"));
             assertEquals(change,cmd.get("skillChangeId"));assertEquals(phase,cmd.get("phase"));
             assertEquals(receipt.installationId(),cmd.get("runtimeInstallationId"));assertEquals(receipt.agentId(),cmd.get("agentId"));
             return wire;
@@ -200,12 +196,33 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
             assertEquals(Long.toString(receipt.sessionGeneration()),report.get("sessionGeneration"));
             return SkillManagementNodePeer.catalog(report);
         }
-        private SkillCapabilityLookup.Catalog deliver(SkillManagementNodePeer peer,byte[] wire,String outcome,
-                AgentRuntimeAuthenticationService.Proof proof) throws Exception {
-            var rows=peer.receive(wire);
+        private String commandState(String id) {
+            return managementRows.findCommand(actor.tenantId(),actor.clientId(),id).getState();
+        }
+        private void acknowledge(byte[] raw) throws Exception {
+            var ack=read(raw,"CommandAck");String id=text(object(ack.get("data")),"commandId");
+            assertEquals("PENDING",commandState(id));
+            for(var other:registered) {
+                if(other==channel)continue;
+                int start=other.frames().size();
+                handler.handleMessage(other.session(),new TextMessage(raw));
+                assertEquals(start+1,other.frames().size());
+                var error=read(other.frames().get(start).getBytes(StandardCharsets.UTF_8),null);
+                assertEquals("SKILL_DELIVERY_FENCED",error.get("code"));assertEquals(ack.get("messageId"),error.get("correlationId"));
+                assertEquals("PENDING",commandState(id));
+                System.out.println("MANAGED_ACK_DENIED other=1 pending=1");
+            }
+            int before=frameCount();
+            for(int attempt=0;attempt<2;attempt++) {
+                handler.handleMessage(channel.session(),new TextMessage(raw));
+                assertEquals(before,frameCount());assertEquals("RECEIVED",commandState(id));
+            }
+            System.out.println("MANAGED_ACK received=1 replay=1");
+        }
+        private SkillCapabilityLookup.Catalog deliver(byte[] wire,String outcome) throws Exception {
+            var peer=channel.peer();var rows=peer.receive(wire);
             assertEquals(List.of("ack","result","catalog","done"),rows.stream().map(row->text(row,"kind")).toList());
-            var ack=read(Base64.getDecoder().decode(text(rows.getFirst(),"wireBase64")),"CommandAck");
-            skills.acknowledge(proof,ack);
+            acknowledge(Base64.getDecoder().decode(text(rows.getFirst(),"wireBase64")));
             var result=read(Base64.getDecoder().decode(text(rows.get(1),"wireBase64")),"Result");
             var evidence=object(object(result.get("data")).get("evidence"));
             assertEquals(outcome,evidence.get("outcome"),()->"Runtime reason: "+evidence.get("reasonCode"));
@@ -216,7 +233,7 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
             assertTrue(observed.sameExecutionFacts(declaration(peer.receive(bytes(accepted)))));
             return observed;
         }
-        Actor registerEmpty(SkillManagementNodePeer peer,Path root) throws Exception {
+        Actor registerEmpty(SkillManagementNodePeer peer,Path root,OrdinaryScopePricing pricing,long binding) throws Exception {
             var initial=peer.call(map("op","init","root",root.resolve("runtime").toAbsolutePath().toString(),
                     "apiOrigin","http://127.0.0.1","profileId",receipt.agentId(),
                     "scope",map("tenantId",actor.tenantId(),"clientId",actor.clientId(),"ownerJiacn",actor.ownerJiacn(),"agentId",receipt.agentId()),
@@ -224,24 +241,32 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
                             "sessionGeneration",Long.toString(receipt.sessionGeneration())),"packages",List.of()));
             assertEquals("NO_EXECUTABLE_RUNNERS",initial.getFirst().get("dependencyBoundary"));
             var empty=declaration(initial);assertTrue(empty.skills().isEmpty());
-            InstalledPurposeHttpFixture.register(catalog,auth,socket,receipt,empty);
+            String agent=receipt.agentId();var proof=auth.currentRegisteredProof(actor.tenantId(),actor.clientId(),agent);
+            var fence=new SessionFence(receipt.installationId(),receipt.hostId(),receipt.runtimeInstanceId(),receipt.sessionGeneration());
+            var frames=new java.util.concurrent.CopyOnWriteArrayList<String>();var session=SkillManagementNodePeer.socket(socket,proof,frames);
+            var subject=new AgentExternalServicePolicyService.QuoteTarget(agent,actor.ownerJiacn(),binding,0);
+            handler.setPricingProfiles(pricing.profiles);handler.afterConnectionEstablished(session);
+            assertFalse(handler.isManagedSkillSessionReady(actor.tenantId(),actor.clientId(),agent,fence));
+            peer.registerEmpty(handler,session,frames,pricing.profiles,subject);
+            assertTrue(handler.isManagedSkillSessionReady(actor.tenantId(),actor.clientId(),agent,fence));
+            channel=new Channel(peer,session,frames,pricing,subject);registered.add(channel);
+            System.out.println("MANAGED_REGISTER before=0 after=1 profiles=0");
             return actor;
         }
-        MeasuredCostProfile activate(Published product,OrdinaryScopePricing pricing,SkillManagementNodePeer peer,
-                String id,long binding,NativeInstall http) throws Exception {
+        MeasuredCostProfile activate(Published product,String id,NativeInstall http) throws Exception {
             nativeHttp=http;
             var offer=product.offer();
-            CapabilityQuoteSpec spec=pricing.spec;
-            String agent=receipt.agentId();var proof=auth.currentRegisteredProof(actor.tenantId(),actor.clientId(),agent);
+            CapabilityQuoteSpec spec=channel.pricing().spec;
+            String agent=receipt.agentId();
             var prepare=next("PREPARE",id);
             var command=object(read(prepare,"Command").get("data"));var target=object(command.get("target"));
             String installation=text(target,"skillInstallationId"),path=text(command,"downloadPath");
             assertEquals("/internal/agent/skill-installations/"+installation+"/package",path);
             byte[] downloaded=nativeHttp.download(path);assertArrayEquals(product.archive(),downloaded);
             String digest=offer.packageSha256();assertEquals(digest,target.get("packageSha256"));assertEquals(offer.productVersionId(),target.get("productVersionId"));
-            peer.call(map("op","putPackage","skillInstallationId",installation,"base64",Base64.getEncoder().encodeToString(downloaded)));
-            assertTrue(deliver(peer,prepare,"PREPARED",proof).skills().isEmpty());
-            var live=deliver(peer,next("ACTIVATE",id),"APPLIED",proof);
+            channel.peer().call(map("op","putPackage","skillInstallationId",installation,"base64",Base64.getEncoder().encodeToString(downloaded)));
+            assertTrue(deliver(prepare,"PREPARED").skills().isEmpty());
+            var live=deliver(next("ACTIVATE",id),"APPLIED");
             nativeHttp.expectDenied(path); // The original PREPARE package grant has expired.
             System.out.println("NATIVE_INSTALL download=1 results=2 replay=2 expiredDenied=1");
             assertTrue(skills.citableSkillPurposes(actor.tenantId(),actor.clientId(),agent).isEmpty());
@@ -249,13 +274,8 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
             assertEquals(installation,fact.skillInstallationId());assertEquals(digest,fact.packageSha256());
             assertEquals(offer.productVersionId(),fact.productVersionId());assertTrue(fact.enabled());
             assertEquals("VERIFYING",skills.change(actor,agent,id).get("status"));
-            handler.setRuntimeAuthentication(auth);handler.setSkillManagement(skills);
-            handler.setSkillExecutionSessions(catalog);handler.setPricingProfiles(pricing.profiles);
-            var frames=new java.util.concurrent.CopyOnWriteArrayList<String>();var session=SkillManagementNodePeer.socket(socket,proof,frames);
-            handler.afterConnectionEstablished(session);
-            var subject=new AgentExternalServicePolicyService.QuoteTarget(agent,actor.ownerJiacn(),binding,0);
-            var measured=peer.registerCosts(handler,session,frames,pricing.profiles,subject,
-                    ()->assertEquals("SUCCEEDED",skills.change(actor,agent,id).get("status")));
+            var measured=channel.peer().refreshCosts(handler,channel.session(),channel.frames(),channel.pricing().profiles,
+                    channel.target(),()->assertEquals("SUCCEEDED",skills.change(actor,agent,id).get("status")),1,true).profiles().getFirst();
             assertEquals(List.of(new MeasuredCostProfile.Slot(0,spec.capabilityId(),spec.version(),spec.specSha(),List.of(),
                     fact.skillKey(),fact.skillVersion(),digest,installation)),measured.scopePattern());
             assertEquals("NATIVE_LOCAL_ARTIFACT_TEXT_V1",measured.capturePolicyVersion());
@@ -263,7 +283,7 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
                     fact.skillKey(),fact.skillVersion(),digest,installation);
             assertEquals(Set.of(capability),skills.quoteCapabilities(new SkillCapabilityLookup.Scope(actor.tenantId(),actor.clientId(),actor.ownerJiacn(),agent),
                     receipt.installationId(),receipt.hostId()));
-            channel=new Channel(peer,handler,session,frames,pricing,subject,measured);
+            installedProfile=measured;
             lastChange=id;
             return measured;
         }
@@ -285,18 +305,17 @@ final class ManagedOrderSkill implements AgentManagedSessionLookup {
             String id=text(change,"skillChangeId");
             assertTrue(skills.citableSkillPurposes(actor.tenantId(),actor.clientId(),agent).isEmpty());
             beforeDelivery.run();
-            var proof=auth.currentRegisteredProof(actor.tenantId(),actor.clientId(),agent);
-            var reported=deliver(channel.peer(),next("POLICY",id),"APPLIED",proof);
+            var reported=deliver(next("POLICY",id),"APPLIED");
             assertEquals(1,reported.skills().size());var fact=reported.skills().getFirst();
             assertEquals(installed,fact.skillInstallationId());assertEquals(enabled,fact.enabled());
-            var report=channel.peer().refreshCosts(channel.handler(),channel.session(),channel.frames(),channel.pricing().profiles,
+            var report=channel.peer().refreshCosts(handler,channel.session(),channel.frames(),channel.pricing().profiles,
                     channel.target(),()->{
                         var current=skills.change(actor,agent,id);
                         assertEquals("SUCCEEDED",current.get("status"));assertEquals(true,current.get("runtimeSynced"));
                         assertEquals(enabled,current.get("desiredEnabled"));
                         assertEquals(installed,object(current.get("target")).get("skillInstallationId"));
                     },3,enabled);
-            if(enabled) assertEquals(channel.installed().scopePattern(),report.profiles().getFirst().scopePattern());
+            if(enabled) assertEquals(installedProfile.scopePattern(),report.profiles().getFirst().scopePattern());
             assertEquals(enabled?1:0,skills.citableSkillPurposes(actor.tenantId(),actor.clientId(),agent).size());
             lastChange=id;
         }
