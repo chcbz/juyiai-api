@@ -224,9 +224,8 @@ public class TeamCandidates {
     boolean previewAvailable(TeamScope s,String payer,String quoteId,String planDigest) {
         return teamPolicy.billing().previewAvailable(s.billing(),payer,quoteId,planDigest);
     }
-    /** Closing new business is not revocation. Revalidate E and route, never the new-order policy. */
-    public void inFlight(TeamScope s,String template,Target target) {
-        var e=target.executor();
+    /** Binding ownership is needed for both execution and payout; route liveness is not. */
+    void lockBinding(TeamScope s,Executor e) {
         if (!e.tenantId().equals(s.tenantId()) || !e.clientId().equals(s.clientId())) throw stale();
         try {
             if (!List.of(e.agentId()).equals(identities.lockActiveCanonicalAgentIdsInScope(e.tenantId(),e.clientId(),e.ownerJiacn(),List.of(e.agentId())))) throw stale();
@@ -234,6 +233,11 @@ public class TeamCandidates {
             if (active==null || !Objects.equals(active.getBindingId(),e.bindingId()) || !e.agentId().equals(active.getCanonicalAgentId())
                     || !e.ownerJiacn().equals(active.getOwnerJiacn()) || !e.tenantId().equals(active.getTenantId()) || !e.clientId().equals(active.getClientId())) throw stale();
         } catch (AgentBizException lost) { throw stale(); }
+    }
+    /** Closing new business is not revocation. Revalidate E and route, never the new-order policy. */
+    public void inFlight(TeamScope s,String template,Target target) {
+        var e=target.executor();
+        lockBinding(s,e);
         var cap=store.capability(e,template,target.slot(),System.currentTimeMillis(),true);
         if (cap==null || !target.capabilityRevision().equals(cap.revision()) || !target.routeDigest().equals(cap.routeDigest())) throw stale();
     }

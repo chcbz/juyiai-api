@@ -706,7 +706,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 beans.getBeanProvider(cn.jia.economy.task.TeamOfferPublication.class),
                 beans.getBeanProvider(cn.jia.economy.task.TeamEarnings.class)),TeamSupplyService.class);
         beans.registerSingleton("supply",supply);
-        var close=new TeamClose(access,policy,store,db,work,meta,members,grants,new AgentTaskArtifactDaoImpl(sql.getMapper(AgentTaskArtifactMapper.class)),new AgentTaskFormalDeliveryDaoImpl(sql.getMapper(AgentTaskFormalDeliveryMapper.class)),identities,executions,beans.getBeanProvider(TeamExchange.Gateway.class),beans.getBeanProvider(TeamReview.Thread.class));
+        var close=new TeamClose(access,policy,store,db,work,meta,members,grants,new AgentTaskArtifactDaoImpl(sql.getMapper(AgentTaskArtifactMapper.class)),new AgentTaskFormalDeliveryDaoImpl(sql.getMapper(AgentTaskFormalDeliveryMapper.class)),executions,beans.getBeanProvider(TeamExchange.Gateway.class),beans.getBeanProvider(TeamReview.Thread.class));
         beans.registerSingleton("close",close);
         var swap=new cn.jia.agent.service.impl.team.replacement.TeamReplacement(access,policy,store,plans,candidates,materials,signing,operations,dispatch,work,members,grants,db);
         beans.registerSingleton("swap",swap);

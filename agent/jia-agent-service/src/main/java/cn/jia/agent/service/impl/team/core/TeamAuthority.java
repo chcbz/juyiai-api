@@ -2,6 +2,8 @@ package cn.jia.agent.service.impl.team.core;
 
 import cn.jia.agent.dao.*;
 import cn.jia.agent.dao.impl.team.TeamStore;
+import cn.jia.agent.entity.AgentTaskExecutionGrantEntity;
+import cn.jia.agent.entity.AgentTaskMemberEntity;
 import cn.jia.agent.entity.AgentTaskMetaEntity;
 import cn.jia.agent.exception.AgentTaskCollaborationException;
 import cn.jia.agent.service.AgentTaskEventAfterCommitPublisher;
@@ -54,18 +56,29 @@ public class TeamAuthority implements TeamAccess {
         return root(s,r->action.apply(r,current(s,r)));
     }
     public void active(Current c) {
+        if (!"ACTIVE".equals(signedParent(c).getState())) throw stale();
+    }
+    /** T5 may close a submitted delivery after revocation, but cannot inherit a different grant. */
+    public AgentTaskExecutionGrantEntity signedParent(Current c) {
         var s=c.scope(); var r=c.run(); var lead=c.frozen().target(c.frozen().plan().lead().slot());
         var parent=grants.findByGrantForUpdate(s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),r.grantId());
-        if (!"HELD".equals(r.holdState()) || parent==null || !"ACTIVE".equals(parent.getState())
+        if (parent==null) throw stale();
+        long expectedVersion=switch (parent.getState()) {
+            case "ACTIVE" -> r.grantVersion();
+            case "REVOKED" -> Math.incrementExact(r.grantVersion());
+            case null, default -> throw stale();
+        };
+        if (!"HELD".equals(r.holdState())
                 || !TeamState.PURPOSE.equals(parent.getPolicyRevision()) || !TeamState.PURPOSE.equals(parent.getPermittedToolPolicyRef())
                 || !s.tenantId().equals(parent.getTenantId()) || !s.clientId().equals(parent.getClientId())
                 || !s.ownerJiacn().equals(parent.getOwnerJiacn()) || !s.taskId().equals(parent.getTaskId())
                 || !Objects.equals(c.frozen().requirementRevision(),parent.getRequirementRevision())
                 || !"[]".equals(parent.getInputScopeJson()) || !"[]".equals(parent.getPermittedOperationsJson())
-                || !r.grantId().equals(parent.getGrantId()) || !Objects.equals(r.grantVersion(),parent.getGrantVersion())
+                || !r.grantId().equals(parent.getGrantId()) || !Objects.equals(expectedVersion,parent.getGrantVersion())
                 || !Objects.equals(r.assignmentRevision(),parent.getAssignmentRevision()) || !c.frozen().planDigest().equals(parent.getRequestHash())
                 || !lead.executor().agentId().equals(parent.getTargetAgentId()) || !lead.executor().ownerJiacn().equals(parent.getExecutorOwnerJiacn())
                 || !Objects.equals(lead.executor().bindingId(),parent.getExecutorBindingId())) throw stale();
+        return parent;
     }
     @Override public Target requireTarget(TeamScope s,String planId,long generation,String nodeId,String workItemId,Executor actor,boolean newStart) {
         return locked(s,(root,c)->{
@@ -109,19 +122,43 @@ public class TeamAuthority implements TeamAccess {
     public void requireRoster(Current c) {
         requireParticipants(c,c.frozen().targets());
     }
+    private static List<Target> signingOrder(List<Target> targets) {
+        return targets.stream().sorted(Comparator.comparing(t->t.executor().agentId(),UTF8)).toList();
+    }
     private void requireParticipants(Current c,List<Target> targets) {
-        var s=c.scope(); var plan=c.frozen().plan();
-        for (var target:targets.stream().sorted(Comparator.comparing(t->t.executor().agentId(),UTF8)).toList()) {
-            if (!canonical(target).equals(store.target(s,c.run().planId(),target))) throw stale();
-            candidates.inFlight(s,plan.template(),target);
-            var id=target.executor().agentId();
-            var member=members.findByTaskAndAgentForUpdate(s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),id);
-            String role=plan.lead().slot().equals(target.slot())?"coordinator":"worker";
-            if (member==null || !role.equals(member.getMemberRole()) || !id.equals(member.getAgentId())
-                    || !s.taskId().equals(member.getTaskId()) || !s.ownerJiacn().equals(member.getOwnerJiacn())
-                    || !s.clientId().equals(member.getClientId()) || !s.tenantId().equals(member.getTenantId())
-                    || !Set.of("accepted","working").contains(member.getMemberStatus())) throw stale();
+        for (var target:signingOrder(targets)) {
+            requireSignedTarget(c,target);
+            candidates.inFlight(c.scope(),c.frozen().plan().template(),target);
+            var status=lockMember(c,target).getMemberStatus();
+            if (!"accepted".equals(status) && !"working".equals(status)) throw stale();
         }
+    }
+    /** No online, capability or new-order check after delivery. Lock all identities before member rows. */
+    public List<AgentTaskMemberEntity> beneficiaries(Current c) {
+        var ordered=signingOrder(c.frozen().targets());
+        for (var target:ordered) {
+            requireSignedTarget(c,target);
+            candidates.lockBinding(c.scope(),target.executor());
+        }
+        var result=new ArrayList<AgentTaskMemberEntity>();
+        for (var target:ordered) {
+            var member=lockMember(c,target);
+            if (!"working".equals(member.getMemberStatus())) throw stale();
+            result.add(member);
+        }
+        return result;
+    }
+    private void requireSignedTarget(Current c,Target target) {
+        if (!canonical(target).equals(store.target(c.scope(),c.run().planId(),target))) throw stale();
+    }
+    private AgentTaskMemberEntity lockMember(Current c,Target target) {
+        var s=c.scope(); var id=target.executor().agentId();
+        var member=members.findByTaskAndAgentForUpdate(s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),id);
+        String role=c.frozen().plan().lead().slot().equals(target.slot())?"coordinator":"worker";
+        if (member==null || !role.equals(member.getMemberRole()) || !id.equals(member.getAgentId())
+                || !s.taskId().equals(member.getTaskId()) || !s.ownerJiacn().equals(member.getOwnerJiacn())
+                || !s.clientId().equals(member.getClientId()) || !s.tenantId().equals(member.getTenantId())) throw stale();
+        return member;
     }
     private void requireUpstream(Current c,TeamPlan.Node node) {
         var s=c.scope();
@@ -145,7 +182,7 @@ public class TeamAuthority implements TeamAccess {
             String existing=store.ownerThread(s);
             if (existing!=null && !existing.equals(threadId)) throw stale();
             var lead=c.frozen().target(c.frozen().plan().lead().slot());
-            if (!canonical(lead).equals(store.target(s,planId,lead))) throw stale();
+            requireSignedTarget(c,lead);
             candidates.inFlight(s,c.frozen().plan().template(),lead);
             long now=System.currentTimeMillis();
             store.initialize(s,planId,generation,threadId,now);

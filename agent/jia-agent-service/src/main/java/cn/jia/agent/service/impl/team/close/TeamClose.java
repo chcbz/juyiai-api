@@ -3,8 +3,6 @@ package cn.jia.agent.service.impl.team.close;
 import cn.jia.agent.dao.*;
 import cn.jia.agent.dao.impl.team.TeamStore;
 import cn.jia.agent.entity.*;
-import cn.jia.agent.service.AgentIdentityService;
-import cn.jia.agent.service.impl.AgentServiceImpl.AgentBizException;
 import cn.jia.agent.service.impl.team.core.*;
 import cn.jia.agent.service.impl.team.dispatch.*;
 import cn.jia.agent.team.*;
@@ -27,7 +25,6 @@ public class TeamClose implements DispatchPorts.Close, TeamExchange.Projection, 
     private final TeamPolicy policy;
     private final AgentTaskMemberDao members;
     private final AgentTaskExecutionGrantDao grants;
-    private final AgentIdentityService identities;
     private final TaskExecutionClosureDao closure;
     private final ObjectProvider<TeamExchange.Gateway> gateway;
     private final ObjectProvider<TeamReview.Thread> thread;
@@ -36,9 +33,9 @@ public class TeamClose implements DispatchPorts.Close, TeamExchange.Projection, 
     private final CloseInputs inputs;
     public TeamClose(TeamAuthority authority,TeamPolicy policy,TeamStore store,JdbcTemplate jdbc,
                      AgentTaskWorkItemDao work,AgentTaskMetaDao roots,AgentTaskMemberDao members,AgentTaskExecutionGrantDao grants,
-                     AgentTaskArtifactDao artifacts,AgentTaskFormalDeliveryDao deliveries,AgentIdentityService identities,
+                     AgentTaskArtifactDao artifacts,AgentTaskFormalDeliveryDao deliveries,
                      TaskExecutionClosureDao closure,ObjectProvider<TeamExchange.Gateway> gateway,ObjectProvider<TeamReview.Thread> thread) {
-        this.authority=authority; this.policy=policy; this.members=members; this.grants=grants; this.identities=identities;
+        this.authority=authority; this.policy=policy; this.members=members; this.grants=grants;
         this.closure=closure; this.gateway=gateway; this.thread=thread;
         this.rows=new CloseRows(jdbc,store,work,roots);
         this.deliveries=new CloseDelivery(rows,artifacts,deliveries,thread);
@@ -163,12 +160,9 @@ public class TeamClose implements DispatchPorts.Close, TeamExchange.Projection, 
                     || !r.allocationDigest().equals(c.frozen().quote().allocationDigest())) throw new TeamFailure("ALLOCATION_STALE");
             var pointer=authority.delivery(s,r.generation()).orElseThrow(TeamFailure::stale);
             check(pointer.equals(new TeamAccess.Delivery(a.deliveryId(),""+a.expectedDeliveryVersion(),a.batchSha256())));
-            var parent=grants.findByGrantForUpdate(s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),r.grantId());
-            check(parent!=null && TeamState.PURPOSE.equals(parent.getPolicyRevision()) && r.grantId().equals(parent.getGrantId())
-                    && r.assignmentRevision()==parent.getAssignmentRevision() && c.frozen().planDigest().equals(parent.getRequestHash()));
-            if ("ACTIVE".equals(parent.getState())) authority.active(c); else check("REVOKED".equals(parent.getState()));
+            var parent=authority.signedParent(c);
             rows.drained(s,"");
-            var team=beneficiaries(c);
+            var team=authority.beneficiaries(c);
             var batch=deliveries.current(c,pointer);
             var last=sink(c.frozen().plan());
             inputs.upstream(c,last);
@@ -189,27 +183,6 @@ public class TeamClose implements DispatchPorts.Close, TeamExchange.Projection, 
             rows.store.receipt(s,payer,ACCEPT,key,new TeamStore.Operation(receipt.operationId(),hash,canonical(receipt),"{}"),now);
             return receipt;
         });
-    }
-    // The signed recipient must still own this binding. New-order switches and runtime liveness are not T5 gates.
-    private List<AgentTaskMemberEntity> beneficiaries(Current c) {
-        var s=c.scope(); var out=new ArrayList<AgentTaskMemberEntity>();
-        var ordered=c.frozen().targets().stream().sorted(Comparator.comparing(t->t.executor().agentId(),UTF8)).toList();
-        for (var t:ordered) {
-            var e=t.executor();
-            check(s.tenantId().equals(e.tenantId()) && s.clientId().equals(e.clientId()) && canonical(t).equals(rows.store.target(s,c.run().planId(),t)));
-            try {
-                check(List.of(e.agentId()).equals(identities.lockActiveCanonicalAgentIdsInScope(e.tenantId(),e.clientId(),e.ownerJiacn(),List.of(e.agentId()))));
-                var current=identities.requireActiveIdentityForBinding(e.tenantId(),e.clientId(),e.ownerJiacn(),e.bindingId(),e.agentId());
-                check(current!=null && Objects.equals(current.getBindingId(),e.bindingId()) && e.agentId().equals(current.getCanonicalAgentId())
-                        && e.ownerJiacn().equals(current.getOwnerJiacn()) && e.clientId().equals(current.getClientId()) && e.tenantId().equals(current.getTenantId()));
-            } catch (AgentBizException lost) { throw stale(); }
-        }
-        for (var t:ordered) {
-            String agent=t.executor().agentId();
-            var m=members.findByTaskAndAgentForUpdate(s.tenantId(),s.clientId(),s.ownerJiacn(),s.taskId(),agent);
-            check(m!=null && agent.equals(m.getAgentId()) && "working".equals(m.getMemberStatus())); out.add(m);
-        }
-        return out;
     }
     private void done(TeamScope s,AgentTaskMemberEntity m,long now) {
         var d=new AgentTaskMemberDTO(); d.setTaskId(s.taskId()); d.setAgentId(m.getAgentId()); d.setMemberRole(m.getMemberRole());

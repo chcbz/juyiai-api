@@ -8,11 +8,14 @@ import cn.jia.agent.service.*;
 import cn.jia.agent.service.funding.FundedBountyLegacyGuard;
 import cn.jia.agent.service.impl.AgentLegacyTaskCompatibilityService;
 import cn.jia.agent.service.impl.AgentTaskMutationTransactionImpl;
+import cn.jia.agent.service.impl.team.close.TeamClose;
 import cn.jia.agent.service.impl.team.core.*;
 import cn.jia.agent.service.impl.team.dispatch.*;
 import cn.jia.agent.service.impl.team.dispatch.DispatchPorts.Eligibility;
 import cn.jia.agent.skill.SkillManagementMySqlFixture;
 import cn.jia.agent.team.*;
+import cn.jia.core.security.FixedTenantAdmissionPolicy;
+import cn.jia.task.scheduling.*;
 import cn.jia.economy.task.TeamBilling;
 import cn.jia.economy.task.TaskBillingException;
 import org.junit.jupiter.api.*;
@@ -46,6 +49,9 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
     private TeamDispatch dispatch;
     private final DispatchPorts.Native gateway=mock(DispatchPorts.Native.class);
     private final DispatchPorts.Close close=mock(DispatchPorts.Close.class);
+    private final AgentTaskMetaDao meta=mock(AgentTaskMetaDao.class);
+    private final AgentTaskExecutionGrantDao grants=mock(AgentTaskExecutionGrantDao.class);
+    private final AgentTaskWorkItemDao work=mock(AgentTaskWorkItemDao.class);
     private final AgentTaskMemberDao members=mock(AgentTaskMemberDao.class);
     private final PersonalWorkspaceTaskLinkDao links=mock(PersonalWorkspaceTaskLinkDao.class);
     private final PersonalWorkspaceDao workspace=mock(PersonalWorkspaceDao.class);
@@ -87,7 +93,6 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
                 "owner-"+id,id,binding(id),id.equals("b")?"copy":"story",HASH,Long.MAX_VALUE);
         for (String id:List.of("a","b","c")) db.update("INSERT INTO agent_team_capability VALUES ('0','client',?,?,?,'campaign-trio:1',?,'v1',?,1,1,1,10,0,?)",
                 "owner-"+id,id,binding(id),Map.of("a","story","b","copy","c","faq").get(id),HASH,Long.MAX_VALUE);
-        var meta=mock(AgentTaskMetaDao.class);
         when(meta.findByTaskIdForUpdateInOwnerScope(anyString(),anyString(),anyString(),anyString())).thenAnswer(invocation->{
             var rows=db.query("SELECT * FROM agent_task_meta WHERE tenant_id=? AND client_id=? AND owner_jiacn=? AND task_id=? FOR UPDATE",(rs,i)->{
                 var root=new AgentTaskMetaEntity(); root.setTenantId("0"); root.setClientId("client");
@@ -179,7 +184,6 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         when(workspace.lockFile("0","client","buyer","file")).thenReturn(file);
         when(workspace.findFile("0","client","buyer","file")).thenReturn(file);
         var materials=new TeamMaterials(catalogue,requirements,workspace,links);
-        var grants=mock(AgentTaskExecutionGrantDao.class);
         when(grants.findByGrantForUpdate(eq("0"),eq("client"),eq("buyer"),eq("task"),anyString())).thenAnswer(call->parent.get());
         doAnswer(call->{
             AgentTaskExecutionGrantEntity grant=call.getArgument(0);
@@ -187,7 +191,6 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
             assertEquals("owner-b",grant.getExecutorOwnerJiacn()); parent.set(grant);
             db.update("INSERT INTO agent_task_execution_grant VALUES ('0','client','buyer','task',?)",grant.getPolicyRevision()); return null;
         }).when(grants).insert(any());
-        var work=mock(AgentTaskWorkItemDao.class);
         when(work.listByTaskForUpdate("0","client","buyer","task",501)).thenAnswer(call->List.copyOf(items.values()));
         when(work.findByTaskAndWorkItemId(eq("0"),eq("client"),eq("buyer"),eq("task"),anyString())).thenAnswer(call->items.get((String)call.getArgument(4)));
         when(work.insert(eq("0"),eq("client"),eq("buyer"),any())).thenAnswer(call->{
@@ -752,6 +755,60 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         var before=access.locked(S,(root,c)->c);
         return new TeamAccess.Revision(before.run().planId(),1,before.run().controlVersion(),delivery,List.of("merge"),"调整统一措辞");
     }
+    private Runnable acceptSubmitted(TeamAccess.Delivery delivery,AgentTaskFormalDeliveryDao deliveries,String key) {
+        var beans=new DefaultListableBeanFactory();
+        var review=new TeamClose(access,policy,store,db,work,meta,members,grants,mock(AgentTaskArtifactDao.class),deliveries,
+                mock(TaskExecutionClosureDao.class),beans.getBeanProvider(TeamExchange.Gateway.class),beans.getBeanProvider(TeamReview.Thread.class));
+        var command=access.locked(S,(root,c)->new TeamReview.Accept(delivery.deliveryId(),root.getTaskVersion(),1,c.run().assignmentRevision(),
+                delivery.batchSha256(),c.run().planId(),c.run().allocationRevision(),c.run().allocationDigest()));
+        return ()->review.accept(S,PAYER,key,command);
+    }
+    @Test void settlementRequiresTheSignedRolesAndBindingsBeforeDeliveryRead() {
+        var worker=signedDrafts(); var delivery=submitMerge().deliveryRef();
+        var lead=working("b","coordinator"); var before=access.locked(S,(root,c)->c);
+        var deliveries=mock(AgentTaskFormalDeliveryDao.class); String key="review-signed-roles-01";
+        var accept=acceptSubmitted(delivery,deliveries,key);
+        clearInvocations(money,external,gateway); capabilityReads.clear();
+        worker.setMemberRole("coordinator"); assertThrows(TeamFailure.class,accept::run); worker.setMemberRole("worker");
+        lead.setMemberRole("worker"); assertThrows(TeamFailure.class,accept::run); lead.setMemberRole("coordinator");
+        worker.setMemberStatus("accepted"); assertThrows(TeamFailure.class,accept::run); worker.setMemberStatus("working");
+        worker.setOwnerJiacn("other"); assertThrows(TeamFailure.class,accept::run); worker.setOwnerJiacn("buyer");
+        lead.setTaskId("other"); assertThrows(TeamFailure.class,accept::run); lead.setTaskId("task");
+        rebindings.put("a",new TeamState.Executor("0","client","owner-a","a",99));
+        assertThrows(TeamFailure.class,accept::run); rebindings.clear();
+        detached.set(true); assertThrows(TeamFailure.class,accept::run); detached.set(false);
+        verifyNoInteractions(deliveries,money);
+        // Neither an unavailable new route nor closing the provider to new work invalidates a delivered order.
+        offlineAgents.addAll(List.of("a","b")); unavailableSlots.addAll(List.of("story","copy")); policyRevision.incrementAndGet();
+        assertEquals(List.of(worker,lead),access.locked(S,(root,c)->access.beneficiaries(c)));
+        // This fixture has a submitted pointer, not an actual formal batch. Stop at the real batch check.
+        clearInvocations(grants);
+        assertThrows(TeamFailure.class,accept::run);
+        verify(grants).findByGrantForUpdate("0","client","buyer","task",before.run().grantId());
+        verify(deliveries).findLatestTaskForUpdate("0","client","task");
+        verifyNoInteractions(money,external,gateway); assertTrue(capabilityReads.isEmpty());
+        assertOriginalGeneration(before,"TEAM_ACCEPT",key);
+        var snapshot=tasks.snapshot(S,PAYER);
+        assertEquals(delivery,snapshot.get("deliveryRef")); assertTrue(((List<?>)snapshot.get("allowedActions")).contains("CANCEL"));
+    }
+    @Test void revokedParentOnlyPermitsReviewOfTheExactOriginalGrant() {
+        signedDrafts(); var delivery=submitMerge().deliveryRef(); var before=access.locked(S,(root,c)->c);
+        var deliveries=mock(AgentTaskFormalDeliveryDao.class); String key="review-revoked-grant-01";
+        var accept=acceptSubmitted(delivery,deliveries,key);
+        clearInvocations(money,members);
+        var grant=parent.get(); var version=grant.getGrantVersion(); var binding=grant.getExecutorBindingId();
+        grant.setState("REVOKED"); assertThrows(TeamFailure.class,accept::run);
+        grant.setGrantVersion(version+2); assertThrows(TeamFailure.class,accept::run);
+        grant.setGrantVersion(version+1).setExecutorBindingId(99L); assertThrows(TeamFailure.class,accept::run);
+        grant.setExecutorBindingId(binding).setExecutorOwnerJiacn("other"); assertThrows(TeamFailure.class,accept::run);
+        grant.setExecutorOwnerJiacn("owner-b").setState("SUPERSEDED"); assertThrows(TeamFailure.class,accept::run);
+        verifyNoInteractions(members,deliveries,money);
+        grant.setState("REVOKED");
+        assertThrows(TeamFailure.class,()->access.locked(S,(root,c)->{access.active(c);return null;}));
+        assertThrows(TeamFailure.class,accept::run); // Still no formal batch in this fixture.
+        verify(deliveries).findLatestTaskForUpdate("0","client","task"); verifyNoInteractions(money);
+        assertOriginalGeneration(before,"TEAM_ACCEPT",key);
+    }
     @Test void revisionKeepsDeliveryWhenExecutionIsOfflineOrOverLimit() {
         signedDrafts(); var action=submitMerge(); var before=access.locked(S,(root,c)->c);
         clearInvocations(money);
@@ -870,6 +927,39 @@ class TeamCoreMySqlTest extends SkillManagementMySqlFixture {
         verifyNoInteractions(members,workspace,links);
         assertEquals(plan,operations.lookup(S,PAYER,"CONFIRM",CONFIRM).get("planId"));
         assertTrue(((List<?>)tasks.snapshot(S,PAYER).get("allowedActions")).contains("CANCEL"));
+    }
+    @Test void nextDispatchPollDoesNotInvalidateTheDisplayedQuestion() {
+        signedDrafts(); var c=access.locked(S,(root,current)->current);
+        items.get(c.ref("merge").workItemId()).setStatus("pending");
+        var field=new TeamAccess.Field("day","Date",List.of(new TeamAccess.Option("a","A"),new TeamAccess.Option("b","B")));
+        var question=new TeamAccess.Question("q1",HASH,List.of(field),List.of("merge"));
+        when(close.askIfNeeded(any())).thenAnswer(call->access.askIfNeeded(call.getArgument(0),(current,sink)->Optional.of(question)));
+        when(meta.updateStatusByVersionInOwnerScope(eq("0"),eq("client"),eq("buyer"),eq("task"),anyLong(),eq("blocked"),isNull(),isNull(),isNull()))
+                .thenAnswer(call->db.update("UPDATE agent_task_meta SET reward_status='blocked',task_version=task_version+1 WHERE task_id=? AND task_version=?",
+                        S.taskId(),call.<Long>getArgument(4)));
+        var rows=new DispatchStore(db);
+        var pump=new TeamDispatchPump(access,policy,store,rows,new DispatchWork(work,meta),60000L);
+        var job=new TeamDispatchJob(mock(CronScheduleService.class),new FixedTenantAdmissionPolicy("0","client"),mock(TeamWakeups.class),rows,pump,
+                new MockEnvironment().withProperty("cyf.team.dispatch-enabled","true"),new DefaultListableBeanFactory().getBeanProvider(SchedulingReadiness.class));
+        job.onApplicationEvent(null);
+        var tick=new ScheduledInvocation("0",new ScheduleKey("client",job.getName(),"cron:100",""),1);
+        job.executeScheduled(tick);
+        var displayed=tasks.snapshot(S,PAYER);
+        assertEquals("blocked",displayed.get("status")); assertEquals(question,displayed.get("question"));
+        assertEquals("QUESTION",displayed.get("blockedReason"));
+        long beforePoll=System.currentTimeMillis();
+        job.executeScheduled(tick);
+        var refreshed=tasks.snapshot(S,PAYER);
+        for (var k:List.of("taskVersion","controlVersion","eventVersion","question")) assertEquals(displayed.get(k),refreshed.get(k),k);
+        verify(close).askIfNeeded(any()); verifyNoInteractions(gateway);
+        long nextPoll=store.run(S).nextWakeAt();
+        assertTrue(nextPoll>=beforePoll+5000 && nextPoll<=System.currentTimeMillis()+5000);
+        var body=Map.<String,Object>of("planId",displayed.get("planId"),"generation",displayed.get("generation"),
+                "controlVersion",displayed.get("controlVersion"),"questionId","q1","basisDigest",HASH,
+                "choices",List.of(Map.of("fieldId","day","optionId","b")));
+        var answer=tasks.post(S,PAYER,"ANSWER","answer-after-poll-01","",body);
+        assertEquals(answer,tasks.post(S,PAYER,"ANSWER","answer-after-poll-01","",body));
+        assertEquals(1,count("decision")); assertTrue(access.pending(S,1).isEmpty());
     }
     @Test void answeringWhilePausedDoesNotResumeOrAuthorizeAnotherParticipant() {
         var c=startWork(); var plan=c.run().planId();
