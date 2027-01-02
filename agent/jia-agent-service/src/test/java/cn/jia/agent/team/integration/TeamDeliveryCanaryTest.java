@@ -117,7 +117,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private static final String CREATE="@/agent/tasks/creation-operations/v2";
     private static final String PREVIEW="preview-request-001", CONFIRM="confirm-request-001";
     private JdbcTemplate db;
-    private final AtomicInteger leaseReads=new AtomicInteger();
+    private final AtomicInteger leaseReads=new AtomicInteger(), quoteAuthorizationReads=new AtomicInteger();
     private volatile Runnable afterCandidatePage=()->{};
     private Runnable afterSingleHold;
 
@@ -472,6 +472,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 if (query.endsWith(" for share")) sharedRootReads.incrementAndGet();
             }
             if (query.contains(" from economy_hosting_lease ")) leaseReads.incrementAndGet();
+            if (query.contains(" from agent_skill_installation_authorization a join agent_skill_installation i ")
+                    && query.contains("i.target_agent_id=")) quoteAuthorizationReads.incrementAndGet();
             if (query.contains(" from agent_runtime where ")) runtimeReads.incrementAndGet();
             if (query.contains(" from agent_runtime_v1_installation where ")) installationReads.incrementAndGet();
         }));
@@ -4323,6 +4325,42 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         single.verifyReads().run();
         assertUnsigned();
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_task_quote",Integer.class));
+    }
+    @Test void ordinaryOrderCrossPageQuoteReadsEachInstallationOncePerPhase() throws Exception {
+        fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
+        confirmAndPrice();
+        // Cross the 128-target authority batch as well as the picker and recommendation page sizes.
+        for(int i=1;i<=127;i++) addOfflineIdentity("agt_%032x".formatted(i),OWNER,100+i,"offline-"+i);
+        var ids=new ArrayList<String>();
+        String cursor="";
+        for(int count:List.of(50,50,29)) {
+            var page=request("@"+taskPath()+"/assignee-candidates?pageSize=50"+(cursor.isEmpty()?"":"&afterAgentId="+cursor),"",null,OWNER,PAYER,200);
+            var items=(List<?>)page.get("items");assertEquals(count,items.size());
+            for(var entry:items)ids.add((String)((Map<?,?>)entry).get("agentId"));
+            cursor=(String)page.get("nextAfterAgentId");
+            assertEquals(count==50?ids.getLast():null,cursor);
+        }
+        assertEquals(129,ids.size());assertEquals(129,new HashSet<>(ids).size());assertEquals(SKILLED,ids.getLast());
+        var intent=Map.<String,Object>of("expectedTaskVersion","1","agentIds",ids);
+        String path="@"+taskPath()+"/quotes",key="cross-page-quote";
+        quoteAuthorizationReads.set(0);
+        var result=request(path,key,intent,OWNER,PAYER,200);
+        // Two registered agents, once each in preparation and again under the issue locks.
+        assertEquals(4,quoteAuthorizationReads.get());
+        var rows=(List<?>)result.get("quotes");assertEquals(ids.size(),rows.size());
+        var price=(Map<?,?>)rows.getLast();assertPublishedPrice(price,SKILLED,scope.taskId(),7);
+        for(int i=0;i<ids.size()-1;i++) {
+            var row=(Map<?,?>)rows.get(i);
+            assertEquals(ids.get(i),row.get("agentId"));assertEquals(price.get("recommendationId"),row.get("recommendationId"));
+            assertEquals("CAPABILITY_MISMATCH",row.get("unavailableReason"));assertNull(row.get("quoteId"));assertNull(row.get("amount"));
+        }
+        disablePricedSkill();
+        assertEquals(result,request(path,key,intent,OWNER,PAYER,200));assertEquals(4,quoteAuthorizationReads.get());
+        var updated=request(path,"cross-page-new",intent,OWNER,PAYER,200);
+        assertEquals(8,quoteAuthorizationReads.get());
+        var withdrawn=(Map<?,?>)((List<?>)updated.get("quotes")).getLast();
+        assertEquals("CAPABILITY_MISMATCH",withdrawn.get("unavailableReason"));assertNull(withdrawn.get("quoteId"));
+        assertUnsigned();
     }
     @Test void ordinaryOrderFinalPageWithdrawalInvalidatesFirstPageRecommendation() throws Exception {
         fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);

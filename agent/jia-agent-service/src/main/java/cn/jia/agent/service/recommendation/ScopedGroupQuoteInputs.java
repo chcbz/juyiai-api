@@ -52,11 +52,6 @@ final class ScopedGroupQuoteInputs {
         return observed!=null && specs.entrySet().stream().allMatch(e->observed.capabilities().stream().anyMatch(c->
                 c.capabilityId().equals(e.getKey().capabilityId()) && c.capabilityVersion().equals(e.getKey().version()) && c.specSha().equals(e.getValue())));
     }
-    private static void sameIdentity(CapabilityObserved c,Observed r){
-        if(c==null || !c.agent().equals(r.agent()) || !c.provider().equals(r.provider()) || c.binding()!=r.binding()
-                || !c.installation().equals(r.installation()) || !c.host().equals(r.host()) || !c.instance().equals(r.instance())
-                || c.generation()!=r.generation())throw new TaskQuoteIntentService.Stale();
-    }
     Read read(TaskQuoteIntentService.Fresh fresh){
         var scope=Objects.requireNonNull(fresh.confirmedScope(),"Confirmed scope required");var domain=fresh.key().task().scope();
         var specs=specifications.readActive(domain.tenantId(),domain.clientId(),keys(scope));var specShas=hashes(specs);
@@ -66,14 +61,13 @@ final class ScopedGroupQuoteInputs {
         var declared=new HashMap<ScopedCostInputs.Capability,CapabilityQuoteSpec>();
         specs.forEach((key,value)->declared.put(new ScopedCostInputs.Capability(key.capabilityId(),key.version()),value));
         var inputs=ScopedCostInputs.prepare(scope,declared,metadata);
-        var capabilities=relevant(profiles.readCapabilities(domain.tenantId(),domain.clientId(),fresh.candidates(),false),specShas);
-        var potential=fresh.candidates().stream().filter(t->covers(capabilities.get(t.agent()),specShas)).toList();
-        var reports=potential.isEmpty()?Map.<String,Observed>of():profiles.read(domain.tenantId(),domain.clientId(),potential,false);
+        var observedProfiles=profiles.readScoped(domain.tenantId(),domain.clientId(),fresh.candidates(),false,c->covers(c,specShas));
+        var capabilities=relevant(observedProfiles.capabilities(),specShas);
+        var reports=observedProfiles.reports();
         var decoded=new HashMap<String,CostProfileReport>();var measured=new LinkedHashMap<String,List<MeasuredCostProfile>>();
         for(var candidate:fresh.candidates()){
             var observed=reports.get(candidate.agent());List<MeasuredCostProfile> measurements=List.of();
             if(observed!=null){
-                sameIdentity(capabilities.get(candidate.agent()),observed);
                 // The registration reader owns stored SHA/sequence/installation validation.
                 measurements=decoded.computeIfAbsent(observed.canonical(),CostProfileReportJson::read).profiles();
             }
@@ -112,10 +106,10 @@ final class ScopedGroupQuoteInputs {
     /** Inside the original finish transaction, before the shared group locks and wallet batch writer. */
     void recheck(Read prepared){
         var fresh=prepared.fresh();var domain=fresh.key().task().scope();
-        var current=relevant(profiles.readCapabilities(domain.tenantId(),domain.clientId(),fresh.candidates(),true),prepared.specShas());
-        if(!current.equals(prepared.capabilities()))throw new TaskQuoteIntentService.Stale();
-        var adoptedTargets=fresh.candidates().stream().filter(t->prepared.adoptedReports().containsKey(t.agent())).toList();
-        if(!adoptedTargets.isEmpty() && !prepared.adoptedReports().equals(profiles.read(domain.tenantId(),domain.clientId(),adoptedTargets,true)))throw new TaskQuoteIntentService.Stale();
+        var current=profiles.readScoped(domain.tenantId(),domain.clientId(),fresh.candidates(),true,
+                c->prepared.adoptedReports().containsKey(c.agent()));
+        if(!prepared.capabilities().equals(relevant(current.capabilities(),prepared.specShas()))
+                || !prepared.adoptedReports().equals(current.reports()))throw new TaskQuoteIntentService.Stale();
         if(!prepared.specShas().equals(hashes(specifications.lockActive(domain.tenantId(),domain.clientId(),keys(fresh.confirmedScope())))))throw new TaskQuoteIntentService.Stale();
         routes.recheckScoped(domain,prepared.resolved());
         var inputs=prepared.selectedPolicies().keySet().stream().sorted(Comparator.comparing(GroupMeanPricing.ScopeInput::key)).toList();

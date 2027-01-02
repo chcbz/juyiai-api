@@ -3639,9 +3639,9 @@ class AgentTaskBillingMySqlTransactionTest extends cn.jia.agent.skill.SkillManag
         var key=new cn.jia.agent.mapper.skill.CapabilityQuoteSpecMapper.SpecKey("text.summary","1");
         when(scopedSpecs.readActive(eq(TENANT),eq(CLIENT),anyList())).thenReturn(Map.of(key,scopedSpecification));
         var capability=new cn.jia.agent.skill.SkillManagementService.QuoteCapability("text.summary","1",scopedSpecification.specSha(),"summary","1","a".repeat(64),"install-skill");
-        when(scopedProfiles.readCapabilities(eq(TENANT),eq(CLIENT),anyList(),anyBoolean())).thenReturn(Map.of(AGENT,
-                new RegisteredPricingProfiles.CapabilityObserved(AGENT,OWNER,1,"install","host","runtime",1,Set.of(capability))));
-        when(scopedProfiles.read(eq(TENANT),eq(CLIENT),anyList(),anyBoolean())).thenReturn(Map.of(AGENT,scopedObserved));
+        var capabilities=Map.of(AGENT,new RegisteredPricingProfiles.CapabilityObserved(AGENT,OWNER,1,"install","host","runtime",1,Set.of(capability)));
+        when(scopedProfiles.readScoped(eq(TENANT),eq(CLIENT),anyList(),anyBoolean(),any())).thenReturn(
+                new RegisteredPricingProfiles.Scoped(capabilities,Map.of(AGENT,scopedObserved)));
         var materials=new cn.jia.agent.service.recommendation.RecommendationMaterials(
                 proxy(new PersonalWorkspaceTaskLinkServiceImpl(workspace.links()),PersonalWorkspaceTaskLinkService.class),
                 new PersonalWorkspaceServiceImpl(workspace.files(),mock(PersonalWorkspaceStorage.class),mock(PersonalWorkspaceWriteService.class)));

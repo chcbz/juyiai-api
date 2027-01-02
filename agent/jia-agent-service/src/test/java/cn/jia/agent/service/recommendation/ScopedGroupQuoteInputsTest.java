@@ -67,10 +67,11 @@ class ScopedGroupQuoteInputsTest {
                 this.capabilities.put(target.agent(),new RegisteredPricingProfiles.CapabilityObserved(target.agent(),target.provider(),7,
                         "install-"+target.agent(),"host","instance-"+target.agent(),1,set));
             }
-            when(profiles.readCapabilities(eq("tenant"),eq("client"),anyList(),anyBoolean())).thenAnswer(c->Map.copyOf(this.capabilities));
-            when(profiles.read(eq("tenant"),eq("client"),anyList(),anyBoolean())).thenAnswer(c->{
-                List<QuoteTarget> requested=c.getArgument(2);var result=new HashMap<String,RegisteredPricingProfiles.Observed>();
-                requested.forEach(t->{if(reports.containsKey(t.agent()))result.put(t.agent(),reports.get(t.agent()));});return Map.copyOf(result);
+            when(profiles.readScoped(eq("tenant"),eq("client"),anyList(),anyBoolean(),any())).thenAnswer(c->{
+                java.util.function.Predicate<RegisteredPricingProfiles.CapabilityObserved> include=c.getArgument(4);
+                var result=new HashMap<String,RegisteredPricingProfiles.Observed>();
+                this.capabilities.forEach((id,facts)->{if(include.test(facts)&&reports.containsKey(id))result.put(id,reports.get(id));});
+                return new RegisteredPricingProfiles.Scoped(this.capabilities,result);
             });
             when(specs.readActive(eq("tenant"),eq("client"),anyList())).thenAnswer(c->Map.copyOf(declarations));
             when(specs.lockActive(eq("tenant"),eq("client"),anyList())).thenAnswer(c->Map.copyOf(declarations));
@@ -139,7 +140,7 @@ class ScopedGroupQuoteInputsTest {
         assertEquals(TaskQuoteBatches.State.UNAVAILABLE,result.quotes().get(3).state());assertNull(result.quotes().get(3).quoteId());
         verifyNoInteractions(old);verify(f.bindings).read(eq(ACTOR.scope()),eq(List.of(REF)),eq(false));
         var order=inOrder(f.profiles,f.specs,f.bindings,f.policies,prices,billing);
-        order.verify(f.profiles).readCapabilities(eq("tenant"),eq("client"),eq(f.fresh.candidates()),eq(true));
+        order.verify(f.profiles).readScoped(eq("tenant"),eq("client"),eq(f.fresh.candidates()),eq(true),any());
         order.verify(f.specs).lockActive(eq("tenant"),eq("client"),anyList());order.verify(f.bindings).read(eq(ACTOR.scope()),anyList(),eq(true));
         order.verify(f.policies).read(eq(ACTOR.scope()),anyList(),eq(true));order.verify(prices).lockSelected(eq(ACTOR.scope()),anyCollection());order.verify(billing).storeOffersBatch(any(),anyString(),anyList());
         clearInvocations(billing);
@@ -217,6 +218,22 @@ class ScopedGroupQuoteInputsTest {
                 o.metadataRevision(),o.sha256(),o.byteLength()+1,o.material());
         assertThrows(TaskQuoteIntentService.Stale.class,()->RecommendationMaterials.quoteMetadata(List.of(o,changed)));
     }
+    @Test void fullReportMustRemainInstalledEvenOutsidePricedScope(){
+        var f=single();f.approved("a","context");var before=f.capabilities.get("a");
+        var extra=new SkillManagementService.QuoteCapability("unrelated","1",H,"other","1",H,"other-install");
+        var other=new MeasuredCostProfile("other",1,1,List.of(new MeasuredCostProfile.Slot(0,"unrelated","1",H,List.of(),
+                "other","1",H,"other-install")),"native-1","context",H,H,"capture-1",List.of(REF));
+        f.report("a",List.of(f.measurement("a","context"),other));
+        assertInstanceOf(CandidateGroupOffers.Missing.class,f.service.read(f.fresh).bases().get("a"));
+        var both=new HashSet<>(before.capabilities());both.add(extra);
+        f.capabilities.put("a",new RegisteredPricingProfiles.CapabilityObserved(before.agent(),before.provider(),before.binding(),
+                before.installation(),before.host(),before.instance(),before.generation(),both));
+        var prepared=f.service.read(f.fresh);
+        assertInstanceOf(CandidateGroupOffers.ScopedGroup.class,prepared.bases().get("a"));
+        locked(()->f.service.recheck(prepared));
+        f.capabilities.put("a",before);
+        locked(()->assertThrows(TaskQuoteIntentService.Stale.class,()->f.service.recheck(prepared)));
+    }
     @Test void finishRejectsCapabilityLossButIgnoresUnrelatedSkillChanges(){
         var f=single();f.approved("a","context");var prepared=f.service.read(f.fresh);var before=f.capabilities.get("a");
         var extra=new HashSet<>(before.capabilities());extra.add(new SkillManagementService.QuoteCapability("unrelated","1",H,"other","1",H,"other-install"));
@@ -227,8 +244,11 @@ class ScopedGroupQuoteInputsTest {
     @Test void finishUsesOriginalReportAndRoutePinsButDoesNotRepriceNewlyAvailableFallback(){
         var f=single();f.approved("a","context");var prepared=f.service.read(f.fresh);f.approved("c","new-context");
         locked(()->assertDoesNotThrow(()->f.service.recheck(prepared)));
-        verify(f.profiles).read(eq("tenant"),eq("client"),eq(List.of(f.fresh.candidates().getFirst())),eq(true));
-        var old=f.reports.get("a");f.reports.put("a",new RegisteredPricingProfiles.Observed(old.agent(),old.provider(),old.binding(),old.installation(),old.host(),old.instance(),old.generation(),2,old.sha(),old.canonical()));
+        verify(f.profiles).readScoped(eq("tenant"),eq("client"),eq(f.fresh.candidates()),eq(true),
+                argThat(filter->filter.test(f.capabilities.get("a")) && !filter.test(f.capabilities.get("c"))));
+        var old=f.reports.get("a");var newer=new CostProfileReport(2,List.of(f.measurement("a","context")));
+        f.reports.put("a",new RegisteredPricingProfiles.Observed(old.agent(),old.provider(),old.binding(),old.installation(),
+                old.host(),old.instance(),old.generation(),2,old.sha(),CostProfileReportJson.write(newer)));
         locked(()->assertThrows(TaskQuoteIntentService.Stale.class,()->f.service.recheck(prepared)));f.reports.put("a",old);
         when(f.bindings.read(eq(ACTOR.scope()),anyList(),eq(true))).thenReturn(Map.of(REF,new CostRouteBindings.Binding(REF,2,"b".repeat(64),ROUTE)));
         locked(()->assertThrows(TaskQuoteIntentService.Stale.class,()->f.service.recheck(prepared)));
@@ -266,6 +286,6 @@ class ScopedGroupQuoteInputsTest {
         var f=single();f.approved("a","context");when(f.policies.read(any(),anyList(),eq(false))).thenThrow(new ScopedGroupPolicies.Corrupt());
         assertThrows(ScopedGroupPolicies.Corrupt.class,()->f.service.read(f.fresh));
         var old=f.reports.get("a");f.reports.put("a",new RegisteredPricingProfiles.Observed(old.agent(),old.provider(),old.binding(),old.installation(),old.host(),"other-instance",2,old.seq(),old.sha(),old.canonical()));
-        assertThrows(TaskQuoteIntentService.Stale.class,()->f.service.read(f.fresh));
+        assertThrows(RegisteredPricingProfiles.Changed.class,()->f.service.read(f.fresh));
     }
 }

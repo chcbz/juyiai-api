@@ -35,7 +35,8 @@ public final class IndependentTaskQuotes {
     public static final class NotFound extends RuntimeException{}
     public TaskQuoteBatches.Result quote(Actor actor,String id,String key,TaskQuoteBatches.Intent intent){
         try{return execute(actor,id,key,intent);}
-        catch(cn.jia.agent.security.PreparedRuntimeEpochFence.Busy|cn.jia.economy.pricing.ScopedGroupPolicies.Busy|TaskQuoteIntentService.Stale|TaskBudgetEstimator.Stale stale){throw new Changed();}
+        catch(cn.jia.agent.security.RegisteredPricingProfiles.Changed|cn.jia.agent.security.PreparedRuntimeEpochFence.Busy
+                |cn.jia.economy.pricing.ScopedGroupPolicies.Busy|TaskQuoteIntentService.Stale|TaskBudgetEstimator.Stale stale){throw new Changed();}
         catch(TaskQuoteIntentService.CandidateNotAuthorized denied){throw new NotFound();}
     }
     private TaskQuoteBatches.Result execute(Actor actor,String id,String key,TaskQuoteBatches.Intent intent){

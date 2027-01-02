@@ -2,6 +2,7 @@ package cn.jia.agent.security;
 
 import cn.jia.agent.requirement.ConfirmedScope;
 import cn.jia.agent.service.NativePricingProfiles;
+import cn.jia.agent.service.AgentExternalServicePolicyService.QuoteTarget;
 import cn.jia.agent.service.TaskAssigneeAuthorityService.Target;
 import cn.jia.agent.service.SkillCapabilityLookup;
 import cn.jia.agent.skill.SkillManagementService;
@@ -67,7 +68,7 @@ public class RegisteredPricingProfiles implements NativePricingProfiles {
     public record Observed(String agent,String provider,long binding,String installation,String host,String instance,long generation,long seq,String sha,String canonical){
         @Override public String toString(){return "RegisteredCostConfiguration[private]";}
     }
-    public Map<String,Observed> read(String tenant,String client,List<cn.jia.agent.service.AgentExternalServicePolicyService.QuoteTarget> authorized,boolean lock){
+    public Map<String,Observed> read(String tenant,String client,List<QuoteTarget> authorized,boolean lock){
         return readSubjects(tenant,client,authorized.stream().map(t->new Subject(t.agent(),t.provider(),t.binding())).toList(),lock);
     }
     private record Subject(String agent,String provider,long binding){}
@@ -102,8 +103,37 @@ public class RegisteredPricingProfiles implements NativePricingProfiles {
         public CapabilityObserved {capabilities=Set.copyOf(capabilities);}
         @Override public String toString(){return "RegisteredCapabilityFacts[private]";}
     }
+    public static final class Changed extends RuntimeException {}
+    /** One observation only. Validate every reported slot against the full installation projection,
+     * not the subset relevant to the buyer's scope. Never combine two registration generations. */
+    public record Scoped(Map<String,CapabilityObserved> capabilities,Map<String,Observed> reports) {
+        public Scoped {
+            capabilities=Map.copyOf(capabilities);
+            var accepted=new HashMap<String,Observed>();
+            for(var row:reports.values()) {
+                var c=capabilities.get(row.agent());
+                if(c==null || !c.agent().equals(row.agent()) || !c.provider().equals(row.provider()) || c.binding()!=row.binding()
+                        || !c.installation().equals(row.installation()) || !c.host().equals(row.host())
+                        || !c.instance().equals(row.instance()) || c.generation()!=row.generation())throw new Changed();
+                var report=checkedReport(row);
+                if(report.profiles().stream().flatMap(profile->profile.scopePattern().stream())
+                        .allMatch(slot->c.capabilities().stream().anyMatch(capability->capability.matches(slot))))
+                    accepted.put(row.agent(),row);
+            }
+            reports=Map.copyOf(accepted);
+        }
+        @Override public String toString(){return "ScopedPricingProfiles[private]";}
+    }
+    /** Repeat under the original finish locks. Never read pricing columns for unselected targets. */
+    public Scoped readScoped(String tenant,String client,List<QuoteTarget> authorized,boolean lock,
+                             java.util.function.Predicate<CapabilityObserved> needsReport) {
+        var capabilities=readCapabilities(tenant,client,authorized,lock);
+        var selected=capabilities.values().stream().filter(needsReport)
+                .map(c->new Subject(c.agent(),c.provider(),c.binding())).toList();
+        return new Scoped(capabilities,readSubjectRows(tenant,client,selected,lock,true));
+    }
     public Map<String,CapabilityObserved> readCapabilities(String tenant,String client,
-            List<cn.jia.agent.service.AgentExternalServicePolicyService.QuoteTarget> authorized,boolean lock) {
+            List<QuoteTarget> authorized,boolean lock) {
         var subjects=authorized.stream().map(t->new Subject(t.agent(),t.provider(),t.binding())).toList();
         var result=new HashMap<String,CapabilityObserved>();
         for(var row:readSubjectRows(tenant,client,subjects,lock,false).values()) {
