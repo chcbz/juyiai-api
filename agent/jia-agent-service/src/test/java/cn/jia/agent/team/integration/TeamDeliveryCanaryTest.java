@@ -1650,6 +1650,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         for(String key:List.of("deliveryId","batchSha256"))data.put(key,delivery.get(key));
         data.put("expectedDeliveryVersion",delivery.get("deliveryVersion"));data.put("expectedTaskVersion",view.get("taskVersion"));data.put("expectedAssignmentRevision",view.get("assignmentRevision"));
         if (raceClose) { raceDecisions(path,delivery,data); return; }
+        if (cancellationControl) assertPairEarnings(false); // Submitted results are not posted income.
         String key="accept-team-action-01";var done=request(path+"operations",key,data,OWNER,PAYER,200);
         assertEquals(done,request(path+"operations",key,data,OWNER,PAYER,200));
         assertEquals(done,request(path+"operations/request",key,null,OWNER,PAYER,200));assertEquals(done,request(path+"operations/"+done.get("operationId"),"",null,OWNER,PAYER,200));
@@ -2217,25 +2218,6 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(1840,balance("test-wallet"));
         assertEquals(7,db.queryForObject("SELECT balance_wen FROM economy_account WHERE purpose='PLATFORM_FEE'",Long.class));
         assertPairEarnings(true);
-        for (var c:providers) {
-            var row=reader.earnings(c.owner(),c.agent(),null,1).rows().getFirst();
-            var reply=recentEarnings(c.agent(),provider(c.agent()),200);
-            var expected=Map.of("agentId",c.agent(),"recentEarnings",List.of(Map.of("postedAt",row.postedAt(),"status","POSTED",
-                    "net",Map.of("amountMinor",c==change?"57":"96","currency","WEN"))));
-            assertEquals(new ObjectMapper().valueToTree(expected),reply.envelope().path("data"));
-            if (c==change) {
-                try (var input=getClass().getResourceAsStream("/team/recent-earnings.json")) {
-                    var fixture=new ObjectMapper().readTree(Objects.requireNonNull(input));
-                    ((tools.jackson.databind.node.ObjectNode)fixture).put("requestId",reply.envelope().path("requestId").asText());
-                    ((tools.jackson.databind.node.ObjectNode)fixture.at("/data/recentEarnings/0")).put("postedAt",row.postedAt());
-                    assertEquals(fixture,reply.envelope());
-                }
-            }
-            for (var denied:List.of(c==change?lead:worker,OWNER)) {
-                var failure=recentEarnings(c.agent(),denied,404).envelope();
-                assertEquals("TEAM_NOT_FOUND",failure.path("code").asText());assertTrue(failure.path("data").isNull());
-            }
-        }
         detach(base.agent());
         recentEarnings(base.agent(),lead,404);
         assertEquals(404,assertThrows(TeamFailure.class,()->reader.earnings(base.owner(),base.agent(),null,1)).status());
@@ -2250,23 +2232,26 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             return money.hold(order.billing(),PAYER,quote.quoteId(),quote.planDigest());
         });
     }
-    // Storage and wallet projection only; never use this publisher to authorize a team in the HTTP canary.
+    // Storage settlement and real HTTP reads only; never use this publisher to authorize a team in the HTTP canary.
     @Test void pairedRefundAfterSettlementPreservesOriginalSplitAndPayerLedger() throws Exception {
         fresh=true;notice=true;cancellationControl=true;setup("owner-b","owner-a");startHttp(false);
         var providers=publishFirstOffers(simultaneousPublication(),false);
         var client=new PointClient(walletReads);
         var first=reservePair(scope,providers);
+        assertPairEarnings(false);
         var paid=access.root(scope,root->money.captureSplit(scope.billing(),first.allocationRevision(),first.allocationDigest(),
                 "storage-delivery",1,HASH));
         assertEquals(TeamBilling.State.CAPTURED,paid.state());
-        assertPairEarnings(true);
+        var posted=assertPairEarnings(true);
         client.wallet(OWNER,PAYER,1840,0);
         var second=reservePair(otherOrder,providers);
         client.wallet(OWNER,PAYER,1680,160);
+        assertEquals(posted,assertPairEarnings(true));
         var refund=access.root(otherOrder,root->money.release(otherOrder.billing()));
         assertEquals(TeamBilling.State.RELEASED,refund.state());
         assertEquals(refund,access.root(otherOrder,root->money.release(otherOrder.billing())));
         assertPairedTerminals(client,first.reserveTransactionId(),second.reserveTransactionId());
+        assertEquals(posted,assertPairEarnings(true));
     }
     private void assertPairedTerminals(PointClient client,String paid,String returned) throws Exception {
         assertNotEquals(paid,returned);
@@ -2291,23 +2276,42 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     :List.of("REFUND_BOUNTY","RESERVE_BOUNTY"),entries);
         }
         assertEquals(7,db.queryForObject("SELECT balance_wen FROM economy_account WHERE purpose='PLATFORM_FEE'",Long.class));
-        assertPairEarnings(true);
         client.wallet(OWNER,PAYER,1840,0);
         client.verifyPayerLedger(3);
     }
-    private void assertPairEarnings(boolean paid) {
+    // Compare only the owner-visible data across orders, not the per-request envelope ID.
+    private Map<String,Map<String,Object>> assertPairEarnings(boolean paid) throws Exception {
+        var snapshot=new HashMap<String,Map<String,Object>>();
         var reader=services.getBean(TeamSupplyService.class);
         for (var agent:List.of(SKILLED,SECOND_AGENT)) {
             var owner=new AgentTaskExecutionGrantService.Scope(TENANT,CLIENT,provider(agent));
             var peer=new AgentTaskExecutionGrantService.Scope(TENANT,CLIENT,agent.equals(SKILLED)?worker:lead);
+            var reply=recentEarnings(agent,provider(agent),200);
+            snapshot.put(agent,reply.body());
             var page=reader.earnings(owner,agent,null,1);
             assertNull(page.nextCursor());assertEquals(paid?1:0,page.rows().size());
             if(paid) {
                 var row=page.rows().getFirst();assertEquals("POSTED",row.status());
                 assertEquals(agent.equals(SKILLED)?96L:57L,row.netWen());assertEquals(balance("earn-"+agent),row.netWen());
-            }
+                var expected=Map.of("agentId",agent,"recentEarnings",List.of(Map.of("postedAt",row.postedAt(),"status","POSTED",
+                        "net",Map.of("amountMinor",Long.toString(row.netWen()),"currency","WEN"))));
+                assertEquals(new ObjectMapper().valueToTree(expected),reply.envelope().path("data"));
+                if (agent.equals(SECOND_AGENT)) {
+                    try (var input=getClass().getResourceAsStream("/team/recent-earnings.json")) {
+                        var fixture=new ObjectMapper().readTree(Objects.requireNonNull(input));
+                        ((tools.jackson.databind.node.ObjectNode)fixture).put("requestId",reply.envelope().path("requestId").asText());
+                        ((tools.jackson.databind.node.ObjectNode)fixture.at("/data/recentEarnings/0")).put("postedAt",row.postedAt());
+                        assertEquals(fixture,reply.envelope());
+                    }
+                }
+            } else assertEquals(Map.of("agentId",agent,"recentEarnings",List.of()),reply.body());
             assertEquals(404,assertThrows(TeamFailure.class,()->reader.earnings(peer,agent,null,1)).status());
+            for (var denied:List.of(agent.equals(SKILLED)?worker:lead,OWNER)) {
+                var failure=recentEarnings(agent,denied,404).envelope();
+                assertEquals("TEAM_NOT_FOUND",failure.path("code").asText());assertTrue(failure.path("data").isNull());
+            }
         }
+        return snapshot;
     }
     private void concurrentFirstOffers(boolean rejectFirst) throws Exception {
         fresh=true;notice=true;setup("owner-b","owner-a");startHttp(false);
@@ -2592,8 +2596,9 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     for(var price:prices) assertNotEquals(price.get("quoteId"),offer.get("quoteId"));
                     finishPricedTeam(offer);
                     client.wallet(OWNER,PAYER,1840,0);
-                    assertPairEarnings(true);
-                    cancelOtherPairedOrder(client,offer);
+                    var posted=assertPairEarnings(true);
+                    cancelOtherPairedOrder(client,offer,posted);
+                    assertEquals(posted,assertPairEarnings(true));
                     System.out.println("DUAL_PAIR_EARNINGS posted=2 peerDenied=2 netWen=96,57 feeWen=7");
                     System.out.println("DUAL_PAIR_CANCEL distinct=1 heldWen=160 refundedWen=160 replay=1 providerDenied=2 payerRows=3");
                 }
@@ -2603,7 +2608,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         }
     }
     // Same installed providers and wallet. Only the second, manually confirmed order is cancelled.
-    private void cancelOtherPairedOrder(PointClient client,Map<String,Object> paid) throws Exception {
+    private void cancelOtherPairedOrder(PointClient client,Map<String,Object> paid,
+                                        Map<String,Map<String,Object>> posted) throws Exception {
         var original=store.run(scope);
         String id=otherOrder.taskId(),path="@/agent/tasks/"+id;
         assertNull(store.run(otherOrder));
@@ -2627,6 +2633,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var command=Map.<String,Object>of("expectedTaskVersion",view.get("taskVersion"));
         for(String actor:List.of(lead,worker)) request(path+"/cancel","",command,actor,"user-"+actor,404);
         client.wallet(OWNER,PAYER,1680,160);
+        assertEquals(posted,assertPairEarnings(true));
         var cancelled=request(path+"/cancel","",command,OWNER,PAYER,200);
         assertEquals(id,cancelled.get("taskId"));assertEquals("cancelled",cancelled.get("status"));
         assertEquals(cancelled,request(path+"/cancel","",command,OWNER,PAYER,200));
