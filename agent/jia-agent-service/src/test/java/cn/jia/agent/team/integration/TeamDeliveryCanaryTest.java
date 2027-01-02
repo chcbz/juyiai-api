@@ -1,6 +1,7 @@
 package cn.jia.agent.team.integration;
 
 import cn.jia.agent.api.AgentTaskCancellationController;
+import cn.jia.agent.api.AgentTaskDeliverableController;
 import cn.jia.agent.config.TeamPlanSchemaInitializer;
 import cn.jia.agent.dao.*;
 import cn.jia.agent.dao.impl.*;
@@ -196,7 +197,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private ChatActionFinalService discussionFinals;
     private ChatTaskDeliveryReviewReadService reviewReads;
     private ChatTaskDeliveryReviewService reviewDecisions;
-    private AgentTaskArtifactContentService artifactContents;
+    private AgentTaskDeliverableController deliverables;
     private final AtomicBoolean failAfterAcceptanceEvent=new AtomicBoolean();
     private final AtomicBoolean failAfterCancelEvent=new AtomicBoolean();
     private SkillExecutionService nativeCancellation;
@@ -242,8 +243,10 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
     private TeamChatService chat;
     private CronSchedule definition;
     private static String sha(String text) {
+        return shaBytes(text.getBytes(StandardCharsets.UTF_8));
+    }
+    private static String shaBytes(byte[] bytes) {
         try {
-            byte[] bytes=text.getBytes(StandardCharsets.UTF_8);
             return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
         } catch (java.security.NoSuchAlgorithmException e) {throw new AssertionError(e);}
     }
@@ -2530,6 +2533,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 client.wallet(OWNER,PAYER,1996,4);
                 assertPairEarnings(false);
                 acceptSubmittedText(client,submitted);
+                readDeliveryFiles(client,submitted); // Both original hashes still hold after acceptance and replay.
                 client.wallet(OWNER,PAYER,1996,0);
                 client.verifyPayerLedger(1);
                 client.verifyInstallLedger();
@@ -2991,7 +2995,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         PointClient() {
             this(new cn.jia.agent.api.AgentTaskRequirementSnapshotController(snapshots),
                 new cn.jia.agent.api.AgentTaskDeliberationOperationController(pointReads,assignments),
-                new AgentTaskCancellationController(cancellation),walletReads,
+                new AgentTaskCancellationController(cancellation),walletReads,deliverables,
                 httpContext.getBean(AgentTaskDeliveryReviewController.class));
         }
         PointClient(Object... controllers) {
@@ -3024,6 +3028,20 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertEquals(code,envelope.path("code").asText());assertEquals(1,envelope.path("protocolVersion").asInt());
             assertEquals(id,envelope.path("requestId").asText());assertTrue(reply.getHeader("Cache-Control").contains("no-store"));
             return envelope.path("data");
+        }
+        byte[] download(String route,tools.jackson.databind.JsonNode entry) throws Exception {
+            var response=mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(route)
+                    .header("Authorization","Bearer "+httpToken(OWNER,PAYER)).header("X-Request-Id",UUID.randomUUID().toString()))
+                    .andReturn().getResponse();
+            assertEquals(200,response.getStatus());
+            assertEquals("private, no-store",response.getHeader("Cache-Control"));
+            assertEquals("nosniff",response.getHeader("X-Content-Type-Options"));
+            assertEquals(entry.path("contentMimeType").asText(),response.getContentType());
+            byte[] bytes=response.getContentAsByteArray();
+            assertEquals(entry.path("contentByteLength").asLong(),bytes.length);
+            assertEquals(Integer.toString(bytes.length),response.getHeader("Content-Length"));
+            assertEquals(entry.path("contentHash").asText(),shaBytes(bytes));
+            return bytes;
         }
         void wallet(String actor,String user,int available,int held) throws Exception {
             var snapshot=call("/economy/wallet",null,null,actor,user,200,"E0");
@@ -3712,21 +3730,49 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(request,source.path("requestId").asText());var message=source.path("messageSource");
         assertEquals(turn.turnId(),message.path("turnId").asText());assertEquals(turn.finalMessageId(),message.path("messageId").asText());
         assertEquals(turn.contextSnapshotId(),message.path("snapshotId").asText());
-        String artifact=output.path("artifactId").asText();int version=output.path("artifactVersion").asInt();
-        try(var content=artifactContents.openContentForTaskOwner(TENANT,CLIENT,OWNER,task,artifact,version)) {
-            assertEquals(output.path("contentHash").asText(),content.sha256());
-            assertArrayEquals(result.getBytes(StandardCharsets.UTF_8),content.content().readAllBytes());
-        }
+        assertArrayEquals(result.getBytes(StandardCharsets.UTF_8),readDeliveryFiles(client,view));
         var command=ChatDeliveryReviewContract.body(acceptance(view));
         for(String actor:List.of("owner-a","owner-b")) {
             client.call(path+"context",null,null,actor,"user-"+actor,404,"DELIVERY_REVIEW_NOT_FOUND");
             client.call(path+"operations","other-review",command,actor,"user-"+actor,404,"DELIVERY_REVIEW_NOT_FOUND");
-            assertEquals(cn.jia.agent.exception.AgentTaskCollaborationException.Reason.NOT_FOUND,assertThrows(
-                    cn.jia.agent.exception.AgentTaskCollaborationException.class,
-                    ()->artifactContents.openContentForTaskOwner(TENANT,CLIENT,actor,task,artifact,version)).getReason());
         }
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM chat_task_delivery_review_operation WHERE task_id=?",Integer.class,task));
         return view;
+    }
+
+    // Use the same task catalog and pinned downloads as the hall, not a storage-service shortcut.
+    private byte[] readDeliveryFiles(PointClient client,tools.jackson.databind.JsonNode view) throws Exception {
+        String task=view.path("taskId").asText(),base="/agent/tasks/"+task+"/deliverables";
+        String list=base+"?limit=100";
+        var catalog=client.call(list,null,null,OWNER,PAYER,200,"E0").path("items");
+        assertEquals(2,catalog.size());
+        var entries=new HashMap<String,tools.jackson.databind.JsonNode>();
+        for(var row:catalog)assertNull(entries.put(row.path("artifactId").asText(),row));
+        for(String actor:List.of("owner-a","owner-b"))
+            client.call(list,null,null,actor,"user-"+actor,404,"DELIVERABLE_NOT_FOUND");
+        var files=new HashMap<String,byte[]>();
+        for(var pin:view.path("currentDelivery").path("items")) {
+            String id=pin.path("artifactId").asText(),role=pin.path("displayRole").asText();
+            var entry=entries.remove(id);assertNotNull(entry);
+            assertEquals(task,entry.path("taskId").asText());
+            assertEquals(pin.path("contentHash"),entry.path("contentHash"));
+            int version=entry.path("artifactVersion").asInt();
+            assertEquals(pin.path("artifactVersion").asText(),Integer.toString(version));
+            assertEquals("RESULT".equals(role)?"text/plain":"application/json",entry.path("contentMimeType").asText());
+            String versions=base+"/"+id+"/versions/",route=versions+version+"/content";
+            assertNull(files.put(role,client.download(route,entry)));
+            client.call(versions+(version+1)+"/content",null,null,OWNER,PAYER,404,"DELIVERABLE_NOT_FOUND");
+            for(String actor:List.of("owner-a","owner-b"))
+                client.call(route,null,null,actor,"user-"+actor,404,"DELIVERABLE_NOT_FOUND");
+        }
+        var manifest=new ObjectMapper().readTree(files.get("MANIFEST"));
+        assertEquals(task,manifest.path("taskId").asText());
+        var selected=manifest.path("selectedOutputs");assertEquals(1,selected.size());
+        byte[] bytes=files.get("RESULT");
+        assertEquals(bytes.length,selected.get(0).path("byteLength").asLong());
+        assertEquals(shaBytes(bytes),selected.get(0).path("sha256").asText());
+        System.out.println("OWNER_FILES catalog=2 downloaded=2 wrongVersionDenied=2 providerDenied=6");
+        return bytes;
     }
 
     private ChatDeliveryReviewContract.Accept acceptance(tools.jackson.databind.JsonNode view) {
@@ -3905,7 +3951,8 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 new AgentTaskRequestDaoImpl(sql.getMapper(AgentTaskRequestMapper.class)),artifacts,
                 new FileSystemAgentTaskArtifactStorage(workspaceDirectory.resolve("results"),16L*1024*1024),tx,writer);
         ReflectionTestUtils.setField(collaboration,"teams",store);
-        var contents=transactional(collaboration,AgentTaskCollaborationServiceImpl.class);artifactContents=contents;
+        var contents=transactional(collaboration,AgentTaskCollaborationServiceImpl.class);
+        deliverables=new AgentTaskDeliverableController(contents,contents);
         var leaseService=new AgentWorkItemLeaseServiceImpl(members,work,tx,writer,900000);
         leaseService.setAssigneeAuthority(guards);
         var leases=transactional(leaseService,AgentWorkItemLeaseService.class);
