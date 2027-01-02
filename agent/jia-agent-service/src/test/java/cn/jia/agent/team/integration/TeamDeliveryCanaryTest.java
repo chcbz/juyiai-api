@@ -433,12 +433,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                     new FileSystemResource(DDL.resolve("economy-v0-skill-application.sql")),
                     new FileSystemResource(DDL.resolve("agent-capability-quote-spec-v1.sql")),
                     new FileSystemResource(DDL.resolve("economy-skill-management-sm-c1.sql")),
+                    new FileSystemResource(DDL.resolve("agent-position-skills.sql")),
                     new org.springframework.core.io.ClassPathResource("db/economy-task-quote-batch-v1.sql"),
                     new FileSystemResource("../../task/jia-task-mapper/src/test/resources/db/schema.sql"),
                     new org.springframework.core.io.ClassPathResource("db/task-scheduled-work-v1.sql"),
                     new org.springframework.core.io.ClassPathResource("db/task-cron-schedule-v1.sql")).execute(source);
             if (skillPeer!=null) new ResourceDatabasePopulator(
-                    new FileSystemResource(DDL.resolve("agent-position-skills.sql")),
                     new FileSystemResource(DDL.resolve("agent-command-transport-schema.sql")),
                     new FileSystemResource(DDL.resolve("agent-selected-output-finalization-v1.sql")),
                     new org.springframework.core.io.ClassPathResource("db/economy-task-benchmark-case-v1.sql"),
