@@ -33,6 +33,7 @@ class SkillManagementRecommendationTest {
         final SkillTradeService trade=mock(SkillTradeService.class);
         final SkillManagementMapper db=mock(SkillManagementMapper.class);
         final SkillCatalogMapper market=mock(SkillCatalogMapper.class);
+        final AgentRuntimeDao runtimes=mock(AgentRuntimeDao.class);
         final SkillAgentVersions versions=mock(SkillAgentVersions.class);
         final SkillMarketplaceService marketplace=mock(SkillMarketplaceService.class);
         final AgentRuntimeAuthenticationService auth=mock(AgentRuntimeAuthenticationService.class);
@@ -57,7 +58,7 @@ class SkillManagementRecommendationTest {
                     call.<List<String>>getArgument(2).stream().map(authorizations::get).filter(Objects::nonNull).toList());
             var tx=mock(PlatformTransactionManager.class);when(tx.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
             service=new SkillManagementService(db,market,mock(SkillInstallationMapper.class),marketplace,trade,versions,
-                    mock(AgentRuntimeDao.class),mock(AgentRuntimeV1InstallationDao.class),auth,mock(AgentIdentityService.class),
+                    runtimes,mock(AgentRuntimeV1InstallationDao.class),auth,mock(AgentIdentityService.class),
                     provider(packages),provider(writer),provider(sessions),provider(catalog),tx,mock(cn.jia.agent.hosting.HostingRentWorkAdmission.class),mock(PublishedCapabilityQuoteSpecs.class),
                     new cn.jia.core.security.FixedTenantAdmissionPolicy(tenant,"client"));
         }
@@ -79,6 +80,29 @@ class SkillManagementRecommendationTest {
                     "si_"+agent,"spv_vision","INSTRUCTION","1",true,at);
             return new SkillCapabilityLookup.View(SkillCapabilityLookup.State.AVAILABLE,"session",new AgentManagedSessionLookup.SessionFence("rt_"+agent,"host","instance",1L),new SkillCapabilityLookup.Catalog("1",List.of(fact)));
         }
+    }
+    @Test void ownerListReadsEntitlementsOnceAndKeepsLegacyEvidenceWithinEachSkill() {
+        var f=new Fixture("grey");var actor=new HostingRentHttp.Actor("user","grey","client","owner");
+        when(f.marketplace.available(actor)).thenReturn(true);
+        when(f.versions.readOwned(actor,"agent")).thenReturn(1L);
+        when(f.runtimes.findInScope("grey","client","agent")).thenReturn(new AgentRuntimeEntity()
+                .setRuntimeInstallationId("runtime").setRuntimeHostId("host"));
+        when(f.auth.currentRegisteredProof("grey","client","agent")).thenThrow(new IllegalArgumentException("offline"));
+        when(f.market.selectEntitlementsByAgent("grey","client","agent")).thenReturn(List.of(
+                new SkillEntitlementEntity().setSkillKey("text").setInstallationId("si_text"),
+                new SkillEntitlementEntity().setSkillKey("image").setInstallationId("si_image"),
+                new SkillEntitlementEntity().setSkillKey("image").setInstallationId("si_legacy")));
+        for(String id:List.of("si_text","si_image")) when(f.db.findAuthorization("grey","client",id))
+                .thenReturn(new SkillInstallationAuthorizationEntity().setInstallationId(id));
+        var rows=((List<?>)f.service.skills(actor,"agent",false).get("items")).stream().map(SkillManagementCodec::object).toList();
+        assertEquals(List.of("image","text"),rows.stream().map(row->row.get("skillKey")).toList());
+        for(var row:rows) {
+            assertNull(row.get("installed"));assertEquals(List.of("VIEW"),row.get("allowedActions"));
+            String reason="image".equals(row.get("skillKey"))?"INTEGRITY_UNPROVEN":"PUBLICATION_UNAVAILABLE";
+            assertEquals(List.of(Map.of("action","INSTALL","reasonCode",reason)),row.get("deniedActions"));
+        }
+        verify(f.market).selectEntitlementsByAgent("grey","client","agent");
+        verifyNoInteractions(f.trade,f.writer,f.packages);
     }
     @Test void admittedReadAndIndexDoNotRequireInstallTransportOrEnableWrites() {
         var f=new Fixture("grey");f.installed("a");

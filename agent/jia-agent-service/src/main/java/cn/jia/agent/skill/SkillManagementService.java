@@ -881,7 +881,11 @@ public final class SkillManagementService {
             var states=new HashMap<String,SkillManagedStateEntity>();for(var s:db.states(a.tenantId(),a.clientId(),agent))states.put(s.getSkillKey(),s);
             var records=db.changes(a.tenantId(),a.clientId(),agent).stream().filter(c->a.ownerJiacn().equals(c.getOwnerJiacn())).toList();var keys=new TreeSet<String>(UTF8);keys.addAll(candidates.keySet());keys.addAll(states.keySet());
             // Preserve legacy installed evidence as an explicit unknown row; never infer successful SM-C1 activation.
-            for(var e:market.selectEntitlementsByAgent(a.tenantId(),a.clientId(),agent))keys.add(e.getSkillKey());
+            var installationsBySkill=new HashMap<String,List<String>>();
+            for(var e:market.selectEntitlementsByAgent(a.tenantId(),a.clientId(),agent)) {
+                installationsBySkill.computeIfAbsent(e.getSkillKey(),key->new ArrayList<>()).add(e.getInstallationId());
+            }
+            keys.addAll(installationsBySkill.keySet());
             var positionSkills=marketplace.positionSkills(a);
             var rows=new ArrayList<Map<String,Object>>();boolean connected=online(a,agent);var catalog=catalog(a,agent);
             var relationship=relationship(new SkillCapabilityLookup.Scope(a.tenantId(),a.clientId(),a.ownerJiacn(),agent));
@@ -901,8 +905,8 @@ public final class SkillManagementService {
                 var runtime=runtime(s,auth,catalog,connected,relationship);
                 var allowed=new ArrayList<String>(List.of("VIEW"));var denied=new ArrayList<Map<String,Object>>();
                 boolean pending=s!=null&&s.getPendingChangeId()!=null;String blocked=pending?"SKILL_CHANGE_PENDING":null;
-                boolean historical=auth==null&&market.selectEntitlementsByAgent(a.tenantId(),a.clientId(),agent).stream()
-                        .anyMatch(e->skill.equals(e.getSkillKey())&&db.findAuthorization(a.tenantId(),a.clientId(),e.getInstallationId())==null);
+                boolean historical=auth==null&&installationsBySkill.getOrDefault(skill,List.of()).stream()
+                        .anyMatch(id->db.findAuthorization(a.tenantId(),a.clientId(),id)==null);
                 boolean positionOnly=positionSkills.contains(skill);
                 if(positionOnly) {
                     for(String action:List.of("INSTALL","UPGRADE","UNINSTALL","ENABLE","DISABLE","RETRY"))
