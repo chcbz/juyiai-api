@@ -2437,7 +2437,7 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
             assertThrows(IllegalStateException.class,()->pairedDeliveryNode(2,read.toString(),invalid.toString()));
         assertEquals(execute.toString(),pairedDeliveryNode(2,read.toString(),execute.toString()));
     }
-    // One short Hall request; installing both skills must not implicitly confirm scope or reserve funds.
+    // Two quotes for the same cold order. Only an explicit choice may start work or reserve funds.
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="cyf.capabilityEsPort",matches="[0-9]+")
     void indexedShortOrderAcrossTwoOwnerInstalls(@org.junit.jupiter.api.io.TempDir Path root) throws Exception {
         try(var first=new cn.jia.chat.handler.SkillManagementNodePeer(root)) {
@@ -2473,6 +2473,26 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
                 assertNotEquals(offers.getFirst().get("quoteId"),offers.getLast().get("quoteId"));
                 assertUnsigned();
                 assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge",Integer.class));
+
+                // Same order, not a preassigned replacement. Both relays run before the buyer decides.
+                discussionRelay.onApplicationReady(null);
+                sender.onApplicationReady(null);
+                var client=new PointClient();
+                client.wallet(OWNER,PAYER,2000,0);
+                var submitted=submitSecondProviderText(client,id,QUICK_NOTICE,offers.getFirst());
+                client.wallet(OWNER,PAYER,1996,4);
+                assertPairEarnings(false);
+                acceptSubmittedText(client,submitted);
+                client.wallet(OWNER,PAYER,1996,0);
+                client.verifyPayerLedger(1);
+                client.verifyInstallLedger();
+                assertPairEarnings(false);
+                assertEquals(List.of("CAPTURE_TASK","RESERVE_BOUNTY"),db.queryForList(
+                        "SELECT business_type FROM economy_transaction WHERE business_id=? ORDER BY business_type",String.class,id));
+                assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_task_execution_grant WHERE task_id=?",Integer.class,id));
+                for(String table:List.of("agent_team_run","economy_team_allocation","economy_team_terminal"))
+                    assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class),table);
+                System.out.println("SHORT_DELIVERY matched=2 selected=1 otherFrames=0 capturedWen=4 balance=1996 teamCredits=0");
             }
         }
     }
@@ -3199,21 +3219,25 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         var prices=(List<Map<String,Object>>)request("@"+path+"/quotes","both-ready",intent,OWNER,PAYER,200).get("quotes");
         assertEquals(2,prices.size());var price=prices.getFirst();
         assertPublishedPrice(price,SECOND_AGENT,task,4);assertPublishedPrice(prices.getLast(),SKILLED,task,4);
+        var submitted=submitSecondProviderText(client,task,text,price);
+        assertEquals(1992,balance("test-wallet"));
+        return submitted;
+    }
+
+    private tools.jackson.databind.JsonNode submitSecondProviderText(PointClient client,String task,String text,Map<?,?> price) throws Exception {
         int start=secondProvider.frameCount(),other=managed.frameCount();
-        String point=path+"/point-and-deliberate",key="select-second";
+        String point="/agent/tasks/"+task+"/point-and-deliberate",key="select-second";
         var body=client.command(task,price);
         var initial=client.call(point,key,body,OWNER,PAYER,200,"E0");
         assertEquals(task,initial.path("taskId").asText());assertEquals(SECOND_AGENT,initial.path("targetAgentId").asText());
         verifyAdmittedDiscussion(client,task,price,point,key,body,initial);
         var submitted=readSubmittedText(client,task,text,SECOND_AGENT,secondProvider,start);
         assertEquals(task,submitted.path("taskId").asText());assertEquals(other,managed.frameCount());
-        assertEquals(1992,balance("test-wallet"));
         return submitted;
     }
 
-    private void acceptOtherDelivery(PointClient client,tools.jackson.databind.JsonNode submitted,String cancelled) throws Exception {
+    private void acceptSubmittedText(PointClient client,tools.jackson.databind.JsonNode submitted) throws Exception {
         String task=submitted.path("taskId").asText(),path="/agent/tasks/"+task+"/delivery-review-";
-        assertNotEquals(cancelled,task);
         var current=client.call(path+"context",null,null,OWNER,PAYER,200,"E0");
         assertEquals(submitted.path("currentDelivery"),current.path("currentDelivery"));
         assertEquals("REVIEWING",current.path("taskState").asText());
@@ -3224,6 +3248,12 @@ class TeamDeliveryCanaryTest extends SkillManagementMySqlFixture {
         assertEquals(receipt,client.call(path+"operations","accept-other",command,OWNER,PAYER,200,"E0"));
         assertEquals(receipt,client.call(path+"operations/request","accept-other",null,OWNER,PAYER,200,"E0"));
         assertEquals("CAPTURED",db.queryForObject("SELECT state FROM economy_task_charge WHERE task_id=?",String.class,task));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM chat_task_delivery_review_operation WHERE task_id=? AND state='COMMITTED'",Integer.class,task));
+    }
+
+    private void acceptOtherDelivery(PointClient client,tools.jackson.databind.JsonNode submitted,String cancelled) throws Exception {
+        assertNotEquals(cancelled,submitted.path("taskId").asText());
+        acceptSubmittedText(client,submitted);
         assertEquals("RELEASED",db.queryForObject("SELECT state FROM economy_task_charge WHERE task_id=?",String.class,cancelled));
         assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge WHERE state='CAPTURED' AND amount_wen=4",Integer.class));
         assertEquals(5,db.queryForObject("SELECT COUNT(*) FROM economy_task_charge WHERE state='RELEASED'",Integer.class));
